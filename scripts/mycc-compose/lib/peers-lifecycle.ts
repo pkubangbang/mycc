@@ -96,12 +96,52 @@ function stripLauncherFlags(parsed: Record<string, unknown> | undefined): Record
  * to match on.
  */
 export function isMyccProcess(pid: number, peerName?: string | null): boolean {
-  if (!pid || typeof pid !== 'number') return false;
-  if (typeof peerName !== 'string' || peerName.length === 0) return false;
+  return provePeerProcess(pid, peerName).verdict === 'proven';
+}
+
+/** Why a PID failed to PROVE it is the peer named `peerName` — one variant per
+ * cause, so a refusal names what is missing instead of a single "not ours". */
+export type ProcessProof =
+  | { verdict: 'proven'; commandLine: string }
+  | { verdict: 'refused-unnamed-identity'; detail: string }
+  | { verdict: 'refused-unreadable-cmdline'; detail: string }
+  | { verdict: 'refused-cmdline-unidentified'; detail: string }
+  | { verdict: 'refused-name-mismatch'; detail: string };
+
+/**
+ * PROVE (step 3 of the stop chain): does `pid`'s own command line claim
+ * `peerName` as `--name`? Each failure mode is reported separately because the
+ * remedies differ:
+ *   - no name to compare   → the identity entry lacks a durable name
+ *   - unreadable cmdline   → transient/OS refusal; retry or inspect by hand
+ *   - no `--name` at all   → the process was started outside mycc-compose
+ *   - a different `--name` → a different peer's instance owns this pid
+ */
+export function provePeerProcess(pid: number, peerName?: string | null): ProcessProof {
+  if (!pid || typeof pid !== 'number') {
+    return { verdict: 'refused-unreadable-cmdline', detail: `invalid pid ${String(pid)}` };
+  }
+  if (typeof peerName !== 'string' || peerName.length === 0) {
+    return { verdict: 'refused-unnamed-identity', detail: 'no durable peer name to prove against' };
+  }
   const commandLine = readProcessCommandLine(pid);
   // cannot introspect → refuse
-  if (commandLine === null) return false;
-  return new RegExp(`--name[= ]+${escapeRegExp(peerName)}(?:\\s|$)`).test(commandLine);
+  if (commandLine === null) {
+    return { verdict: 'refused-unreadable-cmdline', detail: `command line of pid ${pid} could not be read` };
+  }
+  const claim = new RegExp(`--name[= ]+${escapeRegExp(peerName)}(?:\\s|$)`);
+  if (claim.test(commandLine)) return { verdict: 'proven', commandLine };
+  const named = /--name[= ]+(\S+)/.exec(commandLine);
+  if (!named) {
+    return {
+      verdict: 'refused-cmdline-unidentified',
+      detail: `pid ${pid} was not spawned with --name: ${commandLine}`
+    };
+  }
+  return {
+    verdict: 'refused-name-mismatch',
+    detail: `pid ${pid} claims --name ${named[1]}, but session records --name ${peerName}`
+  };
 }
 
 /** Regex-quote a peer name so regex metacharacters cannot broaden the match. */
@@ -176,7 +216,8 @@ export function stopPeer(peer: Peer): string {
   }
   // A still-plausible PID is not enough by itself; its argv must claim this
   // exact durable peer name. Unknown command-line identity fails closed.
-  if (!isMyccProcess(pid, peer.identityName ?? peer.name)) return 'refused-not-mycc';
+  const proof = provePeerProcess(pid, peer.identityName ?? peer.name);
+  if (proof.verdict !== 'proven') return `${proof.verdict}: ${proof.detail}`;
 
   try {
     process.kill(pid, 'SIGTERM');

@@ -47,7 +47,7 @@ import {
   isPidAlive,
   writeTombstone
 } from './discovery.js';
-import { isMyccProcess } from './peers-lifecycle.js';
+import { provePeerProcess } from './peers-lifecycle.js';
 import { sleep } from './peers-types.js';
 import type { Peer } from './peers-types.js';
 
@@ -83,9 +83,23 @@ export type StopVerdict =
   /** The recorded PID is provably recycled (a different process now owns the
    * number) — never signal it. */
   | 'refused-recycled-pid'
-  /** The PID's argv does not claim this peer's exact durable name — not our
-   * process. */
-  | 'refused-not-mycc'
+  /** The identity entry records NO durable name, so the PID's argv cannot be
+   * matched against anything. Typical of a session started outside mycc-compose
+   * (e.g. `mycc --serve --daemon`), which is never spawned with `--name`. */
+  | 'refused-unnamed-identity'
+  /** The PID's command line could not be read at all (access denied, process
+   * exited between the liveness probe and the introspect, unsupported platform)
+   * — identity is UNKNOWN, never assumed. */
+  | 'refused-unreadable-cmdline'
+  /** The PID's command line is readable but carries no `--name` flag: the
+   * process is not a launcher-spawned peer. */
+  | 'refused-cmdline-unidentified'
+  /** The PID's command line carries `--name`, but a DIFFERENT one than the
+   * durable name recorded for this session. */
+  | 'refused-name-mismatch'
+  /** Identity was PROVEN, but SIGTERM to the PID failed for an OS-level reason
+   * (EPERM etc.) — the peer is untouched. */
+  | 'refused-signal-failed'
   /** SIGTERM was delivered but the process was still alive at the deadline. */
   | 'still-up';
 
@@ -105,11 +119,51 @@ export interface StopResult {
   verdict: StopVerdict;
   /** The resolved runtime session id, or null when no entry matched. */
   sessionId: string | null;
+  /** Human-readable WHY for a refusal: names the observed value (empty entry
+   * name, missing `--name`, the mismatching name, the compared pids) so the
+   * caller never has to re-derive the cause. Absent on success verdicts. */
+  detail?: string;
 }
 
 /** True for every verdict that means "the peer is NOT confirmed down". */
 export function isRefusal(verdict: StopVerdict): boolean {
   return verdict !== 'stopped' && verdict !== 'already-stopped';
+}
+
+/**
+ * The HUMAN sentence for each verdict: what happened, in the operator's terms.
+ * The verdict token stays the machine contract (exit codes, `down`/`up`
+ * branching); this table is for the SCREEN and is never parsed.
+ */
+const VERDICT_SENTENCE: Record<StopVerdict, string> = {
+  stopped: 'stopped — the process was signaled and confirmed dead',
+  'already-stopped': 'already stopped — the peer was provably gone',
+  'refused-not-found': 'not running — no identity entry matches',
+  'refused-ambiguous-identity': 'refused — more than one identity entry matches, so ownership is ambiguous',
+  'refused-pid-mismatch': 'refused — the heartbeat and the identity entry disagree about the pid',
+  'refused-no-recorded-pid': 'refused — no pid is recorded for this session',
+  'refused-recycled-pid': 'refused — the pid now belongs to a different process',
+  'refused-unnamed-identity':
+    'refused — this session was not started by mycc-compose, so it has no peer name to verify',
+  'refused-unreadable-cmdline': "refused — the process's command line could not be read, so its identity is unknown",
+  'refused-cmdline-unidentified':
+    'refused — the process was not started by mycc-compose (its command line has no --name)',
+  'refused-name-mismatch': 'refused — the process at this pid belongs to a different peer',
+  'refused-signal-failed': 'refused — the process could not be signaled',
+  'still-up': 'failed — the process did not exit within the confirmation window'
+};
+
+/** Short operator-facing sentence for a verdict (no punctuation, no detail). */
+export function verdictSentence(verdict: StopVerdict): string {
+  return VERDICT_SENTENCE[verdict];
+}
+
+/** One-line, user-facing summary of a stop result: sentence first, then the
+ * machine token and the observed values in parentheses so the screen never
+ * shows a bare enum with no explanation. */
+export function describeStopResult(result: StopResult): string {
+  const parts = [result.verdict, ...(result.detail ? [result.detail] : [])].join('; ');
+  return `${verdictSentence(result.verdict)} (${parts})`;
 }
 
 /**
@@ -143,8 +197,11 @@ export interface StopOptions {
  *               entry PID; disagreement → `refused-pid-mismatch`; neither
  *               present → `refused-no-recorded-pid`).
  *   3. PROVE    the PID is THIS peer — a dead/recycled PID → `already-stopped`
- *               or `refused-recycled-pid`; a live PID whose argv does not claim
- *               the exact durable name → `refused-not-mycc`.
+ *               or `refused-recycled-pid`; a live PID whose identity cannot be
+ *               proven → `refused-unnamed-identity` / `refused-unreadable-cmdline`
+ *               / `refused-cmdline-unidentified` / `refused-name-mismatch`
+ *               (each distinct cause has its own verdict; see
+ *               {@link provePeerProcess}).
  *   4. SIGNAL   `SIGTERM` (ESRCH at kill time → the peer already exited). The
  *               signal targets the PID resolved in step 2 — the sid is used only
  *               to LOCATE the PID, never to signal.
@@ -192,9 +249,10 @@ export async function stopPeerByAddress(address: PeerAddress, opts: StopOptions 
  * The identity PROOF (step 3) reads the durable name the identity entry records
  * for this sid — a sid identifies the run, and the launched process's argv
  * claims that peer's name, so we match against the recorded name rather than a
- * caller-supplied one. When the entry records no name, there is nothing to prove
- * against and the stop is refused (`refused-not-mycc`) rather than signal an
- * unverifiable process.
+ * caller-supplied one. When the entry records no name, the stop is refused
+ * (`refused-unnamed-identity`) rather than signal an unverifiable process: the
+ * session was started outside mycc-compose (which is the only writer of
+ * `--name`), so its argv cannot be bound to this entry.
  *
  * The caller is responsible for validating the sid's SHAPE (the CLI rejects a
  * malformed `--session-id` before calling this). This function treats the sid as
@@ -205,11 +263,21 @@ export async function stopPeerBySid(sessionId: string, opts: StopOptions = {}): 
   const pollMs = opts.pollMs ?? STOP_CONFIRM_POLL_MS;
 
   const entry = readIdentityMap()[sessionId];
-  if (!entry) return { verdict: 'refused-not-found', sessionId };
+  if (!entry) {
+    return { verdict: 'refused-not-found', sessionId, detail: `no identity entry for session ${sessionId}` };
+  }
   // The durable name the entry records is what the process's argv must claim.
-  // No recorded name → cannot prove identity → refuse.
+  // No recorded name → the claim itself is missing → refuse with that cause.
   const wireName = typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : null;
-  if (!wireName) return { verdict: 'refused-not-mycc', sessionId };
+  if (!wireName) {
+    return {
+      verdict: 'refused-unnamed-identity',
+      sessionId,
+      detail:
+        `identity entry records no durable --name (workDir=${String(entry.workDir ?? entry.workdir ?? '?')}, ` +
+        `args="${String(entry.args ?? '?')}") — a session started outside mycc-compose carries no --name to prove against`
+    };
+  }
 
   return stopResolvedSid(sessionId, wireName, confirmTimeoutMs, pollMs);
 }
@@ -237,15 +305,22 @@ function stopResolvedSid(sid: string, wireName: string, confirmTimeoutMs: number
   // A dead or provably recycled PID means the original peer is gone. Never
   // signal the unrelated process that happens to reuse its numeric PID.
   if (isSessionHolderDead(sid)) {
-    return Promise.resolve({
-      verdict: isPidAlive(pid) ? 'refused-recycled-pid' : 'already-stopped',
-      sessionId: sid
-    });
+    return Promise.resolve(
+      isPidAlive(pid)
+        ? {
+            verdict: 'refused-recycled-pid',
+            sessionId: sid,
+            detail: `pid ${pid} is alive but was started after the session's heartbeat — pid recycled`
+          }
+        : { verdict: 'already-stopped', sessionId: sid }
+    );
   }
   // A still-plausible PID is not enough by itself; its argv must claim this
-  // peer's exact durable name. Unknown command-line identity fails closed.
-  if (!isMyccProcess(pid, wireName)) {
-    return Promise.resolve({ verdict: 'refused-not-mycc', sessionId: sid });
+  // peer's exact durable name. Each way that proof can fail has its OWN verdict
+  // (see provePeerProcess) so the refusal names the cause, not just "not ours".
+  const proof = provePeerProcess(pid, wireName);
+  if (proof.verdict !== 'proven') {
+    return Promise.resolve({ verdict: proof.verdict, sessionId: sid, detail: proof.detail });
   }
 
   // ── 3.5 TOMBSTONE ──────────────────────────────────────────────────────────
@@ -267,7 +342,11 @@ function stopResolvedSid(sid: string, wireName: string, confirmTimeoutMs: number
     const e = err as NodeJS.ErrnoException;
     if (e.code === 'ESRCH') return Promise.resolve({ verdict: 'already-stopped', sessionId: sid });
     // Any other kill failure is a refusal, not a stop.
-    return Promise.resolve({ verdict: 'refused-not-mycc', sessionId: sid });
+    return Promise.resolve({
+      verdict: 'refused-signal-failed',
+      sessionId: sid,
+      detail: `identity proven, but SIGTERM to pid ${pid} failed: ${e.code || e.message}`
+    });
   }
 
   // ── 5. CONFIRM ────────────────────────────────────────────────────────────
@@ -278,7 +357,13 @@ function stopResolvedSid(sid: string, wireName: string, confirmTimeoutMs: number
     const deadline = Date.now() + confirmTimeoutMs;
     for (;;) {
       if (!isPidAlive(pid)) return { verdict: 'stopped', sessionId: sid };
-      if (Date.now() >= deadline) return { verdict: 'still-up', sessionId: sid };
+      if (Date.now() >= deadline) {
+        return {
+          verdict: 'still-up',
+          sessionId: sid,
+          detail: `pid ${pid} still alive ${confirmTimeoutMs} ms after SIGTERM (tombstone stamped)`
+        };
+      }
       await sleep(pollMs);
     }
   })();

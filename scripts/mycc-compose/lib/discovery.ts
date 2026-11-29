@@ -417,7 +417,7 @@ export function resolvePeerForStop(peer: PeerRef | null | undefined): string | n
   if (typeof name !== 'string' || name.length === 0) return null;
   const normalizedName = normalizePeerName(name);
   const matches = Object.entries(readIdentityMap()).filter(
-    ([_, entry]) =>
+    ([, entry]) =>
       typeof entry?.name === 'string' &&
       normalizePeerName(entry.name) === normalizedName &&
       sameWorkdirRef(entry.workDir ?? entry.workdir, peer.workdir)

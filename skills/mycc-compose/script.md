@@ -71,7 +71,9 @@ down a live instance. **This is the cron target.**
 Terminates each peer — but only after verifying its heartbeat `pid` is
 **alive** AND (best-effort) a `mycc`/node process. Refuses otherwise and
 reports why (`stopped`, `already-stopped`, `no-session`, `heartbeat-fresh-but-pid-dead`,
-`refused-not-mycc`, ...). Then resolves each peer's session id by durable NAME
+`refused-unnamed-identity`, `refused-cmdline-unidentified`, `refused-name-mismatch`, ...). Each
+refusal names the proof step that failed, followed by a `— <detail>` clause
+carrying the observed values. Then resolves each peer's session id by durable NAME
 and removes — best-effort — the channel files the spec OWNS, judged by
 FILENAME: exactly `<resolved-sid>-<label>.json`. The file CONTENT is never
 consulted (persistent `ownerName`/`peerName` can coincide across topologies

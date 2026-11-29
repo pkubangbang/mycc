@@ -30,7 +30,7 @@ import { validateSpec, loadSpec } from './spec.js';
 import { removeChannels, channelFileNames } from './channels.js';
 import { resolvePeerSid } from './peers.js';
 import { cullStoppedPeers } from './peers-state.js';
-import { stopPeerByAddress } from './peers-stop.js';
+import { stopPeerByAddress, describeStopResult } from './peers-stop.js';
 import { out } from './cli.js';
 
 export async function cmdDown(file: string): Promise<void> {
@@ -61,19 +61,22 @@ export async function cmdDown(file: string): Promise<void> {
   // (`refused-not-found`) is NOT a failure — there is simply nothing to stop —
   // so it exits 0 like 'already-stopped'.
   for (const peer of spec.peers) {
-    const { verdict, sessionId } = await stopPeerByAddress({ cwd: peer.workdir, group: spec.group, name: peer.name });
-    out(`  - ${peer.name}: ${verdict}`);
-    stopResults.push(`${peer.name} (${verdict})`);
+    const stopResult = await stopPeerByAddress({ cwd: peer.workdir, group: spec.group, name: peer.name });
+    out(`  - ${peer.name}: ${describeStopResult(stopResult)}`);
+    stopResults.push(`${peer.name} (${stopResult.verdict})`);
     // Stamp the resolved sid back onto the peer so the cull below can key on it:
     // cullStoppedPeers identifies the entry to delete by `peer.sessionId`, and
     // after a successful stop the peer's liveness evidence is gone, so the sid
     // must be captured HERE (the primitive resolved it) rather than re-derived
     // post-stop (which would find nothing).
-    if (sessionId) peer.sessionId = sessionId;
+    if (stopResult.sessionId) peer.sessionId = stopResult.sessionId;
     // Non-failure results: 'stopped' = terminated; 'already-stopped' = provably
     // gone; 'refused-not-found' = never registered (nothing to stop).
     // Every OTHER result is a genuine refusal/failure.
-    const notAProblem = verdict === 'stopped' || verdict === 'already-stopped' || verdict === 'refused-not-found';
+    const notAProblem =
+      stopResult.verdict === 'stopped' ||
+      stopResult.verdict === 'already-stopped' ||
+      stopResult.verdict === 'refused-not-found';
     if (!notAProblem) stopFailures++;
   }
   if (stopFailures > 0) {

@@ -52,7 +52,7 @@ import { register } from 'tsx/esm/api';
 
 register();
 
-const { stopPeerByAddress, stopPeerBySid } = await import('../mycc-compose/lib/index.ts');
+const { stopPeerByAddress, stopPeerBySid, describeStopResult } = await import('../mycc-compose/lib/index.ts');
 const discovery = await import('../mycc-compose/lib/discovery.ts');
 const path = await import('path');
 
@@ -183,8 +183,8 @@ if (args.sessionId !== null) {
     process.stderr.write(`not a well-formed session-id: ${JSON.stringify(args.sessionId)}\n`);
     process.exit(1);
   }
-  const { verdict } = await stopPeerBySid(args.sessionId);
-  switch (verdict) {
+  const result = await stopPeerBySid(args.sessionId);
+  switch (result.verdict) {
     case 'stopped':
       process.stdout.write(`stopped session ${String(args.sessionId)}\n`);
       process.exit(0);
@@ -195,7 +195,7 @@ if (args.sessionId !== null) {
       process.stdout.write(`session ${String(args.sessionId)} is not running (no identity entry)\n`);
       process.exit(0);
     default:
-      process.stderr.write(`refused session ${String(args.sessionId)}: ${String(verdict)}\n`);
+      process.stderr.write(`refused session ${String(args.sessionId)}: ${describeStopResult(result)}\n`);
       process.exit(1);
   }
 }
@@ -208,9 +208,9 @@ if (!args.name) dieUsage('--name is required (or use --session-id, or no args to
 // workdirs; a relative --cwd would never match an absolute identity entry).
 const cwd = path.resolve(args.cwd);
 
-const { verdict } = await stopPeerByAddress({ cwd, group: args.group, name: args.name });
+const result = await stopPeerByAddress({ cwd, group: args.group, name: args.name });
 
-switch (verdict) {
+switch (result.verdict) {
   case 'stopped':
     process.stdout.write(`stopped ${args.group}:${args.name} (${cwd})\n`);
     process.exit(0);
@@ -221,7 +221,7 @@ switch (verdict) {
     process.stdout.write(`${args.group}:${args.name} is not running (no identity entry in ${cwd})\n`);
     process.exit(0);
   default:
-    process.stderr.write(`refused ${args.group}:${args.name}: ${verdict}\n`);
+    process.stderr.write(`refused ${args.group}:${args.name}: ${describeStopResult(result)}\n`);
     process.exit(1);
 }
 /* oxlint-enable no-fallthrough */

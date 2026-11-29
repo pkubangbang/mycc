@@ -132,4 +132,46 @@ describe('stopPeerBySid — sid-native stop (no address resolution)', () => {
     expect(res.verdict).toBe('refused-not-found');
     expect(res.sessionId).not.toBeNull();
   });
+
+  it('an entry with NO durable name → refused-unnamed-identity, detail names the workdir', async () => {
+    const sid = randomUUID();
+    fs.writeFileSync(
+      path.join(storeDir, 'identity.json'),
+      JSON.stringify({ [sid]: { sessionId: sid, pid: process.pid, workDir: tempDir, args: '--serve', daemon: true } })
+    );
+    vi.resetModules();
+    const stop = await import('../../scripts/mycc-compose/lib/peers-stop.js');
+    const res = await stop.stopPeerBySid(sid);
+    expect(res.verdict).toBe('refused-unnamed-identity');
+    expect(res.detail).toContain('no durable --name');
+    expect(res.detail).toContain(tempDir);
+  });
+});
+
+describe('provePeerProcess — one verdict per proof failure', () => {
+  type Proof = { verdict: string; detail?: string };
+
+  it('no peer name to compare → refused-unnamed-identity', async () => {
+    vi.resetModules();
+    const { provePeerProcess } = await import('../../scripts/mycc-compose/lib/peers-lifecycle.js');
+    const proof = provePeerProcess(process.pid, null) as Proof;
+    expect(proof.verdict).toBe('refused-unnamed-identity');
+  });
+
+  it('a cmdline without --name → refused-cmdline-unidentified (detail carries the cmdline)', async () => {
+    vi.resetModules();
+    const { provePeerProcess } = await import('../../scripts/mycc-compose/lib/peers-lifecycle.js');
+    // A pid that certainly exists but was not spawned with --name: this node runner.
+    const proof = provePeerProcess(process.pid, 'grp:reviewer') as Proof;
+    expect(proof.verdict).toBe('refused-cmdline-unidentified');
+    expect(proof.detail).toContain(`pid ${process.pid} was not spawned with --name`);
+  });
+
+  it('a name that cannot match a live cmdline → name-mismatch or unidentified, never proven', async () => {
+    vi.resetModules();
+    const { provePeerProcess } = await import('../../scripts/mycc-compose/lib/peers-lifecycle.js');
+    const proof = provePeerProcess(process.pid, 'definitely:not-this-process') as Proof;
+    expect(proof.verdict).not.toBe('proven');
+    expect(['refused-cmdline-unidentified', 'refused-name-mismatch']).toContain(proof.verdict);
+  });
 });

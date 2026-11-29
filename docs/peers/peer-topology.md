@@ -116,9 +116,12 @@ spec peer with `sessionId: null` therefore reports no matching live
 process even when an identical instance runs, until `up` has minted and
 persisted its id. A legacy peer whose recorded pid comes from a pre-sid
 launcher build carries no `--session-id` in its argv: `down --stop`
-REFUSES it (`refused-not-mycc`) instead of killing on suspicion — the
-peer keeps running (and its channels survive) until it is restarted
-once by the current launcher; refuse-not-kill is intended.
+REFUSES it (`refused-cmdline-unidentified` when the argv carries no `--name`,
+`refused-unnamed-identity` when the identity entry records no durable name)
+instead of killing on suspicion — the peer keeps running (and its channels
+survive) until it is restarted once by the current launcher; refuse-not-kill is
+intended. Every refusal names its own cause — see the verdict table in
+`scripts/mycc-compose/lib/peers-stop.ts`.
 
 ## 5. The `up` pipeline
 
