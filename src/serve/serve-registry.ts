@@ -100,18 +100,6 @@ export interface ServeHubLike {
   journalUserSubmission(text: string, source: 'prompt' | 'steer'): void;
 
   /**
-   * Install the LOOP-side `/clear` routine (agent-repl's `clearConversation`).
-   *
-   * The hub reaches the clear through this seam so the browser's
-   * `clear-conversation` WS frame runs the SAME ordered body as the terminal's
-   * double-Ctrl+L: transcript marker first, then the live `clear-history`
-   * broadcast, then the fresh-session reset.
-   */
-  setClearConversationProvider(provider: (() => void) | null): void;
-  /** Run the browser's `/clear` (throws when no provider is installed). */
-  clearConversation(): void;
-
-  /**
    * THE /clear BOUNDARY, live side. Called by the loop's clear path
    * (agent-repl's double-Ctrl+L callback, right after `Triologue.clear()`), NOT
    * by the display observer: the transcript writer deliberately does not forward

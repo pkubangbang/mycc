@@ -8,6 +8,7 @@ import { Triologue } from '../loop/triologue.js';
 import { clearWrapUp } from '../loop/wrap-up-state.js';
 import { skillSuggester, beginFreshSession } from '../loop/states/collect-skill.js';
 import { reconcileServeStateAfterClear } from '../loop/states/collect.js';
+import { getClearDisplayedHistory } from './index.js';
 
 export const clearCommand: SlashCommand = {
   name: 'clear',
@@ -15,6 +16,15 @@ export const clearCommand: SlashCommand = {
   handler: (context) => {
     const triologue = context.triologue as Triologue;
     triologue.clear();
+    // THE /clear BOUNDARY, browser side. The transcript marker above is what a
+    // RELOAD honors (projectDisplayRecords cuts at the last one); this call is
+    // what makes an OPEN page agree — it empties the serve-lifetime log and
+    // broadcasts the content-less `clear-history` frame. The display stream
+    // cannot carry the news (the writer filters control kinds), so without it a
+    // WebUI that cleared with the wand kept showing the conversation until a
+    // manual refresh. Bound by agent-repl (the loop owns the hub); a no-op in a
+    // terminal session.
+    (context.clearDisplayedHistory ?? getClearDisplayedHistory())?.();
     // fullClear() resets EVERYTHING including turn.events[] and totalTurns —
     // /clear starts a completely fresh session. This is the one place where
     // totalTurns is reset (alongside double-Ctrl+L in agent-repl.ts).

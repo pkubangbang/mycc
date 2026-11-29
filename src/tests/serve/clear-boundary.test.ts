@@ -147,32 +147,32 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
   });
 
   /**
-   * THE BROWSER PATH (issue #7).
+   * THE BROWSER PATH.
    *
-   * The cases above drive `hub.clearDisplayedHistory()` directly, which is what
-   * agent-repl's double-Ctrl+L callback did. That callback CANNOT fire in serve
-   * mode (no LineEditor → handleKeyEvent returns early), so the WebUI had no way
-   * to reach the clear at all. These drive the inbound frame instead:
-   * `{type:'clear-conversation'}` → `handleWsMessage` → `ServeHub.clearConversation()`
-   * → the loop's provider.
+   * A magic query IS a prompt: the 魔法查询 `/clear` row submits the slash text
+   * `/clear` through the ordinary input frame, PROMPT routes it to SLASH, and
+   * `src/slashes/clear.ts` runs the one clear body — which ends with the
+   * `clear-history` broadcast driven by the case above.
+   *
+   * THERE IS NO `clear-conversation` FRAME. A dedicated side channel cleared the
+   * triologue from outside the loop and aborted the parked browser wait, which
+   * PROMPT reads as an autonomous iteration — the wiped session then answered
+   * the re-injected context in a whole LLM turn and the browser showed that
+   * reply as an "ack" row right after the clear.
    *
    * WHY THERE IS NO LOCAL COPY OF THE ROUTINE HERE. An earlier draft reproduced
    * the clear body inside this file as two statements and drove that. It passed,
    * and it would have kept passing if production drifted — dropped
    * `reconcileServeStateAfterClear()`, reordered the marker behind the
-   * broadcast, anything. A lookalike proves "the frame reaches *a* provider",
-   * not "it reaches the production routine". The body lives inline in
-   * `agent-repl.ts` (a `main`-scope closure, not importable), so the binding is
-   * asserted STRUCTURALLY below, and the behavioural half is driven through the
-   * real seam.
+   * broadcast, anything. The body lives inline in `agent-repl.ts` (a
+   * `main`-scope closure, not importable), so the binding is asserted
+   * STRUCTURALLY below.
    */
-  it('agent-repl wires the production clear routine into the hub provider seam', () => {
-    // Structure guard: the ONE line that makes the browser path real. Without
-    // it, `clear-conversation` reaches ServeHub and throws "no provider". If
-    // someone renames the routine or drops the registration, this fails — which
-    // is the failure the lookalike could not see.
+  it('agent-repl keeps the ONE clear routine, and the terminal callback still names it', () => {
     const source = fs.readFileSync(path.join(process.cwd(), 'src/loop/agent-repl.ts'), 'utf-8');
-    expect(source).toMatch(/onServeHubReady\(\(hub\)\s*=>\s*hub\.setClearConversationProvider\(clearConversation\)\)/);
+    // No hub provider seam: the browser reaches the clear as a prompt, not as a
+    // frame routed into the hub.
+    expect(source).not.toContain('setClearConversationProvider');
     // The TERMINAL entry point must survive the refactor: same body, not a
     // second copy. Both callbacks naming the same function is the contract.
     expect(source).toMatch(/setDoubleCtrlLCallback\(\(\)\s*=>\s*clearConversation\(\)\)/);
@@ -198,7 +198,7 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
     }
   });
 
-  it('a clear-conversation WS frame reaches the provider seam and broadcasts clear-history', () => {
+  it('the loop-owned clear broadcasts clear-history and cuts the reload view', () => {
     const client = fakeClient();
     (hub as unknown as { clients: { add(ws: unknown): void } }).clients.add(client);
 
@@ -206,21 +206,11 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
     triologue.note('REMINDER', 'a pre-clear line');
     expect(framesOf(client, 'clear-history')).toHaveLength(0);
 
-    // Bind through the SAME production seam agent-repl uses. The bound body only
-    // needs the two effects this file owns — the ordering contract itself is
-    // asserted against production source in the case above, so nothing is
-    // duplicated here beyond what is needed to observe the boundary.
-    const counter = { calls: 0 };
-    hub.setClearConversationProvider(() => {
-      counter.calls += 1;
-      triologue.clear();
-      hub.clearDisplayedHistory();
-    });
+    // The ONE clear body, as the loop runs it (the WebUI's 魔法查询 `/clear` is
+    // a prompt, so it reaches this same body through SLASH → clearCommand).
+    triologue.clear();
+    hub.clearDisplayedHistory();
 
-    // The real dispatch entry: the frame the WebUI sends.
-    handleWsMessage(hub, fakeSender, JSON.stringify({ type: 'clear-conversation' }));
-
-    expect(counter.calls).toBe(1);
     expect(framesOf(client, 'clear-history')).toHaveLength(1);
 
     // The RELOAD view agrees: the marker was written, so the projection cuts
@@ -228,11 +218,13 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
     expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toHaveLength(0);
   });
 
-  it('a clear-conversation frame is a no-op (never a throw) on a hub with no loop provider', () => {
-    // A hub with no agent loop behind it cannot honour a clear. ServeHub throws,
-    // and handleWsMessage's catch reports it via agentIO.verbose — the socket
-    // must survive, and no clear-history may be broadcast (that would blank a
-    // page for a clear that never happened).
+  it('there is NO dedicated clear WS frame: a magic query is a prompt', () => {
+    // A `clear-conversation` side channel cleared the triologue from OUTSIDE the
+    // loop and aborted the parked browser wait, which PROMPT reads as an
+    // autonomous iteration — the wiped session then answered the re-injected
+    // context in a whole LLM turn, and the browser showed that reply as an "ack"
+    // row right after the clear. The frame is gone: the WebUI submits the slash
+    // text `/clear` through the ordinary input path.
     const client = fakeClient();
     (hub as unknown as { clients: { add(ws: unknown): void } }).clients.add(client);
     triologue.user('still here');

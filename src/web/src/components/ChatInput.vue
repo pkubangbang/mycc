@@ -212,28 +212,20 @@ function closeMagicQuery(): void {
 /**
  * Run one 魔法查询 row.
  *
- * `/clear` is the ONE row that is not a slash-text submission. In serve mode the
- * text pipeline would route `/clear` to the backend's SLASH state, whose
- * clearCommand clears the TRIOLOGUE but never calls `clearDisplayedHistory()` —
- * so the hub would keep serving the pre-clear rows and the open page would keep
- * showing them. The browser therefore asks the hub directly with a
- * `clear-conversation` frame, which runs the same ordered routine the terminal's
- * double Ctrl+L runs (transcript marker → `clear-history` broadcast → fresh
- * session reset).
+ * EVERY row is a slash-text submission through the normal prompt pipeline —
+ * `/clear` included. A magic query IS a prompt: PROMPT routes `/clear` to the
+ * SLASH state, whose clearCommand wipes the triologue, resets the fresh-session
+ * state and returns to PROMPT, and the serve layer's `clear-history` frame
+ * (fired by the loop's own clear) empties the open page. A dedicated
+ * `clear-conversation` frame was the opposite: it cleared from OUTSIDE the loop
+ * and aborted the parked browser wait, so PROMPT took an autonomous turn on the
+ * just-wiped session and the browser showed that reply as an "ack" row.
  *
- * Every other row stays a plain submission, so `/compact`, `/reload` and
- * `/auto-commit` behave exactly as before. The frame is sent unconditionally:
- * a terminal session has no socket, so it never leaves — there is no mode branch
- * that could go untested.
+ * The row list can outlive the backend identity (a stale dialog kept open
+ * across a reconnect to a different instance), so the gate is re-checked at
+ * the ONE execution point instead of trusting the button that called us.
  */
 function runMagicQuery(query: string): void {
-  if (query === '/clear') {
-    chatApi.sendClearConversation();
-    return;
-  }
-  // The row list can outlive the backend identity (a stale dialog kept open
-  // across a reconnect to a different instance), so the gate is re-checked at
-  // the ONE execution point instead of trusting the button that called us.
   const row = magicQueries.value.find((q) => q.query === query);
   if (row && row.unavailable) return;
   chatApi.sendInput(query);

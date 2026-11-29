@@ -9,7 +9,7 @@ import { MODEL } from '../engine/chat-provider.js';
 import { classifyError } from '../engine/chat-helpers.js';
 import { ParentContext } from '../context/parent-context.js';
 import { getSessionId, markHeadlessSession } from '../session/index.js';
-import { slashRegistry } from '../slashes/index.js';
+import { slashRegistry, bindClearDisplayedHistory } from '../slashes/index.js';
 import {
   getTokenThreshold,
   shouldServe,
@@ -317,20 +317,17 @@ export async function main(): Promise<void> {
     triologue.loadRestoration(restoredPair);
   }
 
-  // ── THE /clear ROUTINE: ONE body, TWO entry points ──
+  // ── THE /clear DISPLAY STEP: bound once, called by every clear ──
   //
-  // Both surfaces call THIS function: the terminal's double-Ctrl+L callback
-  // (below) and the browser's `clear-conversation` WS frame, which reaches the
-  // loop through ServeHub.clearConversation() → the provider registered further
-  // down. Two copies of this body is exactly how the browser clear became
-  // unreachable: the WS surface had no way in at all, so an open page kept
-  // showing the cleared conversation until a manual refresh.
-  //
-  // ORDER IS LOAD-BEARING: `triologue.clear()` journals the `{kind:'clear'}`
-  // marker FIRST — that marker is the durability record a RELOAD honors
-  // (projectDisplayRecords cuts at the last one) — and only THEN does
-  // `clearDisplayedHistory()` make the OPEN page agree. Keeping both inside one
-  // function means neither entry point can get the order wrong.
+  // Two entry points run a clear and BOTH must agree with an OPEN page:
+  // the terminal's double-Ctrl+L (the routine below) and the WebUI's
+  // 魔法查询 `/clear`, which is a synthesized `/clear` prompt that PROMPT routes
+  // to SLASH → `src/slashes/clear.ts`. The slash handler cannot reach the serve
+  // layer, so the loop binds this hook and hands it over through the slash
+  // context; the handler calls it right after `triologue.clear()`, which keeps
+  // ORDER LOAD-BEARING in one place: the `{kind:'clear'}` marker (what a RELOAD
+  // honors) lands first, then the live `clear-history` broadcast (what the open
+  // page honors).
   function clearConversation(): void {
     triologue.clear();
     // THE /clear BOUNDARY, browser side. The transcript marker above is what a
@@ -368,13 +365,9 @@ export async function main(): Promise<void> {
   // ENTRY POINT 1 — the terminal. Double Ctrl+L. Behaviour is unchanged: it now
   // just calls the shared routine instead of inlining the body.
   agentIO.setDoubleCtrlLCallback(() => clearConversation());
-
-  // ENTRY POINT 2 — the browser. The WebUI's `/clear` sends a
-  // `clear-conversation` WS frame; serve-ws-handler routes it to
-  // ServeHub.clearConversation(), which calls THIS provider. Registered through
-  // `onServeHubReady` for the same reason as the display hook above: boot runs
-  // before the serve layer exists.
-  onServeHubReady((hub) => hub.setClearConversationProvider(clearConversation));
+  // … and the SLASH entry point (`/clear` typed at the prompt, or synthesized by
+  // the WebUI's 魔法查询) receives the SAME display step through its context.
+  onServeHubReady((hub) => bindClearDisplayedHistory(() => hub.clearDisplayedHistory()));
 
   // ── Register project-context populators ──
   // Each populator is a () => Message[] closure registered ONCE here. The

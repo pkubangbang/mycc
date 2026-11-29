@@ -1457,6 +1457,18 @@ export interface SlashCommandContext {
    */
   turn?: { lastUserQuery: string; lastBriefMessage: string; lastHintFocus: string };
   /**
+   * The webui's `/clear` display step, owned by agent-repl (the ONE clear body).
+   *
+   * `clearDisplayedHistory()` empties the serve-lifetime log, resets the live
+   * timestamp cursor, drains card resolvers and broadcasts the content-less
+   * `clear-history` frame — the only thing that makes an OPEN page drop the
+   * conversation it just cleared. It CANNOT live in the slash handler (which
+   * must not reach the serve layer), so the loop binds it here and
+   * `/clear` calls it right after `triologue.clear()`. A no-op in a terminal
+   * session and in tests.
+   */
+  clearDisplayedHistory?: () => void;
+  /**
    * The live MachineEnv (handed over by the SLASH handler). Commands that must
    * perform a loop-owned operation — `/compact` resetting the same state the
    * automatic compact resets — go through this rather than re-implementing a

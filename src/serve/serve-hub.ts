@@ -172,17 +172,6 @@ export class ServeHub implements HubHandler, ServeHubLike {
    * the agent loop, whose change callback broadcasts the new list out.
    */
   private autoCommitBranchesProvider: { get: () => string[] } | null = null;
-  /**
-   * The LOOP-side `/clear` routine (agent-repl's `clearConversation`), installed
-   * through `onServeHubReady`. Same seam as the auto/mode providers: the hub
-   * itself owns no conversation state, so it cannot perform a clear — it can
-   * only forward the browser's request to the one body both surfaces share.
-   *
-   * `null` on a hub with no agent loop behind it (a stub in tests, or serve
-   * started before the loop wired its providers). `clearConversation()` then
-   * throws instead of silently doing nothing, so the WS handler can report it.
-   */
-  private clearConversationProvider: (() => void) | null = null;
 
   // ── Lifecycle state (owned by ServeLifecycleState; declared before it) ──
   /** The mutable lifecycle flags the machine owns (by reference). */
@@ -913,40 +902,6 @@ export class ServeHub implements HubHandler, ServeHubLike {
    */
   setAutoCommitBranchesProvider(provider: { get: () => string[] } | null): void {
     this.autoCommitBranchesProvider = provider;
-  }
-
-  /**
-   * Install the LOOP-side `/clear` routine (agent-repl's `clearConversation`).
-   *
-   * The hub cannot clear anything itself: the transcript marker, the fresh-
-   * session reset and the live `clear-history` broadcast all live in the agent
-   * loop's scope. It therefore only FORWARDS. Passing `null` uninstalls it (a
-   * serve teardown), after which {@link clearConversation} throws.
-   */
-  setClearConversationProvider(provider: (() => void) | null): void {
-    this.clearConversationProvider = provider;
-  }
-
-  /**
-   * Run the browser's `/clear`.
-   *
-   * Called from serve-ws-handler's `clear-conversation` case — the WebUI's only
-   * route into the clear. There is deliberately NO second copy of the clear
-   * body here: the ordered sequence (`triologue.clear()` → the transcript
-   * marker → `clearDisplayedHistory()` → the fresh-session reset) lives in
-   * ONE function in agent-repl.ts, and both the terminal (double Ctrl+L) and
-   * the browser call it. Two entry points with two bodies is how the browser
-   * clear ended up unreachable in the first place.
-   *
-   * Throws when no provider is installed — a hub with no agent loop behind it
-   * cannot honour a clear, and the WS handler reports that via agentIO.verbose
-   * rather than pretending it worked.
-   */
-  clearConversation(): void {
-    if (!this.clearConversationProvider) {
-      throw new Error('clearConversation: no provider installed (serve without the agent loop)');
-    }
-    this.clearConversationProvider();
   }
 
   /**

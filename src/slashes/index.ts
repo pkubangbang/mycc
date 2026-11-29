@@ -85,6 +85,26 @@ class SlashCommandRegistryImpl {
 
 export const slashRegistry = new SlashCommandRegistryImpl();
 
+/**
+ * The webui's /clear display step (clearDisplayedHistory), bound by the
+ * agent loop (agent-repl) because the serve layer is lazily loaded and the
+ * slash handler must not reach into it. /clear calls it right after
+ * 	riologue.clear() so an OPEN page drops the conversation it just cleared —
+ * the broadcast cannot be deferred to the caller (the command runs before the
+ * handler returns to PROMPT). A no-op in a terminal session and in tests.
+ */
+let clearDisplayedHistoryHook: (() => void) | null = null;
+
+/** Install (or detach with null) the /clear display step. */
+export function bindClearDisplayedHistory(hook: (() => void) | null): void {
+  clearDisplayedHistoryHook = hook;
+}
+
+/** The live /clear display step, or null before the loop binds it. */
+export function getClearDisplayedHistory(): (() => void) | null {
+  return clearDisplayedHistoryHook;
+}
+
 // Import and register all built-in commands
 import { teamCommand } from './team.js';
 import { todosCommand } from './todos.js';

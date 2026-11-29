@@ -1098,26 +1098,32 @@ export const chatApi = {
     wsSend({ type: 'restart-webui' });
   },
   /**
-   * The browser's `/clear` — `{ type: 'clear-conversation' }`.
+   * The browser's `/clear` — the SLASH text `/clear`, submitted through the
+   * normal prompt pipeline (`sendInput` → WS `input` → PROMPT → SLASH).
    *
-   * This is the ONLY route a browser has into the clear. The terminal reaches
-   * the same routine with double Ctrl+L, but that callback fires from
-   * AgentIO.handleKeyEvent, which returns early when no LineEditor exists — and
-   * serve mode never builds one (web-input-provider.ts:133). Without this frame
-   * the cleared conversation stayed on screen until a manual refresh, in exactly
-   * the configuration the feature exists for.
+   * WHY NOT A DEDICATED WS FRAME: a magic query IS a prompt. Routing `/clear`
+   * through PROMPT is what makes the clear behave like a user turn — it runs
+   * the one `/clear` handler (src/slashes/clear.ts), returns to PROMPT, and
+   * leaves the session idle and empty. A side-channel frame cleared the
+   * triologue from OUTSIDE the loop and aborted the parked browser wait, which
+   * PROMPT reads as an autonomous iteration: the just-wiped session then spent
+   * a whole LLM turn answering the re-injected context and the browser showed
+   * that reply as an "ack" row right after the clear.
    *
-   * The server answers by broadcasting `clear-history` (no `seq`), which
-   * message-dispatch.ts already handles, so this side needs no clearing logic of
-   * its own: it must NOT splice `store.messages` locally. A reload honours the
-   * same boundary through the transcript marker, so both views agree.
-   *
-   * Sent unconditionally from the 魔法查询 `/clear` row — a terminal session has
-   * no socket, so the frame simply never leaves, and there is no mode branch to
-   * go untested.
+   * `/clear` carries no `optimistic` user bubble and no phase change: the
+   * transcript boundary (`kind:'clear'`) is the durable record, the server's
+   * `clear-history` frame is the visible one (message-dispatch.ts), and
+   * `prompt` follows immediately — so a "submitted" phase would only flicker.
    */
   sendClearConversation(): void {
-    wsSend({ type: 'clear-conversation' });
+    store.inputText = '';
+    store.pendingFiles = [];
+    // `sendInput` would ALSO push an optimistic user bubble; a slash command
+    // must not become a visible chat row (it is an instruction to the session,
+    // not a turn), so the text goes straight out on the same `input` frame
+    // while the phase stays `prompt` — the SLASH handler returns to PROMPT
+    // without ever broadcasting `running:on`.
+    wsSend({ type: 'input', text: '/clear' });
   },
   /** Safety-net expiry for the `submitted` phase. Called by ChatInput.vue's
    *  15s latch when no server message (running:on / prompt / card) transitioned
