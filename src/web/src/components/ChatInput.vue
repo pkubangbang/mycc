@@ -25,7 +25,6 @@
 import { ref, watch, computed } from 'vue';
 import type { ChatState } from '../types';
 import { chatApi } from '../main';
-import { resolveUnavailable } from '../magic-query-rules';
 import { beginDrag, anchoredHeight } from '../composer-height';
 import type { DragAnchor } from '../composer-height';
 import { useAttachmentQueue } from '../composables/useAttachmentQueue';
@@ -129,25 +128,6 @@ function onMagicQueryClick(): void {
 }
 
 /**
- * Whether the backend has told us WHICH instance serves this page, i.e. whether
- * `/config` has answered at least once.
- *
- * Until it does, `state.persistent` is only the store's default (false — the
- * safe 退出 fallback), and a gate keyed on it would advertise a `/reload` that a
- * daemon page cannot run. The app-level `/config` fetch (main.ts fetchConfig)
- * is the only writer of `state.persistent`; this flag records that it landed.
- */
-const configFetched = ref(false);
-const persistentKnown = computed(() => configFetched.value);
-watch(
-  () => props.state.persistent,
-  () => {
-    configFetched.value = true;
-  },
-  { immediate: true }
-);
-
-/**
  * The 魔法查询 list. Order matters: entries escalate in destruction.
  *
  *   • `/compact` — summarizes the conversation and replaces it with a short
@@ -184,27 +164,6 @@ const MAGIC_QUERIES: MagicQuery[] = [
   }
 ];
 
-/**
- * The row list with each row's availability resolved for THIS backend.
- *
- * A computed, not the static MAGIC_QUERIES: `state.persistent` arrives
- * asynchronously after boot, so the dialog must re-render the moment it does.
- * `/reload` needs the Coordinator to respawn the Lead, and a headless daemon has
- * none — the backend refuses it (src/slashes/reload.ts), so the row is greyed
- * with that reason instead of appearing to work. One decision, shared with the
- * dialog's `:disabled`, its click handler and runMagicQuery below.
- */
-const magicQueries = computed<MagicQuery[]>(() =>
-  MAGIC_QUERIES.map((q) => ({
-    ...q,
-    unavailable: resolveUnavailable({
-      query: q.query,
-      persistent: props.state.persistent,
-      persistentKnown: persistentKnown.value
-    })
-  }))
-);
-
 function closeMagicQuery(): void {
   magicQueryOpen.value = false;
 }
@@ -212,23 +171,20 @@ function closeMagicQuery(): void {
 /**
  * Run one 魔法查询 row.
  *
- * EVERY row is a slash-text submission through the normal prompt pipeline —
- * `/clear` included. A magic query IS a prompt: PROMPT routes `/clear` to the
- * SLASH state, whose clearCommand wipes the triologue, resets the fresh-session
- * state and returns to PROMPT, and the serve layer's `clear-history` frame
- * (fired by the loop's own clear) empties the open page. A dedicated
- * `clear-conversation` frame was the opposite: it cleared from OUTSIDE the loop
- * and aborted the parked browser wait, so PROMPT took an autonomous turn on the
- * just-wiped session and the browser showed that reply as an "ack" row.
+ * A magic query IS a prompt: the row's slash text goes out on the ordinary
+ * `input` frame and PROMPT routes it into the SLASH state, whose handler runs
+ * inside the loop and returns to PROMPT. There is no per-command WS frame and
+ * no client-side capability check — each slash handler refuses for itself on a
+ * backend that cannot serve it (e.g. reload.ts prints its refusal in daemon
+ * mode), so the client never has to mirror the server's mode.
  *
- * The row list can outlive the backend identity (a stale dialog kept open
- * across a reconnect to a different instance), so the gate is re-checked at
- * the ONE execution point instead of trusting the button that called us.
+ * `canSlash` is what makes "run at PROMPT" true. It is re-checked HERE, at the
+ * one execution point, because the dialog can outlive a state change (auto mode
+ * may engage while it is open).
  */
 function runMagicQuery(query: string): void {
-  const row = magicQueries.value.find((q) => q.query === query);
-  if (row && row.unavailable) return;
-  chatApi.sendInput(query);
+  if (!canSlash.value) return;
+  chatApi.sendMagicQuery(query);
 }
 
 // ── Send gate + warning banner (single source of truth) ──
@@ -556,10 +512,8 @@ function fmtTime(at: number): string {
     <!-- Teleported to <body> by ModalShell; sits here only for prop wiring. -->
     <MagicQueryDialog
       :open="magicQueryOpen"
-      :queries="magicQueries"
+      :queries="MAGIC_QUERIES"
       :runnable="canSlash"
-      :persistent="props.state.persistent"
-      :persistent-known="persistentKnown"
       :auto-commit-branches="props.state.autoCommitBranches"
       :load-auto-commit="chatApi.requestAutoCommitList"
       :run-query="runMagicQuery"

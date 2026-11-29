@@ -1098,32 +1098,33 @@ export const chatApi = {
     wsSend({ type: 'restart-webui' });
   },
   /**
-   * The browser's `/clear` — the SLASH text `/clear`, submitted through the
-   * normal prompt pipeline (`sendInput` → WS `input` → PROMPT → SLASH).
+   * Submit one 魔法查询 row — the slash TEXT through the normal prompt
+   * pipeline (WS `input` → PROMPT → SLASH). This is the only route a magic
+   * query takes; there is no dedicated WS frame per command.
    *
-   * WHY NOT A DEDICATED WS FRAME: a magic query IS a prompt. Routing `/clear`
-   * through PROMPT is what makes the clear behave like a user turn — it runs
-   * the one `/clear` handler (src/slashes/clear.ts), returns to PROMPT, and
-   * leaves the session idle and empty. A side-channel frame cleared the
-   * triologue from OUTSIDE the loop and aborted the parked browser wait, which
-   * PROMPT reads as an autonomous iteration: the just-wiped session then spent
-   * a whole LLM turn answering the re-injected context and the browser showed
-   * that reply as an "ack" row right after the clear.
+   * WHY THE PROMPT PATH: a magic query IS a prompt. PROMPT routes text
+   * starting with `/` into the SLASH state, whose handler runs inside the
+   * loop and returns to PROMPT. A side channel that ran the same work from
+   * OUTSIDE the loop (the removed `clear-conversation` frame) aborted the
+   * parked browser wait, which PROMPT reads as an autonomous iteration — the
+   * handler's work then cost a whole LLM turn rendered as an "ack" row.
    *
-   * `/clear` carries no `optimistic` user bubble and no phase change: the
-   * transcript boundary (`kind:'clear'`) is the durable record, the server's
-   * `clear-history` frame is the visible one (message-dispatch.ts), and
-   * `prompt` follows immediately — so a "submitted" phase would only flicker.
+   * WHY NOT `sendInput`: that path echoes an `optimistic` user bubble and
+   * flips the phase to `submitted`. A slash command is an instruction to the
+   * session, not a turn — so no bubble, and the phase stays `prompt` (the
+   * SLASH handler never broadcasts `running:on`, so `submitted` would only
+   * flicker and the 15 s latch would have nothing to expire into).
+   *
+   * AVAILABILITY IS THE BACKEND'S CALL: the slash handlers own their own
+   * refusal (e.g. reload.ts prints "Not available in daemon mode" and returns),
+   * so the client sends unconditionally instead of pre-judging the server's
+   * mode. The caller still guarantees this happens at PROMPT (the wand is
+   * gated by `canSlash`).
    */
-  sendClearConversation(): void {
+  sendMagicQuery(query: string): void {
     store.inputText = '';
     store.pendingFiles = [];
-    // `sendInput` would ALSO push an optimistic user bubble; a slash command
-    // must not become a visible chat row (it is an instruction to the session,
-    // not a turn), so the text goes straight out on the same `input` frame
-    // while the phase stays `prompt` — the SLASH handler returns to PROMPT
-    // without ever broadcasting `running:on`.
-    wsSend({ type: 'input', text: '/clear' });
+    wsSend({ type: 'input', text: query });
   },
   /** Safety-net expiry for the `submitted` phase. Called by ChatInput.vue's
    *  15s latch when no server message (running:on / prompt / card) transitioned
