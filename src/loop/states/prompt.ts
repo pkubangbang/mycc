@@ -257,7 +257,7 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
       // ENTER submits the ANSWER, not a query. agentIO.ask reuses the
       // useAsPrompt mechanics; the whisper is set through the question text
       // itself below — ask() prints it above the prompt.
-      const answer = await agentIO.ask(`${q.query}`, { useAsPrompt: true, onEsc: '' });
+      const answer = await agentIO.ask(`${q.query}`, { useAsPrompt: true, onEsc: '', forceTerminal: true });
       // ESC (empty answer via onEsc '') breaks to the normal prompt, leaving
       // the question queued — the user can come back (or answer at COLLECT).
       if (answer === '') {
