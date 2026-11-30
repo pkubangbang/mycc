@@ -197,8 +197,9 @@ Key changes vs BEFORE:
 
 Question rows ride the existing DisplayNote path (tool: `question`); answers
 journal as existing `'user'` records via `setUserJournalProvider`. **Zero new
-record kinds.** Pending state survives reload via the existing card-as-note
-mechanism (cards are journaled as notes, agent-repl.ts:136-145).
+record kinds.** Pending queue state (both questions and asks) is restored from
+the server-owned revisioned `/history` snapshot and replayed to each new
+WebSocket client; the transcript remains the durable source for chat rows.
 
 ### 3.4 Ruling — 「只在terminal阻塞的事件」 (terminal-blocking events)
 
