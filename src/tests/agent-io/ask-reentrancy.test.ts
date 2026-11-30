@@ -10,6 +10,13 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
 
+const { tryGetServeHub } = vi.hoisted(() => ({ tryGetServeHub: vi.fn() }));
+
+vi.mock('../../serve/serve-registry.js', () => ({
+  tryGetServeHub,
+  onServeHubReady: vi.fn()
+}));
+
 // Capture the onDone callback so tests can simulate user input.
 let capturedOnDone: ((value: string) => void) | null = null;
 
@@ -66,10 +73,39 @@ describe('ask() re-entrancy guard', () => {
     io.neglectedModeFlag = false;
     io.outputBuffer = [];
     capturedOnDone = null;
+    tryGetServeHub.mockReturnValue(null);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('uses the terminal LineEditor when serve is running without a browser', async () => {
+    tryGetServeHub.mockReturnValue({
+      isRunning: () => true,
+      hasWebClient: () => false
+    } as never);
+
+    const pending = agentIO.ask('Question for terminal', { useAsPrompt: true, onEsc: '' });
+    expect(capturedOnDone).toBeTypeOf('function');
+
+    capturedOnDone!('terminal answer');
+    await expect(pending).resolves.toBe('terminal answer');
+  });
+
+  it('forceTerminal keeps a terminal prompt even if a browser connects concurrently', async () => {
+    tryGetServeHub.mockReturnValue({
+      isRunning: () => true,
+      hasWebClient: () => true,
+      broadcastCard: vi.fn(),
+      waitForCardResponse: vi.fn()
+    } as never);
+
+    const pending = agentIO.ask('Question for terminal', { useAsPrompt: true, forceTerminal: true, onEsc: '' });
+    expect(capturedOnDone).toBeTypeOf('function');
+
+    capturedOnDone!('terminal answer');
+    await expect(pending).resolves.toBe('terminal answer');
   });
 
   it('should queue the second concurrent ask() until the first resolves', async () => {
