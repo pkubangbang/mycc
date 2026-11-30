@@ -108,6 +108,19 @@ describe('ask() re-entrancy guard', () => {
     await expect(pending).resolves.toBe('terminal answer');
   });
 
+  it('a WebUI answer completes the matching active terminal question prompt', async () => {
+    const pending = agentIO.ask('Teammate question', {
+      useAsPrompt: true,
+      onEsc: '',
+      questionId: 42
+    });
+
+    expect(agentIO.resolveQuestionPrompt(41, 'wrong question')).toBe(false);
+    expect(agentIO.resolveQuestionPrompt(42, 'answer from dock')).toBe(true);
+    await expect(pending).resolves.toBe('answer from dock');
+    expect(agentIO.resolveQuestionPrompt(42, 'duplicate answer')).toBe(false);
+  });
+
   it('should queue the second concurrent ask() until the first resolves', async () => {
     // Start first ask() — sets askResolver and activeLineEditor
     const ask1 = agentIO.ask('Q1: first question');
