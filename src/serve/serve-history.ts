@@ -82,7 +82,8 @@ export function computeHistoryVersion(
   isRunning: boolean,
   messageLog?: readonly LogEntry[],
   transcriptHasRecords?: boolean,
-  lastSeq?: number
+  lastSeq?: number,
+  questionRevision = 0
 ): string {
   const parts: string[] = [];
   // Durable file fingerprint — mtimeMs + size. A missing file contributes
@@ -141,6 +142,10 @@ export function computeHistoryVersion(
   // changes the set the client must adopt (see the revisioned-snapshot note
   // in src/loop/steering-manager.ts).
   parts.push(`steer:${steeringRevision}`);
+  // Pending questions AND asks are transient snapshots, not transcript
+  // records. Include their shared revision so ask-only mutations cannot be
+  // hidden behind a 304 response.
+  parts.push(`questions:${questionRevision}`);
   parts.push(`running:${isRunning ? 1 : 0}`);
   // THE FALLBACK WINDOW: while the transcript holds no records, /history's BODY
   // is the in-memory messageLog (see readHistory's predicate), and that log is
