@@ -172,7 +172,13 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
           .peekQuestions()
           .find((p) => p.id === msg.id);
         if (q) {
-          hub.journalUserSubmission(`[answer to @${q.sender}] ${q.query}\n→ ${msg.answer}`, 'prompt');
+          // If Stage B is already waiting in the terminal, complete that
+          // LineEditor with the dock answer too. The terminal path journals
+          // the user bubble itself, so avoid writing a duplicate here.
+          const deliveredToTerminal = agentIO.resolveQuestionPrompt(q.id, msg.answer);
+          if (!deliveredToTerminal) {
+            hub.journalUserSubmission(`[answer to @${q.sender}] ${q.query}\n→ ${msg.answer}`, 'prompt');
+          }
         } else {
           // Not a question → an ask-kind entry (bash-judge / git_commit /
           // DOSQ…): settle its deferred promise. Journal it the same way so
