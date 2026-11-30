@@ -184,7 +184,9 @@ export class QuestionCenter {
 
   /**
    * Enqueue a question, minting its stable id. Sole entry point for new
-   * questions — only TeamManager's IPC intake calls it.
+   * questions — only TeamManager's IPC intake calls it. Auto-mode questions
+   * never reach here: the intake settles them with the source:'auto'
+   * default before enqueueing.
    */
   enqueue(entry: Omit<PendingQuestion, 'id'>): PendingQuestion {
     const question: PendingQuestion = { id: ++this.idCounter, ...entry };

@@ -69,9 +69,11 @@ export class ChildCore extends BaseCore implements CoreModule {
 
     try {
       // Use no timeout for user questions - user can take arbitrary time to respond
-      // The parent's Core.question() builds the full AskResult (including the
-      // auto-mode short-circuit with source:'auto'), so the IPC response carries
-      // the whole object — return it verbatim rather than re-deriving it here.
+      // The parent settles the question in TeamManager's IPC intake: auto mode
+      // short-circuits there with the negative source:'auto' default (提问
+      // 无效化); otherwise the question is queued for a human answer surface.
+      // Either way the IPC response carries the full AskResult — return it
+      // verbatim rather than re-deriving it here.
       const response = await ipc.sendRequest<AskResult>(
         'question',
         {

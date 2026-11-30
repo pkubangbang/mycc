@@ -157,8 +157,11 @@ export class ServeLifecycleState {
       // the next successful start() — the "paired with stop()" contract this
       // method's subscription comment states. Idempotent: the hub's
       // unsubscribeSteering hook nulls its handle, so a retry's
-      // unsubscribe-subscribe pair is unaffected.
+      // unsubscribe-subscribe pair is unaffected. The question observer
+      // (subscribed at the same point just above) leaks identically without
+      // its teardown here.
       this.host.unsubscribeSteering();
+      this.host.unsubscribeQuestions();
       throw err;
     }
   }

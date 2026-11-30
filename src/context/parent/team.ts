@@ -12,7 +12,8 @@ import type {
   TeammateWaitReason,
   AgentContext,
   IpcHandlerRegistration,
-  SendResponseCallback
+  SendResponseCallback,
+  AskResult
 } from '../../types.js';
 import chalk from 'chalk';
 import { getSessionDir } from '../../config.js';
@@ -25,6 +26,7 @@ import { agentIO } from '../../loop/agent-io.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { getSteeringManager } from '../../loop/steering-manager.js';
 import { getQuestionCenter } from '../../loop/question-center.js';
+import { autoState } from '../../loop/auto-state.js';
 import type { PendingQuestion } from '../../loop/question-center.js';
 
 // Project root for resolving paths
@@ -61,9 +63,11 @@ export class TeamManager implements TeamModule {
   /**
    * The pending-question queue is owned by the loop-homed QuestionCenter
    * (the QuestionDock design invariant: the queue is the single source of
-   * truth, every surface is a projection). This manager keeps only a
-   * reference to the singleton; intake (IPC 'question'), removal-driven
-   * drops, and the COLLECT drain all mutate through it.
+   * truth for questions AWAITING A HUMAN, every surface is a projection).
+   * This manager keeps only a reference to the singleton; intake (IPC
+   * 'question'), removal-driven drops, and the COLLECT drain all mutate
+   * through it. Auto mode is the exception at intake: such questions are
+   * settled there with the source:'auto' default and never enqueued.
    */
   private questionCenter = getQuestionCenter();
 
@@ -364,6 +368,26 @@ Answer: ${answer}
     try {
       // === Question (queue for later handling) ===
       if (msg.type === 'question') {
+        // Auto mode: settle at intake (提问无效化). Mirrors the auto
+        // contract in Core.question() (parent/core.ts): never block on the
+        // human, answer with the onEsc default. The question never enters
+        // the queue — no dock entry, no Stage-B card, and deliberately no
+        // trace: teammate questions travel over IPC, outside agent
+        // awareness, so the lead never sees them.
+        if (autoState.getAuto()) {
+          const onEscValue = (msg.options as { onEsc?: string } | undefined)?.onEsc ?? '';
+          const result: AskResult = {
+            question: msg.query as string,
+            answer: onEscValue,
+            reason:
+              onEscValue === ''
+                ? 'Auto mode: no onEsc default provided, answered with empty string'
+                : `Auto mode: answered with onEsc default ('${onEscValue}')`,
+            source: 'auto'
+          };
+          sendResponse('question_result', true, result);
+          return;
+        }
         this.questionCenter.enqueue({
           sender,
           reqId: reqId!,
