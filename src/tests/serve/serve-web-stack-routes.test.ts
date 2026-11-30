@@ -102,6 +102,7 @@ import { ClientRegistry } from '../../serve/serve-clients.js';
 import { DisconnectTimer } from '../../serve/serve-disconnect-timer.js';
 import { getPeerWireAcceptor, resetPeerWireAcceptor } from '../../serve/peer-wire.js';
 import { JsonlTranscriptWriter } from '../../loop/triologue/transcript.js';
+import { getQuestionCenter, resetQuestionCenter } from '../../loop/question-center.js';
 import type { HubHandler } from '../../serve/serve-ws-handler.js';
 import type { WsEventHost } from '../../serve/serve-ws-events.js';
 import type { ServerDiagnostics } from '../../serve/serve-diag.js';
@@ -166,6 +167,7 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     httpServers.length = 0;
     wsInstances.length = 0;
     resetPeerWireAcceptor();
+    resetQuestionCenter();
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-webstack-'));
     transcriptPath = path.join(tmpDir, 'transcript.jsonl');
     // Seed ONE durable record so /history takes the transcript branch
@@ -185,6 +187,7 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     stack = null;
     server = null;
     resetPeerWireAcceptor();
+    resetQuestionCenter();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -258,6 +261,24 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     // carries a body is malformed and some clients concatenate it onto the
     // cached copy. This is the part a refactor of the route breaks silently.
     expect(await second.text()).toBe('');
+  });
+
+  it('restores pending asks from /history and invalidates the ETag when they change', async () => {
+    const before = (await fetch(`${baseUrl}/history`)).headers.get('etag');
+    expect(before).toBeTruthy();
+
+    getQuestionCenter().registerAsk({
+      asker: 'bash-judge',
+      query: 'Commit? [y/N]',
+      options: { onEsc: 'n' }
+    });
+
+    const after = await fetch(`${baseUrl}/history`, { headers: { 'If-None-Match': before! } });
+    expect(after.status).toBe(200);
+    expect(after.headers.get('etag')).not.toBe(before);
+    const body = (await after.json()) as { askBuffer: Array<{ asker: string; query: string }> };
+    expect(body.askBuffer).toHaveLength(1);
+    expect(body.askBuffer[0]).toMatchObject({ asker: 'bash-judge', query: 'Commit? [y/N]' });
   });
 
   it('the ETag CHANGES when the transcript grows (maxSeqOfRecords is the seq input)', async () => {
