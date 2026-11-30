@@ -99,13 +99,18 @@ export interface WsMessage {
     | 'steer'
     | 'steer-resolve'
     | 'auto'
-    | 'auto-commit-get';
+    | 'auto-commit-get'
+    | 'question-answer';
   text?: string;
   cardId?: string;
   value?: string;
   files?: FileUploadMeta[];
   /** Steering note ids the client wants to SEND (boomerang resolve). */
   sendIds?: number[];
+  /** QuestionDock answer dialog: the pending question's center id. */
+  id?: number;
+  /** QuestionDock answer dialog: the answer text to resolve it with. */
+  answer?: string;
   /**
    * Correlation id for an `auto-commit-get`. Echoed back on the reply so the
    * client can tell its own answer from a newer broadcast or from the reply to

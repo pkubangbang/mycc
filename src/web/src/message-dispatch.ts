@@ -51,7 +51,7 @@
  *    server's subsequent `running:off` / `auto:off` / `prompt` broadcasts.
  */
 
-import type { ChatMessage, SteeringNote, WebuiPhase } from './types';
+import type { ChatMessage, SteeringNote, WebuiPhase, PendingQuestion } from './types';
 import { reconcileOptimisticUserRow } from './display-cursor';
 
 /**
@@ -85,6 +85,8 @@ export interface DispatchState {
   setPlanMode: (value: boolean) => void;
   adoptSteering: (revision: number, notes: SteeringNote[]) => boolean;
   populateSteeringReview: () => void;
+  /** QuestionDock: wholesale adoption of the server's question queue. */
+  adoptQuestions: (revision: number, questions: PendingQuestion[]) => boolean;
 }
 
 /**
@@ -256,6 +258,13 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     // client that fell through to the chat-log branch would render the whole
     // queue as a bubble.
     state.adoptSteering(msg.steeringRevision ?? -1, msg.notes ?? []);
+    return;
+  }
+
+  if (msg.type === 'question-state') {
+    // QuestionDock wire event — same revisioned-snapshot contract as steer-state.
+    // A state report, never chat content: return before the chat-log branch.
+    state.adoptQuestions(msg.questionRevision ?? -1, msg.questions ?? []);
     return;
   }
 

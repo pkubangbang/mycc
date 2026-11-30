@@ -14,6 +14,7 @@ export type MessageType =
   | 'system'
   | 'card'
   | 'steer-state'
+  | 'question-state'
   | 'clear-history'
   | 'file-upload'
   | 'file-flush'
@@ -107,6 +108,13 @@ export interface ChatMessage {
   steeringRevision?: number;
   /** The full steering queue carried by a 'steer-state' broadcast. */
   notes?: SteeringNote[];
+  /** QuestionDock: queue REVISION carried by a 'question-state' broadcast
+   *  (and by /history as `questionRevision`). Same adoption rule as
+   *  steeringRevision. */
+  questionRevision?: number;
+  /** QuestionDock: the full pending-question queue carried by a
+   *  'question-state' broadcast. */
+  questions?: PendingQuestion[];
   /**
    * STRUCTURED crossroad card — attached to the ONE crossroad note (see
    * src/loop/crossroad-card.ts). Carries the drafted directions, which one was
@@ -153,6 +161,17 @@ export type WebuiPhase = 'idle' | 'submitted' | 'working' | 'prompt' | 'card' | 
 export interface SteeringNote {
   id: number;
   text: string;
+}
+
+/** A pending teammate question, replica of the server's question-center
+ *  queue entry (src/loop/question-center.ts). Mirrors SteeringNote's
+ *  revisioned-snapshot adoption rule via `adoptQuestions`. */
+export interface PendingQuestion {
+  id: number;
+  sender: string;
+  reqId: number;
+  query: string;
+  options?: { onEsc?: string; onEnter?: string };
 }
 
 /**
@@ -245,6 +264,13 @@ export interface ChatState {
    *  is what stops an already-resolved note from coming back. */
   steeringQueue: SteeringNote[];
   steeringRevision: number;
+  /** QuestionDock: AUTHORITATIVE pending-question queue (server-owned via
+   *  src/loop/question-center.ts) plus its revision. Adopted wholesale by
+   *  `adoptQuestions(revision, questions)` only when newer — the same rule
+   *  as steering. The dock line and answer dialog are read-only projections
+   *  of this array. */
+  questionQueue: PendingQuestion[];
+  questionRevision: number;
   /** Steering notes the agent left queued when it reached PROMPT — the notes
    *  it never consumed. Surfaced as a temporary "继续…" card inside the chat log
    *  (SteeringReviewCard) so the user can send them as a fresh query or discard

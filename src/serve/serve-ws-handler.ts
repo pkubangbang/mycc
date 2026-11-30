@@ -16,6 +16,7 @@
 import { WebSocket } from 'ws';
 import { agentIO } from '../loop/agent-io.js';
 import { autoState } from '../loop/auto-state.js';
+import { getQuestionCenter } from '../loop/question-center.js';
 import type { WsMessage, FileUploadEntry } from './serve-types.js';
 
 /**
@@ -56,6 +57,12 @@ export interface HubHandler {
    * `[]`, which is a real deny-all.
    */
   getAutoCommitBranches(): string[] | null;
+  /**
+   * Journal a genuine user submission into the transcript (best-effort;
+   * provider throw is swallowed and logged). Used by the question-answer
+   * frame so the webui answer survives /history replay as a user bubble.
+   */
+  journalUserSubmission(text: string, source: 'prompt' | 'steer'): void;
 }
 
 /**
@@ -149,6 +156,25 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
     case 'card-response':
       if (msg.cardId !== undefined && msg.value !== undefined) {
         hub.submitCardResponse(msg.cardId, msg.value);
+      }
+      break;
+    case 'question-answer':
+      // QuestionDock answer dialog submit (docs/question-dock-prototype.md
+      // §3.2): resolve the pending teammate question by id. The center
+      // routes to the registered responder (TeamManager → child IPC), then
+      // its onChange observer broadcasts the post-mutation question-state
+      // snapshot to every client — no echo needed here, same rationale as
+      // the steer path. The answer also journals as a genuine user
+      // submission so /history replay renders the right-side bubble (same
+      // record kind as the terminal's triologue.user path).
+      if (typeof msg.id === 'number' && typeof msg.answer === 'string' && msg.answer !== '') {
+        const q = getQuestionCenter()
+          .peekQuestions()
+          .find((p) => p.id === msg.id);
+        if (q) {
+          hub.journalUserSubmission(`[answer to @${q.sender}] ${q.query}\n→ ${msg.answer}`, 'prompt');
+        }
+        getQuestionCenter().resolve(msg.id, msg.answer);
       }
       break;
     case 'steer':

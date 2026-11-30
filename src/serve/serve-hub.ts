@@ -23,6 +23,7 @@ import { setResultCallback } from '../utils/letter-box.js';
 import { sendToParent } from '../utils/parent-ipc.js';
 import { shouldDaemon } from '../config.js';
 import { getSteeringManager, joinSteeringNotes, type SteeringNote } from '../loop/steering-manager.js';
+import { getQuestionCenter } from '../loop/question-center.js';
 import { setWebUiUp } from '../loop/loop-events.js';
 import { isWrapUpInFlight } from '../loop/wrap-up-state.js';
 import type { LogEntry, FileUploadEntry, CardMessage, SteeringDeliveredInput } from './serve-types.js';
@@ -87,6 +88,8 @@ export class ServeHub implements HubHandler, ServeHubLike {
   // the ones the loop states perform — reaches the WebUI as one versioned
   // `steer-state` snapshot.
   private unsubscribeSteering: (() => void) | null = null;
+  /** QuestionDock observer unsubscribe token (see subscribeQuestions). */
+  private unsubscribeQuestions: (() => void) | null = null;
 
   // ── Queues + diagnostics (see serve-queues.ts) ──
   // The upload queue gets a LAZY view of `messageLog` (never the array itself):
@@ -385,6 +388,22 @@ export class ServeHub implements HubHandler, ServeHubLike {
     getSteeringManager().clear();
   }
 
+  /**
+   * QuestionDock stop hook. Deliberately a NO-OP: the question queue is
+   * loop-owned (question-center.ts) and must SURVIVE a serve stop — the
+   * terminal prompt's Stage B card renders it next. Steering wipes on stop
+   * because its notes are webui-input ephemera; questions are teammate
+   * requests with a blocked child waiting.
+   */
+  private clearQuestions(): void {
+    /* intentional no-op */
+  }
+
+  private unsubscribeQuestionsObserver(): void {
+    this.unsubscribeQuestions?.();
+    this.unsubscribeQuestions = null;
+  }
+
   private resetMessageLog(): void {
     this.messageLog = [];
   }
@@ -415,6 +434,23 @@ export class ServeHub implements HubHandler, ServeHubLike {
       this.clients.broadcastBespoke('steer-state', {
         steeringRevision: snapshot.revision,
         notes: snapshot.notes
+      });
+    });
+  }
+
+  /**
+   * Subscribe the ONE question observer for this start (unsubscribed in stop).
+   * Same revisioned-snapshot protocol as steering: every QuestionCenter
+   * mutation broadcasts a whole `question-state` frame; the client adopts
+   * iff revision > lastAdopted. Gated on isRunning() so a teardown-time
+   * clear (team dismissal racing a stop) never emits onto a dead hub.
+   */
+  private subscribeQuestions(): void {
+    this.unsubscribeQuestions = getQuestionCenter().onChange((snapshot) => {
+      if (!this.isRunning()) return;
+      this.clients.broadcastBespoke('question-state', {
+        questionRevision: snapshot.revision,
+        questions: snapshot.questions
       });
     });
   }
@@ -450,10 +486,13 @@ export class ServeHub implements HubHandler, ServeHubLike {
       cancelDisconnectTimer: () => this.cancelDisconnectTimer(),
       closeAllClients: () => this.closeAllClients(),
       clearSteering: () => this.clearSteering(),
+      clearQuestions: () => this.clearQuestions(),
       resetMessageLog: () => this.resetMessageLog(),
       resetFileUploads: () => this.resetFileUploads(),
       subscribeSteering: () => this.subscribeSteering(),
+      subscribeQuestions: () => this.subscribeQuestions(),
       unsubscribeSteering: () => this.unsubscribeSteeringObserver(),
+      unsubscribeQuestions: () => this.unsubscribeQuestionsObserver(),
       rewireOutputMirroring: () => this.rewireOutputMirroringCallback(),
       publishWebUiUp: () => this.publishWebUiUp(),
       log: (msg) => this.log(msg),

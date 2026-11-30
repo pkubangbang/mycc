@@ -24,6 +24,8 @@ import { readSession, writeSession, getSessionId } from '../../session/index.js'
 import { agentIO } from '../../loop/agent-io.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { getSteeringManager } from '../../loop/steering-manager.js';
+import { getQuestionCenter } from '../../loop/question-center.js';
+import type { PendingQuestion } from '../../loop/question-center.js';
 
 // Project root for resolving paths
 const PROJECT_ROOT = getProjectRoot();
@@ -56,12 +58,14 @@ export class TeamManager implements TeamModule {
   private statuses: Map<string, TeammateStatus> = new Map();
   private ipcRegistry: IpcRegistry;
   private sessionFilePath: string;
-  private pendingQuestions: Array<{
-    sender: string;
-    reqId: number;
-    query: string;
-    options?: { onEsc?: string; onEnter?: string };
-  }> = [];
+  /**
+   * The pending-question queue is owned by the loop-homed QuestionCenter
+   * (the QuestionDock design invariant: the queue is the single source of
+   * truth, every surface is a projection). This manager keeps only a
+   * reference to the singleton; intake (IPC 'question'), removal-driven
+   * drops, and the COLLECT drain all mutate through it.
+   */
+  private questionCenter = getQuestionCenter();
 
   // ETA/deadline tracking per teammate (from eta_update IPC)
   private teammateEta: Map<
@@ -77,6 +81,22 @@ export class TeamManager implements TeamModule {
     this.sessionFilePath = sessionFilePath;
     this.ipcRegistry = new IpcRegistry();
     this.ipcRegistry.setContext(context);
+    // QuestionDock: route early answers (terminal footer / webui dialog) to
+    // the asking child the same way the COLLECT drain does — IPC response
+    // plus a mailbox FYI. TeamManager is the sole owner of child IPC, so the
+    // center's answer surfaces delegate through this responder.
+    this.questionCenter.setResponder((id, sender, reqId, answer) => {
+      this.sendResponse(sender, reqId, 'question_result', true, { question: '', answer });
+      this.context.mail.appendMail(
+        'lead',
+        `Q&A from ${sender}`,
+        `<system-reminder>
+${sender} asked a question (id ${id})
+Answer: ${answer}
+(Answer already sent to ${sender} - no forwarding needed)
+</system-reminder>`
+      );
+    });
   }
 
   /**
@@ -344,7 +364,7 @@ export class TeamManager implements TeamModule {
     try {
       // === Question (queue for later handling) ===
       if (msg.type === 'question') {
-        this.pendingQuestions.push({
+        this.questionCenter.enqueue({
           sender,
           reqId: reqId!,
           query: msg.query as string,
@@ -664,12 +684,15 @@ export class TeamManager implements TeamModule {
    * remains.
    */
   private dropPendingQuestionsFrom(match: (sender: string) => boolean, reason: string): void {
-    const kept: typeof this.pendingQuestions = [];
-    const dropped: typeof this.pendingQuestions = [];
-    for (const q of this.pendingQuestions) {
-      (match(q.sender) ? dropped : kept).push(q);
+    // The center owns the queue; drop by sender predicate, answer each
+    // dropped one on the child's behalf so a still-alive sender unblocks.
+    const dropped: PendingQuestion[] = [];
+    for (const q of this.questionCenter.peekQuestions()) {
+      if (match(q.sender)) {
+        this.questionCenter.remove(q.id);
+        dropped.push(q);
+      }
     }
-    this.pendingQuestions = kept;
     for (const q of dropped) {
       this.sendResponse(q.sender, q.reqId, 'question_result', false, undefined, reason);
       this.context.core.brief('info', 'team', `dropped queued question from ${q.sender} (${reason})`);
@@ -720,10 +743,18 @@ export class TeamManager implements TeamModule {
    * Called at the start of each agent loop iteration
    */
   async handlePendingQuestions(): Promise<void> {
-    while (this.pendingQuestions.length > 0) {
-      const q = this.pendingQuestions.shift()!;
+    // Drain PRE-ANSWERED questions only (QuestionDock §3.1 rule 3 / §3.2): an
+    // unanswered question stays queued — it is projected by the dock (webui)
+    // and the prompt Stage B card (terminal), and answered via
+    // questionCenter.resolve from either surface. Blocking here would be the
+    // BEFORE defect: the question renders as a COLLECT card and locks the
+    // composer instead of riding the dock.
+    for (const q of this.questionCenter.peekQuestions()) {
+      const preAnswered = this.questionCenter.takePreAnswer(q.id);
+      if (preAnswered === undefined) continue;
+      this.questionCenter.remove(q.id);
       try {
-        const result = await this.context.core.question(q.query, q.sender, q.options);
+        const result = { question: q.query, answer: preAnswered };
         this.sendResponse(q.sender, q.reqId, 'question_result', true, result);
         // Add Q&A to lead's mailbox as system reminder (FYI, no action needed)
         this.context.mail.appendMail(
