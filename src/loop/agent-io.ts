@@ -116,6 +116,8 @@ export interface AskOptions {
   asker?: string;
   /** Force the terminal LineEditor even while the WebUI server is running. */
   forceTerminal?: boolean;
+  /** Id of a queued teammate question this terminal prompt is currently answering. */
+  questionId?: number;
   /** If true, the serve-mode card renders as a 'notice' — an instruction
    *  plus a single OK button with NO free-text input. Used for prompts where
    *  the user performs an action outside the chat (e.g. editing the DOSQ
@@ -235,6 +237,10 @@ class AgentIO {
   // getInput() to a catch block in prompt.ts. Nulled alongside askResolver
   // on every completion path (onDone, ESC cancel, catch, abortAsk).
   private askRejecter: ((reason: unknown) => void) | null = null;
+  /** Active Stage-B question id, if this LineEditor is answering a teammate question. */
+  private activeQuestionPromptId: number | null = null;
+  /** The LineEditor's normal completion path, exposed for an answer from the WebUI dock. */
+  private activeAskSubmit: ((value: string) => void) | null = null;
 
   // Re-entrancy guard: queue concurrent ask() calls so the singleton
   // askResolver/askOnEsc/activeLineEditor fields are never
@@ -284,6 +290,8 @@ class AgentIO {
           this.askResolver = null;
           this.askOnEsc = null;
           this.askRejecter = null;
+          this.activeQuestionPromptId = null;
+          this.activeAskSubmit = null;
           if (onEscValue !== null) {
             // ESC cancels the question with the specified value
             this.activeLineEditor.close();
@@ -889,12 +897,25 @@ class AgentIO {
     this.askResolver = null;
     this.askOnEsc = null;
     this.askRejecter = null;
+    this.activeQuestionPromptId = null;
+    this.activeAskSubmit = null;
     lineEditor.close();
     this.activeLineEditor = null; // clear FIRST so isInteractionMode() returns false
     this.flushOutput();
     rejecter(new PromptAbortError());
     // Wake the next queued ask() so it can proceed.
     this.drainAskQueue();
+  }
+
+  /**
+   * Complete the active terminal Stage-B prompt with an answer submitted
+   * through the WebUI dock. Reuse the LineEditor's regular completion callback
+   * so its cleanup/default/journal continuation remains exactly one path.
+   */
+  resolveQuestionPrompt(id: number, answer: string): boolean {
+    if (this.activeQuestionPromptId !== id || !this.activeAskSubmit) return false;
+    this.activeAskSubmit(answer);
+    return true;
   }
 
   /**
@@ -999,7 +1020,7 @@ class AgentIO {
         this.activeLineEditor = new LineEditor({
           prompt,
           stdout: process.stdout,
-          onDone: (value: string) => {
+        const onDone = (value: string) => {
             // Stop wrap-up polling
             stopPolling();
 
@@ -1012,6 +1033,8 @@ class AgentIO {
             this.askResolver = null;
             this.askOnEsc = null;
             this.askRejecter = null;
+            this.activeQuestionPromptId = null;
+            this.activeAskSubmit = null;
 
             // Flush buffered output (after clearing activeLineEditor)
             this.flushOutput();
@@ -1034,7 +1057,13 @@ class AgentIO {
 
             // Wake the next queued ask() so it can proceed
             this.drainAskQueue();
-          },
+        };
+        this.activeQuestionPromptId = options?.questionId ?? null;
+        this.activeAskSubmit = options?.questionId !== undefined ? onDone : null;
+        this.activeLineEditor = new LineEditor({
+          prompt,
+          stdout: process.stdout,
+          onDone,
           history: this.lineHistory,
           onContentChange: (content: string) => {
             if (content.startsWith('/')) {
@@ -1111,6 +1140,8 @@ class AgentIO {
         this.askResolver = null;
         this.askOnEsc = null;
         this.askRejecter = null;
+        this.activeQuestionPromptId = null;
+        this.activeAskSubmit = null;
         // Wake the next queued ask() so it can proceed
         this.drainAskQueue();
         throw e;
