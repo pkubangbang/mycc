@@ -26,7 +26,15 @@ import { createApp } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import type { App as VueApp } from 'vue';
 import App from './App.vue';
-import type { ChatMessage, CardOption, FileInfo, SteeringNote, PendingQuestion, PendingAsk, AutoCommitFrame } from './types';
+import type {
+  ChatMessage,
+  CardOption,
+  FileInfo,
+  SteeringNote,
+  PendingQuestion,
+  PendingAsk,
+  AutoCommitFrame
+} from './types';
 import { applyServerMessage } from './message-dispatch';
 import { registerDebugSeam } from './debug';
 import { ensureHighlighterReady } from './highlight';

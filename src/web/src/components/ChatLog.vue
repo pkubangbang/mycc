@@ -16,6 +16,7 @@ import type { CollapseState, Observation } from '../collapse-state';
 import MessageItem from './MessageItem.vue';
 import CardItem from './CardItem.vue';
 import SteeringReviewCard from './SteeringReviewCard.vue';
+import QuestionDock from './QuestionDock.vue';
 import RocketIcon from './RocketIcon.vue';
 import MeteorField from './MeteorField.vue';
 
@@ -781,6 +782,13 @@ onMounted(() => {
       @discard-note="onDiscardSteeringNote"
       @discard-all="onDiscardAllSteering"
     />
+    <!-- Lead asks (bash-judge / git_commit / plan_on / DOSQ…) rendered in the
+         chat flow at the tail — the lead@normal answer surface of the
+         question matrix. Purely transient: NOT stored in messages,
+         auto-hides when the server's question-state snapshot drops the
+         ask. Teammate questions are NOT here — they stay queued for the
+         drawer / PROMPT-resume surfaces. -->
+    <QuestionDock v-if="state.askQueue.length > 0" :asks="state.askQueue" />
     <div v-if="jumpNotice" class="jump-notice">{{ jumpNotice }}</div>
     <!-- ESC / interrupt button — at the bottom of the chat history
          (document-relative, scrolls with content). Two variants share the

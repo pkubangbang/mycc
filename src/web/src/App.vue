@@ -3,7 +3,6 @@ import { ref } from 'vue';
 import type { ChatState } from './types';
 import StatusBar from './components/StatusBar.vue';
 import SteeringBuffer from './components/SteeringBuffer.vue';
-import QuestionDock from './components/QuestionDock.vue';
 import ChatLog from './components/ChatLog.vue';
 import ChatInput from './components/ChatInput.vue';
 import TeammateCard from './components/TeammateCard.vue';
@@ -43,12 +42,6 @@ function closeDrawer(): void {
   <div class="app-container">
     <StatusBar :state="state" />
     <SteeringBuffer :notes="state.steeringBuffer" />
-    <!-- QuestionDock: sticky pending-question dock above the composer. The
-         queue comes from the store's revision-gated adoption (adoptQuestions);
-         the dock is a read-only projection, and answers go through chatApi
-         (question-answer WS frame). Composer stays enabled — questions are
-         never answered through the main input. -->
-    <QuestionDock :questions="state.questionQueue" :asks="state.askQueue" />
     <DebugPanel v-if="state.debugMode" :state="state" />
     <div class="middle-section" :class="{ 'has-team-card': !drawerOpen && state.teammateMessages.length > 0 }">
       <ChatLog :messages="state.messages" :state="state" />

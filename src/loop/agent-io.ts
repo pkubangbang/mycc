@@ -1018,42 +1018,42 @@ class AgentIO {
 
       try {
         const onDone = (value: string) => {
-            // Stop wrap-up polling
-            stopPolling();
+          // Stop wrap-up polling
+          stopPolling();
 
-            // Save history
-            this.lineHistory = this.activeLineEditor?.getHistory() || [];
-            this.activeLineEditor?.close();
-            this.activeLineEditor = null; // Clear FIRST - so isInteractionMode() returns false
+          // Save history
+          this.lineHistory = this.activeLineEditor?.getHistory() || [];
+          this.activeLineEditor?.close();
+          this.activeLineEditor = null; // Clear FIRST - so isInteractionMode() returns false
 
-            // Clear ask cancellation state
-            this.askResolver = null;
-            this.askOnEsc = null;
-            this.askRejecter = null;
-            this.activeQuestionPromptId = null;
-            this.activeAskSubmit = null;
+          // Clear ask cancellation state
+          this.askResolver = null;
+          this.askOnEsc = null;
+          this.askRejecter = null;
+          this.activeQuestionPromptId = null;
+          this.activeAskSubmit = null;
 
-            // Flush buffered output (after clearing activeLineEditor)
-            this.flushOutput();
+          // Flush buffered output (after clearing activeLineEditor)
+          this.flushOutput();
 
-            // On empty input (Enter with no text), resolve to a sensible
-            // default so the bracket convention is honored even in the
-            // terminal path: 1) explicit onEnter option (caller-provided
-            // default), else 2) the [?/?] bracket default token parsed from
-            // the query (e.g. [y/N]->'n', [Y/n]->'y', [1/2/3/4]->'4'),
-            // else 3) the bare empty string. This keeps terminal behavior in
-            // sync with the serve-mode card classification above and removes
-            // the need for every caller to patch its own "empty means default"
-            // check (the bug that caused git_commit's "User responded: "" when
-            // Enter meant No).
-            let finalValue = value;
-            if (value === '') {
-              finalValue = options?.onEnter !== undefined ? options.onEnter : (parseBracketDefault(query) ?? value);
-            }
-            resolve(finalValue);
+          // On empty input (Enter with no text), resolve to a sensible
+          // default so the bracket convention is honored even in the
+          // terminal path: 1) explicit onEnter option (caller-provided
+          // default), else 2) the [?/?] bracket default token parsed from
+          // the query (e.g. [y/N]->'n', [Y/n]->'y', [1/2/3/4]->'4'),
+          // else 3) the bare empty string. This keeps terminal behavior in
+          // sync with the serve-mode card classification above and removes
+          // the need for every caller to patch its own "empty means default"
+          // check (the bug that caused git_commit's "User responded: "" when
+          // Enter meant No).
+          let finalValue = value;
+          if (value === '') {
+            finalValue = options?.onEnter !== undefined ? options.onEnter : (parseBracketDefault(query) ?? value);
+          }
+          resolve(finalValue);
 
-            // Wake the next queued ask() so it can proceed
-            this.drainAskQueue();
+          // Wake the next queued ask() so it can proceed
+          this.drainAskQueue();
         };
         this.activeQuestionPromptId = options?.questionId ?? null;
         this.activeAskSubmit = options?.questionId !== undefined ? onDone : null;

@@ -547,12 +547,14 @@ export class ServeHub implements HubHandler, ServeHubLike {
     // mutation happened before this browser connected.
     const questions = getQuestionCenter().snapshot();
     try {
-      ws.send(JSON.stringify({
-        type: 'question-state',
-        questionRevision: questions.revision,
-        questions: questions.questions,
-        asks: questions.asks
-      }));
+      ws.send(
+        JSON.stringify({
+          type: 'question-state',
+          questionRevision: questions.revision,
+          questions: questions.questions,
+          asks: questions.asks
+        })
+      );
     } catch {
       /* ignore */
     }
