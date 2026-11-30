@@ -105,6 +105,12 @@ describe('computeHistoryVersion — transient fields (must flip the ETag)', () =
     expect(b).not.toBe(a);
   });
 
+  it('flips when the pending question/ask snapshot revision changes', () => {
+    const a = computeHistoryVersion(transcriptPath, 0, false, [], true, 0, 0);
+    const b = computeHistoryVersion(transcriptPath, 0, false, [], true, 0, 1);
+    expect(b).not.toBe(a);
+  });
+
   it('flips when isRunning changes', () => {
     const a = computeHistoryVersion(transcriptPath, 0, false);
     const b = computeHistoryVersion(transcriptPath, 0, true);

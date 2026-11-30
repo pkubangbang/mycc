@@ -26,7 +26,15 @@ import { createApp } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import type { App as VueApp } from 'vue';
 import App from './App.vue';
-import type { ChatMessage, CardOption, FileInfo, SteeringNote, AutoCommitFrame } from './types';
+import type {
+  ChatMessage,
+  CardOption,
+  FileInfo,
+  SteeringNote,
+  PendingQuestion,
+  PendingAsk,
+  AutoCommitFrame
+} from './types';
 import { applyServerMessage } from './message-dispatch';
 import { registerDebugSeam } from './debug';
 import { ensureHighlighterReady } from './highlight';
@@ -389,6 +397,9 @@ async function fetchHistory(): Promise<boolean> {
       clearBoundarySeq?: number;
       steeringBuffer?: SteeringNote[];
       steeringRevision?: number;
+      questionBuffer?: PendingQuestion[];
+      askBuffer?: PendingAsk[];
+      questionRevision?: number;
       isRunning?: boolean;
     };
     // Empty-content prompts are "waiting for input" signals, not chat content.
@@ -484,6 +495,9 @@ async function fetchHistory(): Promise<boolean> {
     // rejected, so a /history reply that raced a resolve cannot re-insert the
     // resolved note.
     store.adoptSteering(data.steeringRevision ?? -1, data.steeringBuffer ?? []);
+    // QuestionDock: adopt the pending-question snapshot through the SAME rule
+    // the live `question-state` frames use (survives refresh, rejects stale).
+    store.adoptQuestions(data.questionRevision ?? -1, data.questionBuffer ?? [], data.askBuffer ?? []);
     // Restore the agent running state from the server. The backend owns the
     // single source of truth — we set the phase, never a loose flag.
     if (typeof data.isRunning === 'boolean') {
@@ -604,6 +618,11 @@ async function fetchConfig(): Promise<boolean> {
       store.messages.splice(0, store.messages.length);
       store.teammateMessages.splice(0, store.teammateMessages.length);
       store.resetSteering();
+      // The question queue's revision is per-process too (question-center.ts
+      // never resets it), so a new serve process numbers it from 1 again. A
+      // client holding a higher revision would reject every snapshot as stale
+      // and the dock would stay empty forever.
+      store.resetQuestions();
       // The allow-list mirror is SESSION state: `/reload` reseeds from the
       // original `--allow-auto-commit` flag and discards session edits, and a
       // serve restart starts fresh. Keeping the previous process's list would
@@ -1168,6 +1187,16 @@ export const chatApi = {
     // broadcasts (running:on / prompt).
     store.setPhase('working');
     wsSend({ type: 'card-response', cardId, value });
+  },
+  /**
+   * QuestionDock answer dialog submit: resolve a pending teammate question
+   * by id. NO optimistic queue mutation and NO phase change — the server's
+   * `question-state` snapshot confirms (the question leaves the queue
+   * structurally, same contract as steer-resolve). The asker's teammate
+   * timeline carries the answer; no user bubble is fabricated here.
+   */
+  sendQuestionAnswer(id: number, answer: string): void {
+    wsSend({ type: 'question-answer', id, answer });
   },
   toggleVerboseLogs(): void {
     store.verboseLogs = !store.verboseLogs;

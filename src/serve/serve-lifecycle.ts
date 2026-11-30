@@ -75,6 +75,10 @@ export interface LifecycleHost {
   closeAllClients(): void;
   /** Terminal steering wipe (skipped mid-recycle). */
   clearSteering(): void;
+  /** QuestionDock: no queue wipe on stop — questions are loop-owned and
+   *  survive a serve stop (they surface at the terminal prompt). The clear
+   *  hook exists for symmetry with steering only. */
+  clearQuestions(): void;
   /** Empty the serve-lifetime message log. */
   resetMessageLog(): void;
   /**
@@ -91,6 +95,10 @@ export interface LifecycleHost {
   subscribeSteering(): void;
   /** Tear down the steering subscription (paired with subscribeSteering). */
   unsubscribeSteering(): void;
+  /** Subscribe to question-queue mutations (resolves once per start()). */
+  subscribeQuestions(): void;
+  /** Tear down the question subscription (paired with subscribeQuestions). */
+  unsubscribeQuestions(): void;
   /** Re-wire output/result mirroring after a successful recycle. */
   rewireOutputMirroring(): void;
   /** Publish the serve-layer UP seam (`setWebUiUp(true)`). */
@@ -130,6 +138,7 @@ export class ServeLifecycleState {
     // restartServe() recycle re-subscribes exactly once.
     this.host.unsubscribeSteering();
     this.host.subscribeSteering();
+    this.host.subscribeQuestions();
 
     try {
       await this.host.startStack(port, this.state.host);
@@ -148,8 +157,11 @@ export class ServeLifecycleState {
       // the next successful start() — the "paired with stop()" contract this
       // method's subscription comment states. Idempotent: the hub's
       // unsubscribeSteering hook nulls its handle, so a retry's
-      // unsubscribe-subscribe pair is unaffected.
+      // unsubscribe-subscribe pair is unaffected. The question observer
+      // (subscribed at the same point just above) leaks identically without
+      // its teardown here.
       this.host.unsubscribeSteering();
+      this.host.unsubscribeQuestions();
       throw err;
     }
   }
@@ -192,6 +204,7 @@ export class ServeLifecycleState {
       // restartServe() recycle re-subscribes in start(), so this must happen on
       // BOTH paths or the recycled hub would emit twice per mutation.
       this.host.unsubscribeSteering();
+      this.host.unsubscribeQuestions();
     } finally {
       this.state.stopping = false;
     }

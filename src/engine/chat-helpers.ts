@@ -8,6 +8,7 @@
 import type { ChatRequest } from './provider-types.js';
 import { agentIO } from '../loop/agent-io.js';
 import { isPlainOutput } from '../config.js';
+import { getQuestionCenter } from '../loop/question-center.js';
 
 // ============================================================================
 // Error Helpers
@@ -521,6 +522,20 @@ export function startSpinner(prefix: string = 'Thinking'): void {
           : `\r${frame} ${prefix}... (${elapsedS}s)`;
     } else {
       line = `\r${frame} ${prefix}...`;
+    }
+    // QuestionDock Stage A (docs/question-dock-prototype.md §3.1): when a
+    // teammate question is pending, ride the spinner frame with a ⚠ badge
+    // naming the queue count and the ESC shortcut. Read live each frame so
+    // the badge appears/disappears the moment the queue mutates, and is
+    // rebuilt every 80ms — never flushed away by a result card.
+    const questionCenter = getQuestionCenter();
+    const questionCount = questionCenter.count();
+    if (questionCount > 0) {
+      const head = questionCenter.peekHead();
+      const noun = questionCount === 1 ? 'question' : 'questions';
+      const from = head ? ` from @${head.sender}` : '';
+      const more = questionCount > 1 ? ` (+${questionCount - 1} more)` : '';
+      line += ` ⚠ ${questionCount} ${noun}${from}${more} — press ESC to answer now`;
     }
     process.stdout.write(line);
     spinnerFrame++;

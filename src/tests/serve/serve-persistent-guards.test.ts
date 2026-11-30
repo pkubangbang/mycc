@@ -68,7 +68,8 @@ function makeStubHub(): HubHandler & {
     getAutoState: vi.fn(() => false),
     getDisplayWriter: vi.fn(() => undefined),
     enterAuto: vi.fn(() => true),
-    getAutoCommitBranches: vi.fn(() => [] as string[] | null)
+    getAutoCommitBranches: vi.fn(() => [] as string[] | null),
+    journalUserSubmission: vi.fn()
   };
 }
 

@@ -10,6 +10,13 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
 
+const { tryGetServeHub } = vi.hoisted(() => ({ tryGetServeHub: vi.fn() }));
+
+vi.mock('../../serve/serve-registry.js', () => ({
+  tryGetServeHub,
+  onServeHubReady: vi.fn()
+}));
+
 // Capture the onDone callback so tests can simulate user input.
 let capturedOnDone: ((value: string) => void) | null = null;
 
@@ -50,6 +57,8 @@ const io = agentIO as unknown as {
   askOnEsc: string | null;
   askOnEnter: string | null;
   activeLineEditor: unknown;
+  activeQuestionPromptId: number | null;
+  activeAskSubmit: ((value: string) => void) | null;
   askQueue: Array<() => void>;
   neglectedModeFlag: boolean;
   outputBuffer: Array<{ method: string; args: unknown[] }>;
@@ -62,14 +71,58 @@ describe('ask() re-entrancy guard', () => {
     io.askOnEsc = null;
     io.askOnEnter = null;
     io.activeLineEditor = null;
+    io.activeQuestionPromptId = null;
+    io.activeAskSubmit = null;
     io.askQueue = [];
     io.neglectedModeFlag = false;
     io.outputBuffer = [];
     capturedOnDone = null;
+    tryGetServeHub.mockReturnValue(null);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('uses the terminal LineEditor when serve is running without a browser', async () => {
+    tryGetServeHub.mockReturnValue({
+      isRunning: () => true,
+      hasWebClient: () => false
+    } as never);
+
+    const pending = agentIO.ask('Question for terminal', { useAsPrompt: true, onEsc: '' });
+    expect(capturedOnDone).toBeTypeOf('function');
+
+    capturedOnDone!('terminal answer');
+    await expect(pending).resolves.toBe('terminal answer');
+  });
+
+  it('forceTerminal keeps a terminal prompt even if a browser connects concurrently', async () => {
+    tryGetServeHub.mockReturnValue({
+      isRunning: () => true,
+      hasWebClient: () => true,
+      broadcastCard: vi.fn(),
+      waitForCardResponse: vi.fn()
+    } as never);
+
+    const pending = agentIO.ask('Question for terminal', { useAsPrompt: true, forceTerminal: true, onEsc: '' });
+    expect(capturedOnDone).toBeTypeOf('function');
+
+    capturedOnDone!('terminal answer');
+    await expect(pending).resolves.toBe('terminal answer');
+  });
+
+  it('a WebUI answer completes the matching active terminal question prompt', async () => {
+    const pending = agentIO.ask('Teammate question', {
+      useAsPrompt: true,
+      onEsc: '',
+      questionId: 42
+    });
+
+    expect(agentIO.resolveQuestionPrompt(41, 'wrong question')).toBe(false);
+    expect(agentIO.resolveQuestionPrompt(42, 'answer from dock')).toBe(true);
+    await expect(pending).resolves.toBe('answer from dock');
+    expect(agentIO.resolveQuestionPrompt(42, 'duplicate answer')).toBe(false);
   });
 
   it('should queue the second concurrent ask() until the first resolves', async () => {

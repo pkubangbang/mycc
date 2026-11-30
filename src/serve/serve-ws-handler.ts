@@ -16,6 +16,7 @@
 import { WebSocket } from 'ws';
 import { agentIO } from '../loop/agent-io.js';
 import { autoState } from '../loop/auto-state.js';
+import { getQuestionCenter } from '../loop/question-center.js';
 import type { WsMessage, FileUploadEntry } from './serve-types.js';
 
 /**
@@ -56,6 +57,12 @@ export interface HubHandler {
    * `[]`, which is a real deny-all.
    */
   getAutoCommitBranches(): string[] | null;
+  /**
+   * Journal a genuine user submission into the transcript (best-effort;
+   * provider throw is swallowed and logged). Used by the question-answer
+   * frame so the webui answer survives /history replay as a user bubble.
+   */
+  journalUserSubmission(text: string, source: 'prompt' | 'steer'): void;
 }
 
 /**
@@ -149,6 +156,44 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
     case 'card-response':
       if (msg.cardId !== undefined && msg.value !== undefined) {
         hub.submitCardResponse(msg.cardId, msg.value);
+      }
+      break;
+    case 'question-answer':
+      // QuestionDock answer dialog submit (docs/question-dock-prototype.md
+      // §3.2): resolve the pending teammate question by id. The center
+      // routes to the registered responder (TeamManager → child IPC), then
+      // its onChange observer broadcasts the post-mutation question-state
+      // snapshot to every client — no echo needed here, same rationale as
+      // the steer path. The answer also journals as a genuine user
+      // submission so /history replay renders the right-side bubble (same
+      // record kind as the terminal's triologue.user path).
+      // An EMPTY answer is legitimate and required: a `notice` ask (DOSQ
+      // edit-then-OK) and any ask whose onEnter is '' resolve to '' — the old
+      // `msg.answer !== ''` guard made those permanently unanswerable.
+      if (typeof msg.id === 'number' && typeof msg.answer === 'string') {
+        const center = getQuestionCenter();
+        const q = center
+          .peekQuestions()
+          .find((p) => p.id === msg.id);
+        const a = q ? undefined : center.peekAsks().find((p) => p.id === msg.id);
+        if (q) {
+          // If Stage B is already waiting in the terminal, complete that
+          // LineEditor with the dock answer too. The terminal path journals
+          // the user bubble itself, so avoid writing a duplicate here.
+          const deliveredToTerminal = agentIO.resolveQuestionPrompt(q.id, msg.answer);
+          if (!deliveredToTerminal) {
+            hub.journalUserSubmission(`[answer to @${q.sender}] ${q.query}\n→ ${msg.answer}`, 'prompt');
+          }
+        } else if (a) {
+          // Not a question → an ask-kind entry (bash-judge / git_commit /
+          // DOSQ…): settle its deferred promise. Journal it the same way so
+          // replay shows the answer bubble; the asker label replaces the
+          // sender label.
+          hub.journalUserSubmission(`[answer to ${a.asker}] ${a.query}\n→ ${msg.answer}`, 'prompt');
+        }
+        // Resolve AFTER journaling so the answer bubble precedes the queue
+        // mutation's snapshot. An unknown id is an idempotent no-op.
+        center.resolve(msg.id, msg.answer);
       }
       break;
     case 'steer':

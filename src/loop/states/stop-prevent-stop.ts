@@ -330,7 +330,12 @@ export async function checkPreventStop(
     const v = verdicts[0];
     if (!v || typeof v.held !== 'boolean') return NO_HOLD; // malformed — fail-open
     if (v.ending === 'blocked') return NO_HOLD;
-    if (v.ending === 'complete' && v.completeness?.verdict !== 'unverified') return NO_HOLD;
+    // Tight equality: ONLY an explicit 'verified' allows the stop. A typo'd
+    // or unexpected verdict value ("unverfied", "Verified", …) must fall to
+    // the held branch — anything less than the three-part verified-complete
+    // test is partial. Omitted completeness is handled here too: a 'complete'
+    // without the self-audit is a bare claim, not evidence.
+    if (v.ending === 'complete' && v.completeness?.verdict === 'verified') return NO_HOLD;
     return {
       held: true,
       ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),

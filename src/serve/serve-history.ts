@@ -57,11 +57,13 @@ function djb2(str: string): string {
  *                       appended user-input journal records — the transcript
  *                       is the single durable source of history)
  *   - messageLog:      length + last entry's timestamp (in-memory tail)
- *   - steeringBuffer:  its length (the transient steering queue — flips as
+ *   - steering queue:   its revision (a transient snapshot that flips as
  *                       notes are pushed/drained; NOT a durable file, so a
  *                       body-content hash that folds these fields in would
  *                       diverge from a file-only fingerprint. Without it a
  *                       steering push would be masked by a 304.)
+ *   - question queue:    its revision (covers pending questions AND asks,
+ *                       so an ask-only mutation cannot be hidden by a 304.)
  *   - isRunning:       the agent running flag (transient — a running/idle
  *                       flip changes the payload's `isRunning` field but no
  *                       durable file, so it MUST be folded in or a 304 hides
@@ -82,7 +84,8 @@ export function computeHistoryVersion(
   isRunning: boolean,
   messageLog?: readonly LogEntry[],
   transcriptHasRecords?: boolean,
-  lastSeq?: number
+  lastSeq?: number,
+  questionRevision = 0
 ): string {
   const parts: string[] = [];
   // Durable file fingerprint — mtimeMs + size. A missing file contributes
@@ -141,6 +144,10 @@ export function computeHistoryVersion(
   // changes the set the client must adopt (see the revisioned-snapshot note
   // in src/loop/steering-manager.ts).
   parts.push(`steer:${steeringRevision}`);
+  // Pending questions AND asks are transient snapshots, not transcript
+  // records. Include their shared revision so ask-only mutations cannot be
+  // hidden behind a 304 response.
+  parts.push(`questions:${questionRevision}`);
   parts.push(`running:${isRunning ? 1 : 0}`);
   // THE FALLBACK WINDOW: while the transcript holds no records, /history's BODY
   // is the in-memory messageLog (see readHistory's predicate), and that log is

@@ -65,6 +65,10 @@ export interface ServeHubLike {
   gracefulShutdown(): Promise<void>;
   restartServe(): Promise<void>;
 
+  // ── webui consumer presence ──
+  /** True iff at least one browser client is connected (ask routing gate). */
+  hasWebClient(): boolean;
+
   // ── addressing ──
   getPort(): number;
   getHost(): string | null;

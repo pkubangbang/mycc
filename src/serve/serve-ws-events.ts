@@ -16,6 +16,7 @@
 import type { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 import { agentIO } from '../loop/agent-io.js';
+import { getQuestionCenter } from '../loop/question-center.js';
 import type { ClientRegistry } from './serve-clients.js';
 import type { DisconnectTimer } from './serve-disconnect-timer.js';
 
@@ -87,6 +88,9 @@ export function onWsClose(host: WsEventHost, ws: WebSocket): void {
   if (!host.isRunning()) return;
   host.clients.delete(ws);
   if (host.clients.size === 0) {
+    // No browser can answer dock asks now. Flush immediately, including in
+    // persistent serve mode where the reconnect timer never expires.
+    getQuestionCenter().flushAsks();
     host.disconnectTimer.start();
   }
 }

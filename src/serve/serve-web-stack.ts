@@ -26,6 +26,7 @@ import vue from '@vitejs/plugin-vue';
 import { agentIO } from '../loop/agent-io.js';
 import { getMaxUploadMb, shouldDaemon, getApiProvider, isVerbose } from '../config.js';
 import { getSteeringManager } from '../loop/steering-manager.js';
+import { getQuestionCenter } from '../loop/question-center.js';
 import type { LogEntry } from './serve-types.js';
 import {
   computeClearBoundarySeq,
@@ -238,6 +239,7 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
     // source is live.
     app.get('/history', (req, res) => {
       const steering = getSteeringManager().snapshot();
+      const questions = getQuestionCenter().snapshot();
       const transcriptPath = host.transcriptPath();
       const messageLog = host.messageLog();
       const records = transcriptPath ? readTranscriptRecords(transcriptPath) : [];
@@ -247,7 +249,8 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
         host.agentRunning(),
         messageLog,
         records.length > 0,
-        maxSeqOfRecords(records)
+        maxSeqOfRecords(records),
+        questions.revision
       );
       res.set('ETag', etag);
       res.set('Cache-Control', 'no-cache');
@@ -281,6 +284,11 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
         // in-flight snapshot can never re-insert a note the user just resolved.
         steeringRevision: steering.revision,
         steeringBuffer: steering.notes,
+        // QuestionDock: same revisioned-snapshot adoption contract for the
+        // pending-question queue (see question-center.ts header).
+        questionRevision: questions.revision,
+        questionBuffer: questions.questions,
+        askBuffer: questions.asks,
         isRunning: host.agentRunning()
       });
       res.status(200).set({ 'Content-Type': 'application/json' }).end(payload);

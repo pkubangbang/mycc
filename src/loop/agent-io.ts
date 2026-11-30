@@ -16,6 +16,8 @@ import { isVerbose } from '../config.js';
 import { getToolColor } from '../utils/tool-colors.js';
 import { slashRegistry } from '../slashes/index.js';
 import { tryGetServeHub, onServeHubReady } from '../serve/serve-registry.js';
+import { getQuestionCenter } from './question-center.js';
+import type { AskKind, AskChoice } from './question-center.js';
 import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
 import type { DisplayNote } from './triologue/transcript.js';
@@ -111,6 +113,12 @@ export interface AskOptions {
   onEsc?: string;
   /** Value to resolve with when Enter pressed on empty input. If not set, returns ''. */
   onEnter?: string;
+  /** Who is asking (ask-kind entries label the dock with it; 'lead' is implicit). */
+  asker?: string;
+  /** Force the terminal LineEditor even while the WebUI server is running. */
+  forceTerminal?: boolean;
+  /** Id of a queued teammate question this terminal prompt is currently answering. */
+  questionId?: number;
   /** If true, the serve-mode card renders as a 'notice' — an instruction
    *  plus a single OK button with NO free-text input. Used for prompts where
    *  the user performs an action outside the chat (e.g. editing the DOSQ
@@ -150,6 +158,60 @@ function parseBracketDefault(query: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Classify an ask for the webui answer surface, mirroring the terminal's own
+ * acceptance rules so both surfaces offer the same answers.
+ *
+ * Precedence: `notice` (an instruction + one OK button, answer normally '')
+ * beats a trailing bracket (button per token) beats a bare `onEnter` (a
+ * single Continue button) beats free text. The returned `allowEmpty` is what
+ * makes a notice answerable at all: its correct answer is ''.
+ */
+function classifyAsk(
+  query: string,
+  options?: { onEnter?: string; onEsc?: string; notice?: boolean }
+): { kind: AskKind; choices?: AskChoice[]; allowEmpty: boolean } {
+  const labelFor = (tok: string): string => {
+    const lower = tok.toLowerCase();
+    if (lower === 'y') return 'Yes';
+    if (lower === 'n') return 'No';
+    if (lower === 'q') return 'Quit';
+    return tok;
+  };
+
+  if (options?.notice) {
+    return {
+      kind: 'notice',
+      choices: [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }],
+      allowEmpty: true
+    };
+  }
+
+  const querySansMarker = query.replace(/\s*>\s*$/, '');
+  const bracketMatch = querySansMarker.match(/\[([^\]]+)\]$/);
+  if (bracketMatch) {
+    const choices = bracketMatch[1].split('/').map((tok) => ({
+      label: labelFor(tok),
+      value: tok.toLowerCase(),
+      isDefault: tok !== tok.toLowerCase()
+    }));
+    return { kind: 'choice', choices, allowEmpty: choices.some((c) => c.value === '') };
+  }
+
+  if (options?.onEnter !== undefined) {
+    return {
+      kind: 'confirm',
+      choices: [
+        { label: 'Continue', value: options.onEnter, isDefault: true },
+        { label: 'Cancel', value: options.onEsc ?? '' }
+      ],
+      allowEmpty: options.onEnter === ''
+    };
+  }
+
+  return { kind: 'input', allowEmpty: false };
 }
 
 /**
@@ -230,6 +292,10 @@ class AgentIO {
   // getInput() to a catch block in prompt.ts. Nulled alongside askResolver
   // on every completion path (onDone, ESC cancel, catch, abortAsk).
   private askRejecter: ((reason: unknown) => void) | null = null;
+  /** Active Stage-B question id, if this LineEditor is answering a teammate question. */
+  private activeQuestionPromptId: number | null = null;
+  /** The LineEditor's normal completion path, exposed for an answer from the WebUI dock. */
+  private activeAskSubmit: ((value: string) => void) | null = null;
 
   // Re-entrancy guard: queue concurrent ask() calls so the singleton
   // askResolver/askOnEsc/activeLineEditor fields are never
@@ -279,6 +345,8 @@ class AgentIO {
           this.askResolver = null;
           this.askOnEsc = null;
           this.askRejecter = null;
+          this.activeQuestionPromptId = null;
+          this.activeAskSubmit = null;
           if (onEscValue !== null) {
             // ESC cancels the question with the specified value
             this.activeLineEditor.close();
@@ -415,6 +483,9 @@ class AgentIO {
     }
     // Set neglected mode (subsequent logs will be buffered)
     this.setNeglectedMode(true);
+    // Dock asks await deferred promises rather than the LineEditor. Interrupt
+    // must settle them or the active tool can never return to STOP.
+    getQuestionCenter().flushAsks();
 
     const controller = this.getLlmAbortController();
     if (controller) {
@@ -881,12 +952,25 @@ class AgentIO {
     this.askResolver = null;
     this.askOnEsc = null;
     this.askRejecter = null;
+    this.activeQuestionPromptId = null;
+    this.activeAskSubmit = null;
     lineEditor.close();
     this.activeLineEditor = null; // clear FIRST so isInteractionMode() returns false
     this.flushOutput();
     rejecter(new PromptAbortError());
     // Wake the next queued ask() so it can proceed.
     this.drainAskQueue();
+  }
+
+  /**
+   * Complete the active terminal Stage-B prompt with an answer submitted
+   * through the WebUI dock. Reuse the LineEditor's regular completion callback
+   * so its cleanup/default/journal continuation remains exactly one path.
+   */
+  resolveQuestionPrompt(id: number, answer: string): boolean {
+    if (this.activeQuestionPromptId !== id || !this.activeAskSubmit) return false;
+    this.activeAskSubmit(answer);
+    return true;
   }
 
   /**
@@ -904,102 +988,23 @@ class AgentIO {
       throw new Error('question() only available in main process');
     }
 
-    // Serve mode: route input via an interactive card over the WebSocket,
-    // bypassing LineEditor entirely. The card renders as a text input, a
-    // confirm dialog, or a choice button set in the web UI depending on the
-    // AskOptions, so onEsc/onEnter/initialContent are honored — no behavioral
-    // divergence from the terminal path.
-    //
-    // Serve cards use a unique cardId with their own per-card resolver
-    // (waitForCardResponse), so concurrent serve asks are inherently safe and
-    // do NOT need the askQueue re-entrancy guard below (which only protects
-    // the singleton askResolver path of the terminal LineEditor).
-    //
-    // LAZY: tryGetServeHub() may be null on a plain terminal boot — the `?.`
-    // makes the serve branch fall through to the terminal LineEditor path.
+    // Use the WebUI dock only while a browser can actually answer. A headless
+    // serve process must fall through to the terminal LineEditor; broadcasting
+    // a card to zero clients strands this await forever. forceTerminal pins a
+    // prior prompt-stage transport decision across a browser-connect race.
     const serveHub = tryGetServeHub();
-    if (serveHub?.isRunning()) {
-      const hub = serveHub;
-      const cardId = `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      // Determine card kind + options using the [?/?] trailing-bracket
-      // protocol: only queries ending with a bracket suffix like [y/N], [Y/n],
-      // [1/2/3/4], or [y/N/path] get enhanced button-card rendering. The
-      // bracket encodes the quick-action options; an UPPERCASE token marks the
-      // default (highlighted) button, following the CLI convention.
-      //
-      // A trailing CLI prompt marker ("> " or ">") is stripped before the
-      // match so hand_over's "Save tmux session? [y/N] > " still classifies
-      // as a choice card.
-      //
-      // No bracket → fall back to the historical heuristics:
-      //  - onEnter set (press-Enter-to-continue style) → confirm
-      //  - default                                                → input
-      let kind: 'input' | 'confirm' | 'choice' | 'notice' = 'input';
-      let cardOptions: { label: string; value: string; isDefault?: boolean }[] | undefined;
-
-      // 'notice' flag takes precedence: render an instruction + a single OK
-      // button with NO free-text input. Used by /load & --from DOSQ
-      // confirmations where the user edits an external file then
-      // acknowledges — a textarea there is useless and misleading. The OK
-      // button resolves to onEnter (default '') so the terminal path (which
-      // ignores `kind`) behaves identically: Enter-on-empty → onEnter → ''.
-      if (options?.notice) {
-        kind = 'notice';
-        cardOptions = [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }];
-      } else {
-        // Strip a trailing CLI prompt marker ("> " or ">").
-        const querySansMarker = query.replace(/\s*>\s*$/, '');
-        // Match a trailing bracket: [a/B/c] or [1/2/3/4] etc.
-        const bracketMatch = querySansMarker.match(/\[([^\]]+)\]$/);
-        if (bracketMatch) {
-          const tokens = bracketMatch[1].split('/');
-          // Map well-known letter tokens to human labels; numeric / other
-          // tokens pass through as their own label.
-          const labelFor = (tok: string): string => {
-            const lower = tok.toLowerCase();
-            if (lower === 'y') return 'Yes';
-            if (lower === 'n') return 'No';
-            if (lower === 'q') return 'Quit';
-            return tok;
-          };
-          cardOptions = tokens.map((tok) => {
-            const isDefault = tok !== tok.toLowerCase(); // contains an uppercase letter
-            return {
-              label: labelFor(tok),
-              value: tok.toLowerCase(),
-              isDefault
-            };
-          });
-          kind = 'choice';
-        } else if (options?.onEnter !== undefined) {
-          kind = 'confirm';
-          cardOptions = [
-            { label: 'Continue', value: options.onEnter },
-            { label: 'Cancel', value: options.onEsc ?? '' }
-          ];
-        }
-      }
-
-      hub.broadcastCard({
-        type: 'card',
-        cardId,
+    if (!options?.forceTerminal && serveHub?.isRunning() && serveHub.hasWebClient()) {
+      const classified = classifyAsk(query, options);
+      const { promise } = getQuestionCenter().registerAsk({
+        asker: options?.asker ?? 'lead',
         query,
-        kind,
-        options: cardOptions,
-        initialContent: options?.initialContent
+        options: { onEsc: options?.onEsc, onEnter: options?.onEnter },
+        kind: classified.kind,
+        choices: classified.choices,
+        initialContent: options?.initialContent,
+        allowEmpty: classified.allowEmpty
       });
-
-      const result = await hub.waitForCardResponse(cardId);
-
-      // If serve stopped mid-card (ESC/exit/timeout), the resolver returns
-      // null. Fall back to onEsc if provided, else '' (same as terminal
-      // returning empty). We do NOT throw — the caller (state machine)
-      // expects a string.
-      if (result === null) {
-        return options?.onEsc ?? '';
-      }
-      return result;
+      return promise;
     }
 
     // Re-entrancy guard: if another ask() is already active (askResolver set),
@@ -1072,45 +1077,50 @@ class AgentIO {
       }
 
       try {
+        const onDone = (value: string) => {
+          // Stop wrap-up polling
+          stopPolling();
+
+          // Save history
+          this.lineHistory = this.activeLineEditor?.getHistory() || [];
+          this.activeLineEditor?.close();
+          this.activeLineEditor = null; // Clear FIRST - so isInteractionMode() returns false
+
+          // Clear ask cancellation state
+          this.askResolver = null;
+          this.askOnEsc = null;
+          this.askRejecter = null;
+          this.activeQuestionPromptId = null;
+          this.activeAskSubmit = null;
+
+          // Flush buffered output (after clearing activeLineEditor)
+          this.flushOutput();
+
+          // On empty input (Enter with no text), resolve to a sensible
+          // default so the bracket convention is honored even in the
+          // terminal path: 1) explicit onEnter option (caller-provided
+          // default), else 2) the [?/?] bracket default token parsed from
+          // the query (e.g. [y/N]->'n', [Y/n]->'y', [1/2/3/4]->'4'),
+          // else 3) the bare empty string. This keeps terminal behavior in
+          // sync with the serve-mode card classification above and removes
+          // the need for every caller to patch its own "empty means default"
+          // check (the bug that caused git_commit's "User responded: "" when
+          // Enter meant No).
+          let finalValue = value;
+          if (value === '') {
+            finalValue = options?.onEnter !== undefined ? options.onEnter : (parseBracketDefault(query) ?? value);
+          }
+          resolve(finalValue);
+
+          // Wake the next queued ask() so it can proceed
+          this.drainAskQueue();
+        };
+        this.activeQuestionPromptId = options?.questionId ?? null;
+        this.activeAskSubmit = options?.questionId !== undefined ? onDone : null;
         this.activeLineEditor = new LineEditor({
           prompt,
           stdout: process.stdout,
-          onDone: (value: string) => {
-            // Stop wrap-up polling
-            stopPolling();
-
-            // Save history
-            this.lineHistory = this.activeLineEditor?.getHistory() || [];
-            this.activeLineEditor?.close();
-            this.activeLineEditor = null; // Clear FIRST - so isInteractionMode() returns false
-
-            // Clear ask cancellation state
-            this.askResolver = null;
-            this.askOnEsc = null;
-            this.askRejecter = null;
-
-            // Flush buffered output (after clearing activeLineEditor)
-            this.flushOutput();
-
-            // On empty input (Enter with no text), resolve to a sensible
-            // default so the bracket convention is honored even in the
-            // terminal path: 1) explicit onEnter option (caller-provided
-            // default), else 2) the [?/?] bracket default token parsed from
-            // the query (e.g. [y/N]->'n', [Y/n]->'y', [1/2/3/4]->'4'),
-            // else 3) the bare empty string. This keeps terminal behavior in
-            // sync with the serve-mode card classification above and removes
-            // the need for every caller to patch its own "empty means default"
-            // check (the bug that caused git_commit's "User responded: "" when
-            // Enter meant No).
-            let finalValue = value;
-            if (value === '') {
-              finalValue = options?.onEnter !== undefined ? options.onEnter : (parseBracketDefault(query) ?? value);
-            }
-            resolve(finalValue);
-
-            // Wake the next queued ask() so it can proceed
-            this.drainAskQueue();
-          },
+          onDone,
           history: this.lineHistory,
           onContentChange: (content: string) => {
             if (content.startsWith('/')) {
@@ -1187,6 +1197,8 @@ class AgentIO {
         this.askResolver = null;
         this.askOnEsc = null;
         this.askRejecter = null;
+        this.activeQuestionPromptId = null;
+        this.activeAskSubmit = null;
         // Wake the next queued ask() so it can proceed
         this.drainAskQueue();
         throw e;
