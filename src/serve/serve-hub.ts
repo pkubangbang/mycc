@@ -542,6 +542,20 @@ export class ServeHub implements HubHandler, ServeHubLike {
    * carry: a blocked PROMPT wait, auto, running and plan/normal mode.
    */
   private replayConnectionState(ws: WebSocket): void {
+    // The pending queue is transient loop state, not transcript history.
+    // Every fresh socket must receive the current snapshot, even if its
+    // mutation happened before this browser connected.
+    const questions = getQuestionCenter().snapshot();
+    try {
+      ws.send(JSON.stringify({
+        type: 'question-state',
+        questionRevision: questions.revision,
+        questions: questions.questions,
+        asks: questions.asks
+      }));
+    } catch {
+      /* ignore */
+    }
     if (this.inputResolver) {
       try {
         ws.send(JSON.stringify({ type: 'prompt', content: '' }));
@@ -634,6 +648,9 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   /** Resolve blocked waitForInput() with null + clear all card resolvers. */
   abortInput(): void {
+    // Shared cancellation seam for shutdown and /clear. Deferred dock asks
+    // use the same onEsc fallback as aborted serve cards.
+    getQuestionCenter().flushAsks();
     if (this.inputResolver) {
       this.inputResolver(null);
     }
