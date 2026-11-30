@@ -187,6 +187,26 @@ export interface PendingAsk {
   asker: string;
   query: string;
   options?: { onEsc?: string; onEnter?: string };
+  /** Rendering kind — mirrors AskKind in src/loop/question-center.ts.
+   *  `notice`'s correct answer is the EMPTY string, so its OK button must
+   *  never be blocked by a non-empty rule. Absent means `input`. */
+  kind?: AskKind;
+  /** Buttons for confirm/choice/notice; absent for input. */
+  choices?: AskChoice[];
+  /** Prefill for a free-text answer. */
+  initialContent?: string;
+  /** True when an EMPTY answer is a complete answer (notice / '' onEnter). */
+  allowEmpty?: boolean;
+}
+
+/** How the answer surface renders an ask (mirrors AskKind server-side). */
+export type AskKind = 'input' | 'confirm' | 'choice' | 'notice';
+
+/** One selectable answer on a confirm/choice/notice ask. */
+export interface AskChoice {
+  label: string;
+  value: string;
+  isDefault?: boolean;
 }
 
 /**

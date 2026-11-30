@@ -33,6 +33,7 @@ import AttachmentBar from './chat-input/AttachmentBar.vue';
 import AttachmentManager from './chat-input/AttachmentManager.vue';
 import InputNoticeBar from './chat-input/InputNoticeBar.vue';
 import MagicQueryDialog from './chat-input/MagicQueryDialog.vue';
+import QuestionDock from './QuestionDock.vue';
 import type { MagicQuery } from './chat-input/MagicQueryDialog.vue';
 
 const props = defineProps<{ state: ChatState }>();
@@ -454,6 +455,13 @@ function fmtTime(at: number): string {
     @dragleave="onDragLeave"
     @drop="onDrop"
   >
+    <!-- Pending answers (asks + teammate questions) sit directly above the
+         composer, OUTSIDE the scrollable chat log: a blocked agent must be
+         visible without scrolling, whether the user is at the bottom of the
+         transcript or scrolled up. The composer is NOT locked — answers go
+         through these cards, so the user can keep typing other input. -->
+    <QuestionDock :asks="state.askQueue" :questions="state.questionQueue" />
+
     <!-- State-machine stage tag row (diagnostic) — visible ONLY in
          detailed-logs (详细日志) mode. -->
     <div v-if="state.verboseLogs" class="stage-row" :class="{ 'stage-row--vacuum': isVacuumStage }">

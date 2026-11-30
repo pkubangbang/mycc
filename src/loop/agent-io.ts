@@ -17,6 +17,7 @@ import { getToolColor } from '../utils/tool-colors.js';
 import { slashRegistry } from '../slashes/index.js';
 import { tryGetServeHub, onServeHubReady } from '../serve/serve-registry.js';
 import { getQuestionCenter } from './question-center.js';
+import type { AskKind, AskChoice } from './question-center.js';
 import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
 import type { DisplayNote } from './triologue/transcript.js';
@@ -157,6 +158,60 @@ function parseBracketDefault(query: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Classify an ask for the webui answer surface, mirroring the terminal's own
+ * acceptance rules so both surfaces offer the same answers.
+ *
+ * Precedence: `notice` (an instruction + one OK button, answer normally '')
+ * beats a trailing bracket (button per token) beats a bare `onEnter` (a
+ * single Continue button) beats free text. The returned `allowEmpty` is what
+ * makes a notice answerable at all: its correct answer is ''.
+ */
+function classifyAsk(
+  query: string,
+  options?: { onEnter?: string; onEsc?: string; notice?: boolean }
+): { kind: AskKind; choices?: AskChoice[]; allowEmpty: boolean } {
+  const labelFor = (tok: string): string => {
+    const lower = tok.toLowerCase();
+    if (lower === 'y') return 'Yes';
+    if (lower === 'n') return 'No';
+    if (lower === 'q') return 'Quit';
+    return tok;
+  };
+
+  if (options?.notice) {
+    return {
+      kind: 'notice',
+      choices: [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }],
+      allowEmpty: true
+    };
+  }
+
+  const querySansMarker = query.replace(/\s*>\s*$/, '');
+  const bracketMatch = querySansMarker.match(/\[([^\]]+)\]$/);
+  if (bracketMatch) {
+    const choices = bracketMatch[1].split('/').map((tok) => ({
+      label: labelFor(tok),
+      value: tok.toLowerCase(),
+      isDefault: tok !== tok.toLowerCase()
+    }));
+    return { kind: 'choice', choices, allowEmpty: choices.some((c) => c.value === '') };
+  }
+
+  if (options?.onEnter !== undefined) {
+    return {
+      kind: 'confirm',
+      choices: [
+        { label: 'Continue', value: options.onEnter, isDefault: true },
+        { label: 'Cancel', value: options.onEsc ?? '' }
+      ],
+      allowEmpty: options.onEnter === ''
+    };
+  }
+
+  return { kind: 'input', allowEmpty: false };
 }
 
 /**
@@ -939,10 +994,15 @@ class AgentIO {
     // prior prompt-stage transport decision across a browser-connect race.
     const serveHub = tryGetServeHub();
     if (!options?.forceTerminal && serveHub?.isRunning() && serveHub.hasWebClient()) {
+      const classified = classifyAsk(query, options);
       const { promise } = getQuestionCenter().registerAsk({
         asker: options?.asker ?? 'lead',
         query,
-        options: { onEsc: options?.onEsc, onEnter: options?.onEnter }
+        options: { onEsc: options?.onEsc, onEnter: options?.onEnter },
+        kind: classified.kind,
+        choices: classified.choices,
+        initialContent: options?.initialContent,
+        allowEmpty: classified.allowEmpty
       });
       return promise;
     }

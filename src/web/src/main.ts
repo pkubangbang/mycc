@@ -618,6 +618,11 @@ async function fetchConfig(): Promise<boolean> {
       store.messages.splice(0, store.messages.length);
       store.teammateMessages.splice(0, store.teammateMessages.length);
       store.resetSteering();
+      // The question queue's revision is per-process too (question-center.ts
+      // never resets it), so a new serve process numbers it from 1 again. A
+      // client holding a higher revision would reject every snapshot as stale
+      // and the dock would stay empty forever.
+      store.resetQuestions();
       // The allow-list mirror is SESSION state: `/reload` reseeds from the
       // original `--allow-auto-commit` flag and discards session edits, and a
       // serve restart starts fresh. Keeping the previous process's list would

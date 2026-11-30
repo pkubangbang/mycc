@@ -60,6 +60,27 @@ export interface PendingQuestion {
 }
 
 /** One pending lead-side ask (e.g. bash-judge confirmation). Ids share the question namespace. */
+/**
+ * How the answer surface renders this ask. Derived by `ask()` from the same
+ * grammar the terminal LineEditor honours, so the webui button set matches
+ * what the terminal would accept (no divergence between the two surfaces):
+ * - `input`   — free text only.
+ * - `confirm` — one button for `options.onEnter` (Enter-to-continue).
+ * - `choice`  — one button per trailing `[a/B/c]` token (uppercase = default).
+ * - `notice`  — a single OK button resolving to `options.onEnter`; the answer
+ *               is normally the EMPTY string, so the answer surface must never
+ *               demand non-empty text (an empty answer is a complete answer).
+ */
+export type AskKind = 'input' | 'confirm' | 'choice' | 'notice';
+
+/** One selectable answer on a `choice`/`confirm`/`notice` ask. */
+export interface AskChoice {
+  label: string;
+  value: string;
+  /** True for the bracket's uppercase token (the Enter/default answer). */
+  isDefault?: boolean;
+}
+
 export interface PendingAsk {
   id: number;
   /** Who is asking, as rendered on the answer surface ('lead' is implicit). */
@@ -67,6 +88,14 @@ export interface PendingAsk {
   /** The ask text (same card-classification grammar as ask(): trailing [?/?] brackets etc.). */
   query: string;
   options?: { onEsc?: string; onEnter?: string };
+  /** Rendering kind; absent means `input` (legacy snapshots). */
+  kind?: AskKind;
+  /** Buttons for `confirm`/`choice`/`notice`; absent for `input`. */
+  choices?: AskChoice[];
+  /** Prefill for a free-text answer (e.g. a plan draft to edit). */
+  initialContent?: string;
+  /** True when an EMPTY answer is a complete answer (notice / empty onEnter). */
+  allowEmpty?: boolean;
 }
 
 /** The queue plus its version — the unit of client adoption. */
