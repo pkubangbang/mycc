@@ -340,15 +340,18 @@ export class Core extends BaseCore implements CoreModule {
       };
     }
 
-    // In serve (webui) mode, the asker + query render together on a single
-    // interactive card. The dashed '--------------------' separator brief line
-    // is a terminal-only visual divider — emitting it in the webui produces a
-    // redundant `[question] --------------------` log bubble above the card,
-    // which reads as "a message with dashes, then a card". So in serve mode
-    // we fold the asker into the card query and skip the separator brief.
+    // In serve (webui) mode the ask routes through agentIO.ask's serve
+    // branch: with a browser attached it registers as an ask-kind entry in
+    // the interaction center (dock-only, composer never locks); without one
+    // it becomes a blocking card. Either way the asker label travels in the
+    // options — the dashed '--------------------' separator brief stays a
+    // terminal-only visual divider and is skipped here in both sub-cases.
     if (isWebUiUp()) {
-      const cardQuery = asker && asker !== 'lead' ? `(${asker}) ${query}` : query;
-      const answer = await agentIO.ask(cardQuery, { onEsc: options?.onEsc, onEnter: options?.onEnter });
+      const answer = await agentIO.ask(query, {
+        onEsc: options?.onEsc,
+        onEnter: options?.onEnter,
+        asker
+      });
       return { question: query, answer, reason: '', source: 'user' };
     }
 

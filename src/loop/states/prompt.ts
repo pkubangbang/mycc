@@ -222,51 +222,57 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
 
   // ── QuestionDock Stage B (docs/question-dock-prototype.md §3.1) ──
   // Pending teammate questions surface at the PROMPT, one at a time, BEFORE
-  // the normal input wait. The run was interrupted (the user pressed ESC at
-  // the spinner Stage-A badge, or the turn ended naturally at COLLECT and
-  // the drain already consumed the pre-answered entries — anything still in
-  // the queue was never answered). Typing here answers the question, not a
-  // query: the answer goes to questionCenter.resolve() (responder → child
-  // IPC), and the loop continues to the next question or falls through to
-  // the normal prompt. This gate sits before the auto/autofly gates' input
-  // wait but after them on purpose: an auto-mode loop returns AWAIT above
-  // without user interaction, so questions in auto mode stay queued for
-  // the next interactive PROMPT (COLLECT's drain asks them via core.question
-  // as before — auto mode has no human to answer a footer).
+  // the normal input wait — in the TERMINAL. When a webui client is
+  // attached, this blocking box is NOT shown: the webui's surface is the
+  // persistent dock (ask entries + questions ride the question-state
+  // snapshot), and the user answers through the dock dialog at any moment.
+  // Showing BOTH (the dock + this Stage-B card re-asked through agentIO.ask
+  // → the ask serve branch → another widget) was the post-停止 duplicate
+  // flow. Serve-without-browser still gets the blocking box (the hub runs
+  // but nobody is attached to the dock).
   const questionCenter = getQuestionCenter();
-  while (questionCenter.count() > 0) {
-    const q = questionCenter.peekHead();
-    if (!q) break; // raced empty between count() and peek — exit loop
-    const total = questionCenter.count();
-    console.log(
-      chalk.yellow(
-        `┌─ question from @${q.sender}${total > 1 ? ` (1 of ${total})` : ''} ${'─'.repeat(
-          Math.max(0, 36 - q.sender.length)
-        )}┐`
-      )
-    );
-    console.log(chalk.yellow(`│ ${q.query.split('\n').join('\n│ ')}`));
-    console.log(chalk.yellow(`└${'─'.repeat(40)}┘`));
-    // Special answer footer: the LineEditor whisper rides the editor's own
-    // re-render (swallow-proof per the design doc), telling the user that
-    // ENTER submits the ANSWER, not a query. agentIO.ask reuses the
-    // useAsPrompt mechanics; the whisper is set through the question text
-    // itself below — ask() prints it above the prompt.
-    const answer = await agentIO.ask(`${q.query}`, { useAsPrompt: true, onEsc: '' });
-    // ESC (empty answer via onEsc '') breaks to the normal prompt, leaving
-    // the question queued — the user can come back (or answer at COLLECT).
-    if (answer === '') {
-      console.log(chalk.gray('(question kept in queue — it will be asked again)'));
-      break;
+  const webClientAttached = (() => {
+    const hub = tryGetServeHub();
+    // Optional-call: test stubs and older hub shapes may not expose the
+    // member yet; a missing hasWebClient means "no web client known" and
+    // keeps the blocking Stage-B flow (the safe default).
+    return !!(hub?.isRunning() && hub.hasWebClient?.());
+  })();
+  if (!webClientAttached) {
+    while (questionCenter.count() > 0) {
+      const q = questionCenter.peekHead();
+      if (!q) break; // raced empty between count() and peek — exit loop
+      const total = questionCenter.count();
+      console.log(
+        chalk.yellow(
+          `┌─ question from @${q.sender}${total > 1 ? ` (1 of ${total})` : ''} ${'─'.repeat(
+            Math.max(0, 36 - q.sender.length)
+          )}┐`
+        )
+      );
+      console.log(chalk.yellow(`│ ${q.query.split('\n').join('\n│ ')}`));
+      console.log(chalk.yellow(`└${'─'.repeat(40)}┘`));
+      // Special answer footer: the LineEditor whisper rides the editor's own
+      // re-render (swallow-proof per the design doc), telling the user that
+      // ENTER submits the ANSWER, not a query. agentIO.ask reuses the
+      // useAsPrompt mechanics; the whisper is set through the question text
+      // itself below — ask() prints it above the prompt.
+      const answer = await agentIO.ask(`${q.query}`, { useAsPrompt: true, onEsc: '' });
+      // ESC (empty answer via onEsc '') breaks to the normal prompt, leaving
+      // the question queued — the user can come back (or answer at COLLECT).
+      if (answer === '') {
+        console.log(chalk.gray('(question kept in queue — it will be asked again)'));
+        break;
+      }
+      questionCenter.resolve(q.id, answer);
+      console.log(chalk.green(`✓ answer sent to @${q.sender}`));
+      // Journal the Q&A as existing record kinds: the question row rode the
+      // DisplayNote path when it was enqueued (team.ts brief 'question');
+      // the answer journals as a plain 'user' record via triologue.user so
+      // /history renders the right-side bubble.
+      triologue.user(`[answer to @${q.sender}] ${q.query}\n→ ${answer}`);
+      turn.lastUserQuery = `answer to ${q.sender}'s question`;
     }
-    questionCenter.resolve(q.id, answer);
-    console.log(chalk.green(`✓ answer sent to @${q.sender}`));
-    // Journal the Q&A as existing record kinds: the question row rode the
-    // DisplayNote path when it was enqueued (team.ts brief 'question');
-    // the answer journals as a plain 'user' record via triologue.user so
-    // /history renders the right-side bubble.
-    triologue.user(`[answer to @${q.sender}] ${q.query}\n→ ${answer}`);
-    turn.lastUserQuery = `answer to ${q.sender}'s question`;
   }
 
   // ── Per-turn streak reset ──

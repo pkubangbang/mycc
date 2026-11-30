@@ -21,7 +21,7 @@
 
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { ChatMessage, SteeringNote, PendingQuestion, FileInfo, ConnectionStatus } from '../types';
+import type { ChatMessage, SteeringNote, PendingQuestion, PendingAsk, FileInfo, ConnectionStatus } from '../types';
 
 /** The 6 phases of the web UI interaction state machine.
  *
@@ -68,6 +68,7 @@ export const useChatStore = defineStore('chat', () => {
   // question, and the dock/dialog never patch incrementally.
   const questionRevision = ref(-1);
   const questionQueue = ref<PendingQuestion[]>([]);
+  const askQueue = ref<PendingAsk[]>([]);
   const messages = ref<ChatMessage[]>([]);
   const teammateMessages = ref<ChatMessage[]>([]);
   // Monotonic counter incremented on every AUTHORITATIVE /history
@@ -228,10 +229,11 @@ export const useChatStore = defineStore('chat', () => {
    * frame cannot re-insert a question the user already answered.
    * @returns true when the snapshot was adopted, false when it was stale.
    */
-  function adoptQuestions(revision: number, questions: PendingQuestion[]): boolean {
+  function adoptQuestions(revision: number, questions: PendingQuestion[], asks: PendingAsk[] = []): boolean {
     if (revision <= questionRevision.value) return false;
     questionRevision.value = revision;
     questionQueue.value = questions.slice();
+    askQueue.value = asks.slice();
     return true;
   }
 
@@ -239,6 +241,7 @@ export const useChatStore = defineStore('chat', () => {
   function resetQuestions(): void {
     questionRevision.value = -1;
     questionQueue.value = [];
+    askQueue.value = [];
   }
 
   /**
@@ -277,6 +280,7 @@ export const useChatStore = defineStore('chat', () => {
     steeringRevision,
     questionQueue,
     questionRevision,
+    askQueue,
     pendingSteeringReview,
     messages,
     teammateMessages,

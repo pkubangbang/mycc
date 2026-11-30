@@ -16,6 +16,7 @@ import { isVerbose } from '../config.js';
 import { getToolColor } from '../utils/tool-colors.js';
 import { slashRegistry } from '../slashes/index.js';
 import { tryGetServeHub, onServeHubReady } from '../serve/serve-registry.js';
+import { getQuestionCenter } from './question-center.js';
 import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
 import type { DisplayNote } from './triologue/transcript.js';
@@ -111,6 +112,8 @@ export interface AskOptions {
   onEsc?: string;
   /** Value to resolve with when Enter pressed on empty input. If not set, returns ''. */
   onEnter?: string;
+  /** Who is asking (ask-kind entries label the dock with it; 'lead' is implicit). */
+  asker?: string;
   /** If true, the serve-mode card renders as a 'notice' — an instruction
    *  plus a single OK button with NO free-text input. Used for prompts where
    *  the user performs an action outside the chat (e.g. editing the DOSQ
@@ -920,6 +923,23 @@ class AgentIO {
     const serveHub = tryGetServeHub();
     if (serveHub?.isRunning()) {
       const hub = serveHub;
+      // 「只在terminal阻塞的事件」: with a browser attached, the ask does
+      // NOT become a blocking card. It registers as an ask-kind entry in the
+      // interaction center; the webui renders it in the persistent dock
+      // (question-state frame, same id namespace) and the answer settles
+      // the deferred promise here — the composer never locks and no
+      // follow-up card appears after 停止. Without a browser (serve running
+      // headless), fall through to the blocking card below so the ask is
+      // still answerable in the terminal.
+      if (hub.hasWebClient()) {
+        const { ask, promise } = getQuestionCenter().registerAsk({
+          asker: options?.asker ?? 'lead',
+          query,
+          options: { onEsc: options?.onEsc, onEnter: options?.onEnter }
+        });
+        void ask; // ask.id is projected by the dock via the snapshot
+        return promise;
+      }
       const cardId = `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       // Determine card kind + options using the [?/?] trailing-bracket

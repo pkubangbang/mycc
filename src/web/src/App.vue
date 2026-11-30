@@ -48,7 +48,7 @@ function closeDrawer(): void {
          the dock is a read-only projection, and answers go through chatApi
          (question-answer WS frame). Composer stays enabled — questions are
          never answered through the main input. -->
-    <QuestionDock :questions="state.questionQueue" />
+    <QuestionDock :questions="state.questionQueue" :asks="state.askQueue" />
     <DebugPanel v-if="state.debugMode" :state="state" />
     <div class="middle-section" :class="{ 'has-team-card': !drawerOpen && state.teammateMessages.length > 0 }">
       <ChatLog :messages="state.messages" :state="state" />

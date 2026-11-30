@@ -115,6 +115,9 @@ export interface ChatMessage {
   /** QuestionDock: the full pending-question queue carried by a
    *  'question-state' broadcast. */
   questions?: PendingQuestion[];
+  /** QuestionDock: pending ask entries (lead-side asks) carried by the same
+   *  'question-state' snapshot — ids share the question namespace. */
+  asks?: PendingAsk[];
   /**
    * STRUCTURED crossroad card — attached to the ONE crossroad note (see
    * src/loop/crossroad-card.ts). Carries the drafted directions, which one was
@@ -170,6 +173,18 @@ export interface PendingQuestion {
   id: number;
   sender: string;
   reqId: number;
+  query: string;
+  options?: { onEsc?: string; onEnter?: string };
+}
+
+/** A pending lead-side ask (bash-judge / git_commit / DOSQ…), replica of the
+ * server's interaction-center ask entry. Ids SHARE the PendingQuestion
+ * namespace — the answer goes out as the same `question-answer` frame, so
+ * the server routes by id alone. */
+export interface PendingAsk {
+  id: number;
+  /** Who is asking ('lead' entries may omit). */
+  asker: string;
   query: string;
   options?: { onEsc?: string; onEnter?: string };
 }
@@ -271,6 +286,9 @@ export interface ChatState {
    *  of this array. */
   questionQueue: PendingQuestion[];
   questionRevision: number;
+  /** QuestionDock: pending ask entries (lead-side bash-judge etc.),
+   *  adopted with the questions in the same snapshot. */
+  askQueue: PendingAsk[];
   /** Steering notes the agent left queued when it reached PROMPT — the notes
    *  it never consumed. Surfaced as a temporary "继续…" card inside the chat log
    *  (SteeringReviewCard) so the user can send them as a fresh query or discard

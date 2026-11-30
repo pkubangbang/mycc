@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
-import type { PendingQuestion } from '../types';
+import type { PendingQuestion, PendingAsk } from '../types';
 import { chatApi } from '../main';
 
 /**
@@ -15,18 +15,49 @@ import { chatApi } from '../main';
  * question. No optimistic local removal: an unanswered frame would lie
  * about state we do not own (same rationale as resolveSteering).
  *
- * Boundary: capability props only (the question list + the answer sender).
+ * ASK entries (bash-judge / git_commit / DOSQ… — 「只在terminal阻塞的事件」)
+ * render in the SAME dock: they block only the terminal; on the webui they
+ * are persistent, non-blocking, answerable at any moment. Ids share the
+ * question namespace, so submitting an ask goes out on the identical
+ * `question-answer` frame.
+ *
+ * Boundary: capability props only (the entry list + the answer sender).
  * The 375px compact bar is CSS (container query) — no JS width measuring.
  */
-const props = defineProps<{ questions: PendingQuestion[] }>();
+
+/** One dock-renderable entry: a question or an ask, unified for the line/dialog. */
+export interface DockEntry {
+  id: number;
+  /** '@name' for questions, the asker label for asks. */
+  who: string;
+  query: string;
+  kind: 'question' | 'ask';
+}
+
+const props = defineProps<{ questions: PendingQuestion[]; asks: PendingAsk[] }>();
+
+const entries = computed<DockEntry[]>(() => [
+  ...props.questions.map<DockEntry>((q) => ({
+    id: q.id,
+    who: `@${q.sender}`,
+    query: q.query,
+    kind: 'question' as const
+  })),
+  ...props.asks.map<DockEntry>((a) => ({
+    id: a.id,
+    who: a.asker && a.asker !== 'lead' ? a.asker : 'lead',
+    query: a.query,
+    kind: 'ask' as const
+  }))
+]);
 
 /** Which queue slot the dock line currently shows. Wraps via modulo. */
 const cursor = ref(0);
 const dialogOpen = ref(false);
 const answerText = ref('');
 
-const current = computed(() => props.questions[cursor.value % Math.max(1, props.questions.length)]);
-const total = computed(() => props.questions.length);
+const current = computed(() => entries.value[cursor.value % Math.max(1, entries.value.length)]);
+const total = computed(() => entries.value.length);
 const position = computed(() => `${(cursor.value % Math.max(1, total.value)) + 1}/${total.value}`);
 
 function next(): void {
@@ -62,7 +93,7 @@ function onAnswerKeydown(e: KeyboardEvent): void {
     <button class="dock-line" type="button" @click="openDialog" :title="current?.query">
       <span class="q-icon">⚠</span>
       <span class="q-brief"
-        >{{ total }} question{{ total > 1 ? 's' : '' }} — @{{ current?.sender }}: {{ current?.query }}</span
+        >{{ total }} 待处理{{ total > 1 ? '（多个）' : '' }} — {{ current?.who }}: {{ current?.query }}</span
       >
       <span v-if="total > 1" class="q-position">{{ position }}</span>
     </button>
@@ -71,8 +102,8 @@ function onAnswerKeydown(e: KeyboardEvent): void {
     <!-- Click-to-answer dialog -->
     <div v-if="dialogOpen" class="q-dialog-backdrop" @click.self="dialogOpen = false">
       <div class="q-dialog" role="dialog" aria-label="answer question">
-        <div class="q-dialog-head">question ({{ position }})</div>
-        <div class="q-dialog-sender">@{{ current?.sender }}</div>
+        <div class="q-dialog-head">{{ current?.kind === 'ask' ? 'ask' : 'question' }} ({{ position }})</div>
+        <div class="q-dialog-sender">{{ current?.who }}</div>
         <div class="q-dialog-query">{{ current?.query }}</div>
         <textarea
           v-model="answerText"

@@ -67,6 +67,17 @@ export class ServeHub implements HubHandler, ServeHubLike {
   private webStack: WebStack | null = null;
   private clients = new ClientRegistry();
 
+  /**
+   * True when at least one browser client is connected to the webui right
+   * now. ask()'s serve branch routes to the interaction center (deferred
+   * promise, dock-only surface) ONLY when a web consumer exists; otherwise
+   * the blocking terminal card flow stays — serve-without-browser must not
+   * lose the ask.
+   */
+  hasWebClient(): boolean {
+    return this.clients.size > 0;
+  }
+
   // ── Input bridge — single resolver, no AbortController ──
   private inputResolver: ((input: string | null, fromSteering?: boolean) => void) | null = null;
   // Rejecter paired with inputResolver: an external wake (peer channel join)
@@ -450,7 +461,10 @@ export class ServeHub implements HubHandler, ServeHubLike {
       if (!this.isRunning()) return;
       this.clients.broadcastBespoke('question-state', {
         questionRevision: snapshot.revision,
-        questions: snapshot.questions
+        questions: snapshot.questions,
+        // Ask entries ride the SAME frame (no new frame types): the dock
+        // renders them like questions — asker label + query + answer dialog.
+        asks: snapshot.asks
       });
     });
   }

@@ -173,6 +173,17 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
           .find((p) => p.id === msg.id);
         if (q) {
           hub.journalUserSubmission(`[answer to @${q.sender}] ${q.query}\n→ ${msg.answer}`, 'prompt');
+        } else {
+          // Not a question → an ask-kind entry (bash-judge / git_commit /
+          // DOSQ…): settle its deferred promise. Journal it the same way so
+          // replay shows the answer bubble; the asker label replaces the
+          // sender label.
+          const a = getQuestionCenter()
+            .peekAsks()
+            .find((p) => p.id === msg.id);
+          if (a) {
+            hub.journalUserSubmission(`[answer to ${a.asker}] ${a.query}\n→ ${msg.answer}`, 'prompt');
+          }
         }
         getQuestionCenter().resolve(msg.id, msg.answer);
       }

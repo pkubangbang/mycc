@@ -51,7 +51,7 @@
  *    server's subsequent `running:off` / `auto:off` / `prompt` broadcasts.
  */
 
-import type { ChatMessage, SteeringNote, WebuiPhase, PendingQuestion } from './types';
+import type { ChatMessage, SteeringNote, WebuiPhase, PendingQuestion, PendingAsk } from './types';
 import { reconcileOptimisticUserRow } from './display-cursor';
 
 /**
@@ -86,7 +86,7 @@ export interface DispatchState {
   adoptSteering: (revision: number, notes: SteeringNote[]) => boolean;
   populateSteeringReview: () => void;
   /** QuestionDock: wholesale adoption of the server's question queue. */
-  adoptQuestions: (revision: number, questions: PendingQuestion[]) => boolean;
+  adoptQuestions: (revision: number, questions: PendingQuestion[], asks?: PendingAsk[]) => boolean;
 }
 
 /**
@@ -264,7 +264,9 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
   if (msg.type === 'question-state') {
     // QuestionDock wire event — same revisioned-snapshot contract as steer-state.
     // A state report, never chat content: return before the chat-log branch.
-    state.adoptQuestions(msg.questionRevision ?? -1, msg.questions ?? []);
+    // Asks (lead-side bash-judge etc.) ride the SAME snapshot; they share the
+    // question id namespace, so answers go out on question-answer unchanged.
+    state.adoptQuestions(msg.questionRevision ?? -1, msg.questions ?? [], msg.asks ?? []);
     return;
   }
 
