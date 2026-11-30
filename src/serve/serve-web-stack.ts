@@ -249,7 +249,8 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
         host.agentRunning(),
         messageLog,
         records.length > 0,
-        maxSeqOfRecords(records)
+        maxSeqOfRecords(records),
+        questions.revision
       );
       res.set('ETag', etag);
       res.set('Cache-Control', 'no-cache');
@@ -287,6 +288,7 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
         // pending-question queue (see question-center.ts header).
         questionRevision: questions.revision,
         questionBuffer: questions.questions,
+        askBuffer: questions.asks,
         isRunning: host.agentRunning()
       });
       res.status(200).set({ 'Content-Type': 'application/json' }).end(payload);
