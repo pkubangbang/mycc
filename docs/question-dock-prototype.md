@@ -240,7 +240,7 @@ Implemented (branch `question-dock`, commit `3833755`):
 
 Accepted cost: the webui loses the forced-answer nudge (an ask can sit in
 the dock while the user types other input). Mitigation: dock persistence +
-the spinner Stage-A badge + flush-on-stop.
+the spinner Stage-A badge + flush-on-consumer-loss.
 
 ## 4. Phase scope
 
