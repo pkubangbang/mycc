@@ -26,7 +26,7 @@ import { createApp } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import type { App as VueApp } from 'vue';
 import App from './App.vue';
-import type { ChatMessage, CardOption, FileInfo, SteeringNote, PendingQuestion, AutoCommitFrame } from './types';
+import type { ChatMessage, CardOption, FileInfo, SteeringNote, PendingQuestion, PendingAsk, AutoCommitFrame } from './types';
 import { applyServerMessage } from './message-dispatch';
 import { registerDebugSeam } from './debug';
 import { ensureHighlighterReady } from './highlight';
@@ -390,6 +390,7 @@ async function fetchHistory(): Promise<boolean> {
       steeringBuffer?: SteeringNote[];
       steeringRevision?: number;
       questionBuffer?: PendingQuestion[];
+      askBuffer?: PendingAsk[];
       questionRevision?: number;
       isRunning?: boolean;
     };
@@ -488,7 +489,7 @@ async function fetchHistory(): Promise<boolean> {
     store.adoptSteering(data.steeringRevision ?? -1, data.steeringBuffer ?? []);
     // QuestionDock: adopt the pending-question snapshot through the SAME rule
     // the live `question-state` frames use (survives refresh, rejects stale).
-    store.adoptQuestions(data.questionRevision ?? -1, data.questionBuffer ?? []);
+    store.adoptQuestions(data.questionRevision ?? -1, data.questionBuffer ?? [], data.askBuffer ?? []);
     // Restore the agent running state from the server. The backend owns the
     // single source of truth — we set the phase, never a loose flag.
     if (typeof data.isRunning === 'boolean') {
