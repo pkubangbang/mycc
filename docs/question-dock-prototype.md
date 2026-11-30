@@ -200,6 +200,45 @@ journal as existing `'user'` records via `setUserJournalProvider`. **Zero new
 record kinds.** Pending state survives reload via the existing card-as-note
 mechanism (cards are journaled as notes, agent-repl.ts:136-145).
 
+### 3.4 Ruling — 「只在terminal阻塞的事件」 (terminal-blocking events)
+
+The webui "no follow-up cards, banner-only" principle and the 双端保持行为相近
+(dual-end behavioral similarity) principle seemed irreconcilable: either the
+webui showed a blocking card (violating banner-only) or it did not (the webui
+user could miss an ask). The resolution is a reframe, not a trade-off:
+
+**Capability-Parity Invariant** — every pending user-input event is visible
+and answerable at any moment on BOTH ends, each through its native idiom:
+the terminal blocks on it (the `ask()` card, unchanged), the webui carries
+it in the persistent dock (answerable any time, never blocking the chat
+window). Parity is of CAPABILITY, not of chrome. Banner-only webui is the
+invariant's consequence, not a compromise against it.
+
+Implemented (branch `question-dock`, commit `3833755`):
+
+1. **Two entry kinds in one interaction center** (`src/loop/question-center.ts`):
+   `question` (teammate-raised, IPC-routed) and `ask` (lead-side: bash-judge
+   confirmations, git_commit, plan_on/off, DOSQ, hand_over, Retry…) backed
+   by a **deferred promise** — judgeBash/core.question interfaces unchanged.
+2. **`ask()` serve branch** (agent-io.ts): with a browser attached
+   (`hasWebClient()`), asks register in the center and the webui renders
+   them in the dock; without one (headless serve), the blocking card flow
+   stays. `prompt.ts` Stage B is gated the same way — the post-停止
+   duplicate card is structurally impossible now.
+3. **Shared id namespace** — asks and questions resolve through the SAME
+   `question-answer` frame (no new WS frame types); answers journal as
+   `[answer to <asker>] …` records.
+4. **flush-on-stop** — when the serve consumer goes away, pending asks
+   settle with their `onEsc` default (the exact `waitForCardResponse`-null
+   semantics; no new failure modes).
+5. **Retry card exception** — the serve-mode Retry confirm
+   (web-input-provider.ts `promptRetry`) keeps its inline card + composer
+   lock: it is a transport-level recovery affordance, not an agent ask.
+
+Accepted cost: the webui loses the forced-answer nudge (an ask can sit in
+the dock while the user types other input). Mitigation: dock persistence +
+the spinner Stage-A badge + flush-on-stop.
+
 ## 4. Phase scope
 
 - **Phase 1 (recommended)**: full question-presence surface — spinner
