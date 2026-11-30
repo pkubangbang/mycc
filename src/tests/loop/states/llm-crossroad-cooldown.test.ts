@@ -188,14 +188,17 @@ describe('handleLlm — crossroad cooldown gate', () => {
         }) as never
       );
       vi.mocked(handleCrossroad).mockResolvedValueOnce({
-        truncated: 'Check auth.',
-        cutpoint: 'However, ',
-        original: 'let me focus on config.',
-        cutStart: 11,
-        cutEnd: 20,
-        continuation: 'Let me focus on config.',
-        candidates: ['Let me focus on config.'],
-        selectedIndex: 0
+        fired: true,
+        result: {
+          truncated: 'Check auth.',
+          cutpoint: 'However, ',
+          original: 'let me focus on config.',
+          cutStart: 11,
+          cutEnd: 20,
+          continuation: 'Let me focus on config.',
+          candidates: ['Let me focus on config.'],
+          selectedIndex: 0
+        }
       } as never);
 
       const result = await handleLlm(env, turn, chat);
@@ -246,14 +249,17 @@ describe('handleLlm — crossroad cooldown gate', () => {
         }) as never
       );
       vi.mocked(handleCrossroad).mockResolvedValueOnce({
-        truncated: 'Check auth.',
-        cutpoint: 'However, ',
-        original: 'focus on config now.',
-        cutStart: 11,
-        cutEnd: 20,
-        continuation: 'Focus on config now.',
-        candidates: ['Focus on config now.'],
-        selectedIndex: 0
+        fired: true,
+        result: {
+          truncated: 'Check auth.',
+          cutpoint: 'However, ',
+          original: 'focus on config now.',
+          cutStart: 11,
+          cutEnd: 20,
+          continuation: 'Focus on config now.',
+          candidates: ['Focus on config now.'],
+          selectedIndex: 0
+        }
       } as never);
 
       const result = await handleLlm(env, turn, chat);
@@ -283,14 +289,17 @@ describe('handleLlm — crossroad cooldown gate', () => {
       }) as never
     );
     vi.mocked(handleCrossroad).mockResolvedValueOnce({
-      truncated: 'text',
-      cutpoint: 'But ',
-      original: 'resolved',
-      cutStart: 5,
-      cutEnd: 9,
-      continuation: 'resolved',
-      candidates: ['resolved'],
-      selectedIndex: 0
+      fired: true,
+      result: {
+        truncated: 'text',
+        cutpoint: 'But ',
+        original: 'resolved',
+        cutStart: 5,
+        cutEnd: 9,
+        continuation: 'resolved',
+        candidates: ['resolved'],
+        selectedIndex: 0
+      }
     } as never);
 
     await handleLlm(env, turn, chat);
@@ -393,14 +402,17 @@ describe('handleLlm — crossroad cooldown gate', () => {
       }) as never
     );
     vi.mocked(handleCrossroad).mockResolvedValueOnce({
-      truncated: 'Let me list the files.',
-      cutpoint: 'Wait, ',
-      original: 'let me check the logs instead.',
-      cutStart: 22,
-      cutEnd: 28,
-      continuation: 'Let me check the logs instead.',
-      candidates: ['Let me check the logs instead.'],
-      selectedIndex: 0
+      fired: true,
+      result: {
+        truncated: 'Let me list the files.',
+        cutpoint: 'Wait, ',
+        original: 'let me check the logs instead.',
+        cutStart: 22,
+        cutEnd: 28,
+        continuation: 'Let me check the logs instead.',
+        candidates: ['Let me check the logs instead.'],
+        selectedIndex: 0
+      }
     } as never);
 
     const result = await handleLlm(env, turn, chat);
@@ -446,14 +458,17 @@ describe('handleLlm — crossroad cooldown gate', () => {
       }) as never
     );
     vi.mocked(handleCrossroad).mockResolvedValueOnce({
-      truncated: 'I will check the directory.',
-      cutpoint: 'But ',
-      original: 'let me focus on the config.',
-      cutStart: 27,
-      cutEnd: 31,
-      continuation: 'Let me focus on the config.',
-      candidates: ['Let me focus on the config.'],
-      selectedIndex: 0
+      fired: true,
+      result: {
+        truncated: 'I will check the directory.',
+        cutpoint: 'But ',
+        original: 'let me focus on the config.',
+        cutStart: 27,
+        cutEnd: 31,
+        continuation: 'Let me focus on the config.',
+        candidates: ['Let me focus on the config.'],
+        selectedIndex: 0
+      }
     } as never);
 
     const result = await handleLlm(env, turn, chat);
@@ -466,5 +481,43 @@ describe('handleLlm — crossroad cooldown gate', () => {
     // BOTH tool calls discarded (brief + bash)
     expect(chat.rawToolCalls).toEqual([]);
     expect(env.crossroadOccurred).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Test 6 (regression, reported bug): consecutive no-match passes must BOTH
+  // run detection. Before the fix, every null return armed the cooldown, so
+  // detection ran at best every other pass — genuine turns on the skipped
+  // passes were missed. Zero-fork outcomes (no turn, no detector) must not
+  // arm anything.
+  // ---------------------------------------------------------------------------
+  it('should run detection on every consecutive pass when the detector finds no turn', async () => {
+    const env = createMockMachineEnv({ triologue });
+    env.ctx.core.escAware = runOperationEscAware();
+
+    // Shared env so crossroadOccurred persists across passes
+    for (let i = 0; i < 3; i++) {
+      const turn = createTurnVars();
+      const chat = createChatData();
+      // env.crossroadOccurred starts false and must STAY false
+
+      vi.mocked(retryChat).mockResolvedValueOnce(
+        createMockChatResponse({
+          content: 'A plain response with no turning point at all.',
+          toolCalls: [createMockToolCall('bash', { command: 'ls' })]
+        }) as never
+      );
+      vi.mocked(handleCrossroad).mockResolvedValueOnce({ fired: false, cause: 'no_turn' } as never);
+
+      const result = await handleLlm(env, turn, chat);
+
+      expect(result).toBe(AgentState.HOOK);
+      expect(env.crossroadOccurred).toBe(false);
+      // Tool calls pass through untouched on a no-turn pass
+      expect(chat.rawToolCalls).toHaveLength(1);
+    }
+    // Detection ran on ALL THREE passes — cadence restored
+    expect(handleCrossroad).toHaveBeenCalledTimes(3);
+    // No confusion charge for zero-fork passes
+    expect(env.ctx.core.increaseConfusionIndex).not.toHaveBeenCalled();
   });
 });

@@ -167,16 +167,19 @@ describe('handleLlm — ESC during crossroad processing', () => {
         toolCalls: [{ id: 'c1', function: { name: 'bash', arguments: {} } } as never]
       }) as never
     );
-    // handleCrossroad returns a valid result
+    // handleCrossroad returns a fired outcome
     vi.mocked(handleCrossroad).mockResolvedValueOnce({
-      truncated: 'original',
-      cutpoint: 'However, ',
-      original: 'something else entirely.',
-      cutStart: 9,
-      cutEnd: 18,
-      continuation: 'Let me continue differently.',
-      candidates: ['Let me continue differently.'],
-      selectedIndex: 0
+      fired: true,
+      result: {
+        truncated: 'original',
+        cutpoint: 'However, ',
+        original: 'something else entirely.',
+        cutStart: 9,
+        cutEnd: 18,
+        continuation: 'Let me continue differently.',
+        candidates: ['Let me continue differently.'],
+        selectedIndex: 0
+      }
     } as never);
 
     const result = await handleLlm(env, turn, chat);
@@ -193,7 +196,7 @@ describe('handleLlm — ESC during crossroad processing', () => {
     expect(env.crossroadOccurred).toBe(true);
   });
 
-  it('arms the cooldown and charges confusion when detection produced no usable cut', async () => {
+  it('arms the cooldown and charges confusion only when generation failed after paying the fork bill', async () => {
     const env = createMockMachineEnv({ triologue });
     env.ctx.core.escAware = vi.fn(async (operation: any) => {
       return await operation(new AbortController());
@@ -204,18 +207,64 @@ describe('handleLlm — ESC during crossroad processing', () => {
     env.crossroadOccurred = false;
 
     vi.mocked(retryChat).mockResolvedValueOnce(createMockChatResponse({ content: 'plain response' }) as never);
-    // The detector fired but nothing usable came out (cut refused, or every
-    // direction failed validation). That already cost up to seven forkChat calls.
-    vi.mocked(handleCrossroad).mockResolvedValueOnce(null as never);
+    // Continuations were generated (up to ~7 forkChats + retry + selector) but
+    // nothing usable came out — the bill was paid, so the pass is charged and
+    // the cooldown armed: the next pass must not repeat the whole bill.
+    vi.mocked(handleCrossroad).mockResolvedValueOnce({ fired: false, cause: 'generation_failed' } as never);
 
     const result = await handleLlm(env, turn, chat);
 
     expect(result).toBe(AgentState.HOOK);
-    // BEFORE: the flag was reset to false here, so the next pass paid the same
-    // forkChat bill again and the hint escape valve never advanced.
     expect(env.crossroadOccurred).toBe(true);
     expect(env.ctx.core.increaseConfusionIndex).toHaveBeenCalledWith(2);
     // The reply itself is untouched — nothing was cut.
+    expect(chat.assistantContent).toBe('plain response');
+  });
+
+  it('resets the cooldown and does not charge when the detector found no turn', async () => {
+    const env = createMockMachineEnv({ triologue });
+    env.ctx.core.escAware = vi.fn(async (operation: any) => {
+      return await operation(new AbortController());
+    }) as never;
+
+    const turn = createTurnVars();
+    const chat = createChatData();
+    env.crossroadOccurred = false;
+
+    vi.mocked(retryChat).mockResolvedValueOnce(createMockChatResponse({ content: 'plain response' }) as never);
+    // The detector answered "no turn" — the healthy common case, zero forks.
+    // Charging or arming here would suppress the NEXT pass's genuine
+    // detection (the db5af9f9 overreach this fix removes).
+    vi.mocked(handleCrossroad).mockResolvedValueOnce({ fired: false, cause: 'no_turn' } as never);
+
+    const result = await handleLlm(env, turn, chat);
+
+    expect(result).toBe(AgentState.HOOK);
+    expect(env.crossroadOccurred).toBe(false);
+    expect(env.ctx.core.increaseConfusionIndex).not.toHaveBeenCalled();
+    expect(chat.assistantContent).toBe('plain response');
+  });
+
+  it('resets the cooldown, does not charge, and reports a refused cut', async () => {
+    const env = createMockMachineEnv({ triologue });
+    env.ctx.core.escAware = vi.fn(async (operation: any) => {
+      return await operation(new AbortController());
+    }) as never;
+
+    const turn = createTurnVars();
+    const chat = createChatData();
+    env.crossroadOccurred = false;
+
+    vi.mocked(retryChat).mockResolvedValueOnce(createMockChatResponse({ content: 'plain response' }) as never);
+    // The detector DID flag a turn but the cut guards refused it — zero forks
+    // (guards run before any fork). Reported (not silent), but not charged.
+    vi.mocked(handleCrossroad).mockResolvedValueOnce({ fired: false, cause: 'cut_refused' } as never);
+
+    const result = await handleLlm(env, turn, chat);
+
+    expect(result).toBe(AgentState.HOOK);
+    expect(env.crossroadOccurred).toBe(false);
+    expect(env.ctx.core.increaseConfusionIndex).not.toHaveBeenCalled();
     expect(chat.assistantContent).toBe('plain response');
   });
 });

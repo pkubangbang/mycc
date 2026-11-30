@@ -45,6 +45,10 @@ import { join } from 'node:path';
  * server failed to spawn, or it reports no turn — crossroad does NOT fire and
  * the LLM's turn passes through untouched. "No turn" and "no detector" are
  * both null on this API, so mycc cannot invent a verdict in either case.
+ * Internally `handleCrossroad` carries the distinction onward as a
+ * `CrossroadOutcome` cause — the verdict is carried, not invented: only the
+ * detector's match decides "turn", and the cause labels the stage where the
+ * attempt ended.
  *
  * The detector spawns a detached HTTP server (hosting the INT8 ONNX DistilBERT)
  * on first use, managed via a lockfile at ~/.mycc-store/crossroad.lock.
@@ -622,22 +626,35 @@ function effectiveLength(text: string): number {
 }
 
 /**
- * Detect the turning point of a response.
- *
- * Returns null when the detector is unavailable OR reports no turn — in both
- * cases crossroad stays out of the way. Observability deliberately
- * distinguishes the two so a silently missing model server is not mistaken for
- * a response that simply never turned.
+ * Why a crossroad attempt did not produce a turning point — the stage where
+ * the attempt ended. `point` is null in every case; the cause lets callers
+ * distinguish a zero-cost pass-through (detector never fired) from a
+ * refused cut (detector fired, guards said no) without inventing a verdict.
  */
-export async function detectTurningPoint(content: string): Promise<TurningPoint | null> {
+export type TurningPointCause = 'no_detector' | 'no_turn' | 'cut_refused';
+
+export interface DetailedTurningPointOutcome {
+  point: TurningPoint | null;
+  cause?: TurningPointCause;
+}
+
+/**
+ * Detect the turning point of a response, with the end-stage cause made
+ * explicit. `no_detector`/`no_turn` cost zero forkChats and are ordinary
+ * pass-through; `cut_refused` means the detector DID flag a turn but the cut
+ * guards refused it (still zero forkChats — guards run before any fork).
+ * Observability deliberately distinguishes all three so a silently missing
+ * model server is not mistaken for a response that simply never turned.
+ */
+export async function detectTurningPointDetailed(content: string): Promise<DetailedTurningPointOutcome> {
   const det = await getDetector();
   if (!det) {
     agentIO.verbose('crossroad', 'detector unavailable — crossroad skipped');
-    return null;
+    return { point: null, cause: 'no_detector' };
   }
   if (pkgSegments === null) {
     agentIO.verbose('crossroad', 'segmenter not wired — crossroad skipped');
-    return null;
+    return { point: null, cause: 'no_detector' };
   }
   let match: DetectorMatch | null;
   try {
@@ -645,9 +662,9 @@ export async function detectTurningPoint(content: string): Promise<TurningPoint 
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     agentIO.verbose('crossroad', `detector failed (${msg}) — crossroad skipped`);
-    return null;
+    return { point: null, cause: 'no_detector' };
   }
-  if (!match) return null;
+  if (!match) return { point: null, cause: 'no_turn' };
 
   const outcome = resolveTurningPointDetailed(content, match);
   if (!outcome.point) {
@@ -663,13 +680,23 @@ export async function detectTurningPoint(content: string): Promise<TurningPoint 
       'crossroad',
       `detector reported "${match.word}" at ${match.index} but the cut is not usable (${outcome.reason}${measured}) — crossroad skipped`
     );
-    return null;
+    return { point: null, cause: 'cut_refused' };
   }
   const point = outcome.point;
   agentIO.verbose(
     'crossroad',
     `Detected turning point "${point.cutpoint.trim()}" at ${point.cutStart}[${point.cutEnd}] (score ${match.score})`
   );
+  return { point };
+}
+
+/**
+ * Detect the turning point of a response, collapsing the cause (the
+ * detailed variant above carries it). Kept for callers that only need the
+ * point-or-null shape.
+ */
+export async function detectTurningPoint(content: string): Promise<TurningPoint | null> {
+  const { point } = await detectTurningPointDetailed(content);
   return point;
 }
 
@@ -1072,26 +1099,41 @@ export function buildCandidatesBrief(candidates: string[], selectedIndex: number
 }
 
 /**
- * Handle the crossroad feature:
- * 1. Ask the detector for the turning point
- * 2. Split the content into prefix / cutpoint / remainder at that point
- * 3. Generate multiple continuations from the prefix
- * 4. Select the best one
+ * The result of one crossroad attempt. `fired: true` carries the winning
+ * continuation; `fired: false` names the stage where the attempt ended:
  *
- * Returns null if the detector is unavailable, finds no turn, or if all
- * generation fails. Shows spinner during processing.
+ *   'no_detector'       — detector unavailable / segmenter unwired / it threw.
+ *                         Zero forkChats; ordinary pass-through.
+ *   'no_turn'           — the detector answered and reported no turn.
+ *                         Zero forkChats; the healthy common case.
+ *   'cut_refused'       — the detector flagged a turn but the cut guards
+ *                         refused it. Zero forkChats (guards run before any
+ *                         fork); a refusal must not look like silence.
+ *   'generation_failed' — continuations were generated (up to ~7 forkChats
+ *                         plus a retry round, plus the selector) but nothing
+ *                         usable came out. The bill was paid.
+ *
+ * Fork-bill invariant: the caller (llm.ts) charges confusion and arms the
+ * crossroad cooldown exactly for 'generation_failed' (and for a fire) — the
+ * outcomes that consumed forkChat calls. Zero-fork outcomes pass through
+ * free, so ordinary passes never suppress the next pass's detection.
  */
+export type CrossroadOutcome =
+  | { fired: true; result: CrossroadResult }
+  | { fired: false; cause: 'no_detector' | 'no_turn' | 'cut_refused' | 'generation_failed' };
 export async function handleCrossroad(
   messages: Message[],
   originalContent: string,
   tools: Tool[],
   signal?: AbortSignal
-): Promise<CrossroadResult | null> {
+): Promise<CrossroadOutcome> {
   // Step 1 + 2: the detector decides where the response turns; the split is
-  // derived from its match. No local heuristics are consulted.
-  const point = await detectTurningPoint(originalContent);
+  // derived from its match. No local heuristics are consulted. Zero-fork
+  // endings carry their cause up so the caller can pass through free.
+  const detection = await detectTurningPointDetailed(originalContent);
+  const point = detection.point;
   if (!point) {
-    return null;
+    return { fired: false, cause: detection.cause ?? 'no_turn' };
   }
 
   const { prefix } = point;
@@ -1116,7 +1158,7 @@ export async function handleCrossroad(
     }
     if (continuations.length === 0) {
       agentIO.verbose('crossroad', 'No continuations generated after retry, aborting crossroad');
-      return null;
+      return { fired: false, cause: 'generation_failed' };
     }
 
     // Step 4: Select the best one — text ALREADY PAIRED with its index, so the
@@ -1125,7 +1167,7 @@ export async function handleCrossroad(
     const best = await selectBestContinuation(messages, tools, prefix, continuations, signal);
     if (!best.text) {
       agentIO.verbose('crossroad', 'Best continuation is empty, aborting crossroad');
-      return null;
+      return { fired: false, cause: 'generation_failed' };
     }
 
     selectedIndex = best.index;
@@ -1140,7 +1182,7 @@ export async function handleCrossroad(
       candidates: continuations,
       selectedIndex
     };
-    return result;
+    return { fired: true, result };
   } finally {
     stopSpinner();
     // NOTE: the "best-of-three" candidate brief is NOT emitted here anymore.

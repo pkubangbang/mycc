@@ -213,7 +213,7 @@ export async function handleLlm(env: MachineEnv, turn: TurnVars, chat: ChatData)
           ctx.core.verbose('crossroad', 'detection skipped: cooldown from the previous turn');
           loopEvents.emit('crossroad_skipped', { reason: 'cooldown' });
         } else {
-          const crossroadResult = await ctx.core.escAware(
+          const crossroadOutcome = await ctx.core.escAware(
             async (abortController) => {
               return await handleCrossroad(
                 triologue.getMessages(),
@@ -228,6 +228,10 @@ export async function handleLlm(env: MachineEnv, turn: TurnVars, chat: ChatData)
           if (agentIO.isNeglectedMode()) {
             return AgentState.STOP;
           }
+          // escAware's cleanup yields a null outcome — treat it as a
+          // transparent skip: reset, no charge (in practice unreachable; the
+          // neglected-mode STOP above returns first).
+          const crossroadResult = crossroadOutcome?.fired ? crossroadOutcome.result : null;
           if (crossroadResult) {
             ctx.core.verbose(
               'llm',
@@ -304,20 +308,35 @@ export async function handleLlm(env: MachineEnv, turn: TurnVars, chat: ChatData)
               drafted: crossroadResult.candidates.length,
               selectedIndex: crossroadResult.selectedIndex
             });
-          } else {
-            // DETECTION RAN AND PRODUCED NOTHING USABLE — which is NOT the same
-            // as 'no crossroad this pass'. Reaching here means the detector
-            // fired (a match was returned) but the cut was refused or every
-            // direction failed validation; each of those already costs up to
-            // seven forkChat calls. Resetting the flag would let the next pass
+          } else if (crossroadOutcome && !crossroadOutcome.fired && crossroadOutcome.cause === 'generation_failed') {
+            // THE BILL WAS PAID: continuations were generated (up to ~7
+            // forkChats plus a retry round, plus the selector call) but nothing
+            // usable came out. Resetting the flag would let the next pass
             // repeat the whole bill, and the hint escape valve (+2 per fire)
             // would never advance — the cooldown doc's '~7 passes to the hint'
             // arithmetic assumes every detection is charged. Charge it, arm the
-            // cooldown, and say so: a refusal must not look like silence.
+            // cooldown, and say so: a failure must not look like silence.
             env.crossroadOccurred = true;
             ctx.core.increaseConfusionIndex(2);
-            ctx.core.verbose('crossroad', 'detection produced no usable cut/continuation — cooldown armed');
+            ctx.core.verbose('crossroad', 'generation failed after paying the fork bill — cooldown armed');
             loopEvents.emit('crossroad_skipped', { reason: 'generation_failed' });
+          } else if (crossroadOutcome && !crossroadOutcome.fired && crossroadOutcome.cause === 'cut_refused') {
+            // The detector DID flag a turn, but the cut guards refused it —
+            // zero forkChats (guards run before any fork). A refusal must not
+            // look like silence, so report the cause; but the bill was NOT
+            // paid, so charging or arming here would suppress the next pass's
+            // genuine detection for free — the failure mode this fix removes.
+            env.crossroadOccurred = false;
+            ctx.core.verbose('crossroad', 'detector fired but the cut was refused — pass-through, no cooldown');
+            loopEvents.emit('crossroad_skipped', { reason: 'cut_refused' });
+          } else {
+            // Zero-fork pass-through: the detector reported no turn (the
+            // healthy common case — silence is the contract) or was
+            // unavailable. Nothing was spent; nothing is charged; the flag
+            // resets so the next pass detects normally. Arming here would halve
+            // detection cadence and inflate the hint arithmetic on ordinary
+            // passes (the db5af9f9 overreach).
+            env.crossroadOccurred = false;
           }
         }
       } else {

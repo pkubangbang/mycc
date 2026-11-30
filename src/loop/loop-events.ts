@@ -129,7 +129,7 @@ export interface ServeStatePayload {
  * but "it did and we chose not to use it" must not be.
  */
 export interface CrossroadSkippedPayload {
-  reason: 'cooldown' | 'esc' | 'compact' | 'generation_failed';
+  reason: 'cooldown' | 'esc' | 'compact' | 'cut_refused' | 'generation_failed';
 }
 
 /** A crossroad resolution was applied: which unit was replaced and by which draft. */

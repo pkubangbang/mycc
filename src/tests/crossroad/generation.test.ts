@@ -403,8 +403,8 @@ describe('handleCrossroad', () => {
 
   it('should return null when no turning word is detected', async () => {
     const content = 'This is a normal response with no turning word anywhere in the text at all.';
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
-    expect(result).toBeNull();
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
+    expect(outcome).toEqual({ fired: false, cause: 'no_turn' });
     // forkChat should not be called (detection failed before generation)
     expect(forkChat).not.toHaveBeenCalled();
   });
@@ -427,7 +427,8 @@ describe('handleCrossroad', () => {
       '2'
     );
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
+    const result = outcome.fired ? outcome.result : null;
 
     expect(result).not.toBeNull();
     // The prefix is everything before the segment the detector flagged, including
@@ -456,9 +457,10 @@ describe('handleCrossroad', () => {
     // First batch: 6 calls → empty. handleCrossroad retries → 6 more → empty → null.
     vi.mocked(forkChat).mockImplementation(async () => 'No anchor present here.' as never);
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
 
-    expect(result).toBeNull();
+    // Generation ran the full bill (12 forkChats) and produced nothing usable.
+    expect(outcome).toEqual({ fired: false, cause: 'generation_failed' });
     // 6 (first batch) + 6 (retry batch) = 12
     expect(forkChat).toHaveBeenCalledTimes(12);
   });
@@ -476,10 +478,12 @@ describe('handleCrossroad', () => {
       'Still no anchor.' // dir3 retry fail
     );
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
+    const result = outcome.fired ? outcome.result : null;
 
     expect(result).not.toBeNull();
     expect(result!.continuation).toBe('Only valid direction.');
+
     // No selection call (single continuation → returned directly)
   });
 
@@ -490,8 +494,9 @@ describe('handleCrossroad', () => {
     // forkChat returns empty string for all → stripInternalMarkup → '' → no continuation
     vi.mocked(forkChat).mockImplementation(async () => '' as never);
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
-    expect(result).toBeNull();
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
+    // All continuations empty after retry — the fork bill was paid.
+    expect(outcome).toEqual({ fired: false, cause: 'generation_failed' });
   });
 });
 
@@ -512,7 +517,8 @@ describe('handleCrossroad — turning point integration (detector-owned)', () =>
     // selection: "3" → returns continuations[2]
     queueForkChat(`${anchor} 重新检查配置。`, `${anchor} 回顾基础假设。`, `${anchor} 从更高层次综合。`, '3');
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
+    const result = outcome.fired ? outcome.result : null;
 
     expect(result).not.toBeNull();
     expect(result!.truncated).toBe(anchor);
@@ -543,7 +549,8 @@ describe('handleCrossroad — turning point integration (detector-owned)', () =>
       '2'
     );
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
+    const result = outcome.fired ? outcome.result : null;
 
     // The cutpoint is the UNIT, not the turning word: the whole sentence the turn
     // opens, without the paragraph mark before it and without the leading space
@@ -560,9 +567,9 @@ describe('handleCrossroad — turning point integration (detector-owned)', () =>
     const content = 'Let me examine the database schema first. However, the real issue is in the API.';
     detectMock.mockResolvedValueOnce(null);
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
 
-    expect(result).toBeNull();
+    expect(outcome).toEqual({ fired: false, cause: 'no_turn' });
     expect(forkChat).not.toHaveBeenCalled();
   });
 
@@ -570,9 +577,10 @@ describe('handleCrossroad — turning point integration (detector-owned)', () =>
     const content = 'Let me examine the database schema first. However, the real issue is in the API.';
     detectMock.mockRejectedValueOnce(new Error('server unavailable'));
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
 
-    expect(result).toBeNull();
+    // "No detector" is carried, not invented: a thrown client is pass-through.
+    expect(outcome).toEqual({ fired: false, cause: 'no_detector' });
     expect(forkChat).not.toHaveBeenCalled();
   });
 
@@ -582,9 +590,10 @@ describe('handleCrossroad — turning point integration (detector-owned)', () =>
     const content = 'However, we should reconsider the entire approach from scratch.';
     detectMock.mockResolvedValueOnce({ word: 'However', index: 0, score: 0.91 });
 
-    const result = await handleCrossroad(MESSAGES, content, TOOLS);
+    const outcome = await handleCrossroad(MESSAGES, content, TOOLS);
 
-    expect(result).toBeNull();
+    // The detector fired; the guards refused the cut — zero forks spent.
+    expect(outcome).toEqual({ fired: false, cause: 'cut_refused' });
     expect(forkChat).not.toHaveBeenCalled();
   });
 });
