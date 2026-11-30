@@ -57,6 +57,8 @@ const io = agentIO as unknown as {
   askOnEsc: string | null;
   askOnEnter: string | null;
   activeLineEditor: unknown;
+  activeQuestionPromptId: number | null;
+  activeAskSubmit: ((value: string) => void) | null;
   askQueue: Array<() => void>;
   neglectedModeFlag: boolean;
   outputBuffer: Array<{ method: string; args: unknown[] }>;
@@ -69,6 +71,8 @@ describe('ask() re-entrancy guard', () => {
     io.askOnEsc = null;
     io.askOnEnter = null;
     io.activeLineEditor = null;
+    io.activeQuestionPromptId = null;
+    io.activeAskSubmit = null;
     io.askQueue = [];
     io.neglectedModeFlag = false;
     io.outputBuffer = [];
