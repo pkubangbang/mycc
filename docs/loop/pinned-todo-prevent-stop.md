@@ -78,9 +78,11 @@ In `stop.ts` the gate runs AFTER the neglection block and BEFORE
 
 - **ESC always wins.** A user interrupt is never blocked by a guard; the
   neglection path returns PROMPT first.
-- **Both modes are covered.** Auto mode short-circuits STOP early (it hands off
-  to AWAIT); if the gate ran after that return, a guard would be silently
-  ignored in exactly the mode where nobody is watching.
+- **DECLARED holds everywhere; INFERRED only in auto.** A pinned todo's guard
+  is declared by the user and gates both modes. The inferred zero-guard check
+  (Verified Ending) is auto-only. Placement still matters: auto short-circuits
+  STOP to AWAIT, so the gate must fire before that return or a declared guard
+  would be ignored in exactly the mode where nobody is watching.
 - **A hold returns COLLECT WITHOUT `markTurnBoundary()`.** The turn genuinely
   continues: `turn.*` events, hook dedup counters and `totalTurns` all persist.
 
@@ -173,15 +175,17 @@ Since the Verified Ending extension, the gate ALSO runs with **zero guards**:
 the final assistant report itself is judged, and a report that shows
 unfinished work holds the turn. This is the generalization of the stall
 prevention: the pinned-todo guard covers *user-declared* goals, the general
-check covers the *request itself* — "if the report shows something is not
-finished or needs further ado, go ahead and do not wait for approval".
+check covers the *request itself*.
 
 ### Scope and flag
 
 - `MYCC_VERIFIED_ENDING` / `--verified-ending`, default **ON**, read per call
   (`isVerifiedEnding()` in `src/config.ts`). OFF restores the legacy
-  guards-only behavior byte-for-byte (the zero-guards early return survives
-  behind the flag).
+  guards-only behavior byte-for-byte.
+- **Auto mode only.** The zero-guard verdict is *inferred*, not declared: in
+  auto the end of turn parks the loop in AWAIT, while interactive PROMPT blocks
+  on a human about to judge the same report. Rationale and rejected alternatives
+  live in the `pitfall` wiki (search "STOP guard declared binds").
 - **Main scope only.** Children (teammates) never run the general check: they
   mail the lead, which is their completion channel, and TriologueLite's note
   merging makes child-side hold evidence merge-drop-unsafe.

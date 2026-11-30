@@ -12,11 +12,16 @@
  * WHERE IT RUNS
  * -------------
  * `stop.ts` calls `checkPreventStop()` after the neglection block (ESC always
- * wins — a user interrupt is never blocked) and BEFORE `presentResult()` and
- * the auto-mode early return. A hold returns COLLECT *without* calling
- * `markTurnBoundary()`, so the turn genuinely continues: turn.* events, hook
- * dedup counters and `totalTurns` all persist, and the LLM resumes with a
- * SYSTEM note explaining what is still missing.
+ * wins) and BEFORE `presentResult()` and the auto-mode early return. A hold
+ * returns COLLECT *without* `markTurnBoundary()`, so the turn continues: turn.*
+ * events, hook dedup and `totalTurns` all persist, and the LLM resumes with a
+ * SYSTEM note saying what is still missing.
+ *
+ * ARMING (one batched fork; see the arming site at the top of the body).
+ * DECLARED guards — a pinned `preventStop` — hold in EVERY mode. The INFERRED
+ * zero-guard check arms only in AUTO mode: there the end of turn parks the loop
+ * in AWAIT, while interactive PROMPT blocks on a human about to judge the same
+ * report.
  *
  * ONE BATCHED CALL
  * ----------------
@@ -55,6 +60,7 @@ import { forkChat } from '../../engine/chat-provider.js';
 import { startSpinner, stopSpinner } from '../../engine/chat-helpers.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
 import { isVerifiedEnding } from '../../config.js';
+import { autoState } from '../auto-state.js';
 
 /**
  * Shape of a single guard verdict returned by the LLM via forkChat.
@@ -196,14 +202,13 @@ export async function checkPreventStop(
   const { triologue, ctx } = env;
   const guards = ctx.todo.getPreventStopTodos();
 
-  // VERIFIED ENDING: with the flag ON (default), the gate runs even with ZERO
-  // guards — the final report itself is judged, and a report that shows
-  // unfinished work holds the turn. With the flag OFF (or a child scope —
-  // children mail the lead, which is their completion channel, and
-  // TriologueLite's note merging makes child-side hold evidence unsafe),
-  // this is the legacy guards-only early return, byte-identical to the
-  // pre-feature behavior.
-  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main')) return NO_HOLD;
+  // VERIFIED ENDING (zero guards): INFERRED, so it arms only in AUTO mode —
+  // where the end of turn parks the loop in AWAIT instead of reaching a human.
+  // Main scope only: children mail the lead. Deliberately UNCOVERED by tests;
+  // dropping `autoState.getAuto()` silently re-arms it for every interactive
+  // turn end. Rationale + rejected alternatives: wiki "rationale: STOP guard
+  // — declared binds in all modes, inferred only in auto".
+  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main' || !autoState.getAuto())) return NO_HOLD;
 
   const generalCheck = guards.length === 0;
 

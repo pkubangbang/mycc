@@ -119,16 +119,16 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
       return AgentState.PROMPT;
     }
 
-    // Normal mode: STOP GUARD first — a pinned todo's `preventStop` condition
-    // may forbid ending the turn. Placed AFTER the neglection block (ESC always
-    // wins: a user interrupt is never blocked by a guard) and BEFORE
-    // presentResult()/the auto-mode early return, so a held guard keeps the
-    // turn alive in BOTH interactive and auto mode.
+    // STOP GUARD. A pinned todo's `preventStop` is DECLARED → holds in every
+    // mode. The inferred zero-guard (partial) check is auto-only (see
+    // stop-prevent-stop.ts). Placement still matters: in auto, STOP→PROMPT
+    // parks the loop, so the gate must fire before the `getAuto()` return
+    // below. ESC above always wins.
     //
-    // A hold returns COLLECT WITHOUT markTurnBoundary(): the turn genuinely
-    // continues, so turn.* events, hook dedup and totalTurns all persist. The
-    // SYSTEM note is the only thing the LLM sees — the gate never mutates the
-    // todo (the agent must release the guard itself).
+    // A hold returns COLLECT WITHOUT markTurnBoundary(): the turn continues, so
+    // turn.* events, hook dedup and totalTurns all persist. The SYSTEM note is
+    // all the LLM sees — the gate never mutates the todo (the agent must
+    // release the guard itself).
     const guardResult = await checkPreventStop(env, {
       count: turn.verifiedEndingHolds ?? 0,
       lastReason: turn.verifiedEndingLastReason
