@@ -96,7 +96,8 @@ export const bashTool: ToolDefinition = {
       },
       display: {
         type: 'boolean',
-        description: 'If true, also display the command stdout to the terminal user via brief. Default: false.'
+        description:
+          "If true, also display the command stdout to the terminal user via brief. Default: false. Use ONLY when the user explicitly asks to see this command's output (e.g. replaying a crossroad decision via mycc-pretty-print). Never for ordinary reads — the tool result already reaches the LLM."
       }
     },
     required: ['command', 'intent']
