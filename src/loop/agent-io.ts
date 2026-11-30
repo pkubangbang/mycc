@@ -114,6 +114,8 @@ export interface AskOptions {
   onEnter?: string;
   /** Who is asking (ask-kind entries label the dock with it; 'lead' is implicit). */
   asker?: string;
+  /** Force the terminal LineEditor even while the WebUI server is running. */
+  forceTerminal?: boolean;
   /** If true, the serve-mode card renders as a 'notice' — an instruction
    *  plus a single OK button with NO free-text input. Used for prompts where
    *  the user performs an action outside the chat (e.g. editing the DOSQ
@@ -418,6 +420,9 @@ class AgentIO {
     }
     // Set neglected mode (subsequent logs will be buffered)
     this.setNeglectedMode(true);
+    // Dock asks await deferred promises rather than the LineEditor. Interrupt
+    // must settle them or the active tool can never return to STOP.
+    getQuestionCenter().flushAsks();
 
     const controller = this.getLlmAbortController();
     if (controller) {
@@ -907,119 +912,18 @@ class AgentIO {
       throw new Error('question() only available in main process');
     }
 
-    // Serve mode: route input via an interactive card over the WebSocket,
-    // bypassing LineEditor entirely. The card renders as a text input, a
-    // confirm dialog, or a choice button set in the web UI depending on the
-    // AskOptions, so onEsc/onEnter/initialContent are honored — no behavioral
-    // divergence from the terminal path.
-    //
-    // Serve cards use a unique cardId with their own per-card resolver
-    // (waitForCardResponse), so concurrent serve asks are inherently safe and
-    // do NOT need the askQueue re-entrancy guard below (which only protects
-    // the singleton askResolver path of the terminal LineEditor).
-    //
-    // LAZY: tryGetServeHub() may be null on a plain terminal boot — the `?.`
-    // makes the serve branch fall through to the terminal LineEditor path.
+    // Use the WebUI dock only while a browser can actually answer. A headless
+    // serve process must fall through to the terminal LineEditor; broadcasting
+    // a card to zero clients strands this await forever. forceTerminal pins a
+    // prior prompt-stage transport decision across a browser-connect race.
     const serveHub = tryGetServeHub();
-    if (serveHub?.isRunning()) {
-      const hub = serveHub;
-      // 「只在terminal阻塞的事件」: with a browser attached, the ask does
-      // NOT become a blocking card. It registers as an ask-kind entry in the
-      // interaction center; the webui renders it in the persistent dock
-      // (question-state frame, same id namespace) and the answer settles
-      // the deferred promise here — the composer never locks and no
-      // follow-up card appears after 停止. Without a browser (serve running
-      // headless), fall through to the blocking card below so the ask is
-      // still answerable in the terminal.
-      if (hub.hasWebClient()) {
-        const { ask, promise } = getQuestionCenter().registerAsk({
-          asker: options?.asker ?? 'lead',
-          query,
-          options: { onEsc: options?.onEsc, onEnter: options?.onEnter }
-        });
-        void ask; // ask.id is projected by the dock via the snapshot
-        return promise;
-      }
-      const cardId = `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-      // Determine card kind + options using the [?/?] trailing-bracket
-      // protocol: only queries ending with a bracket suffix like [y/N], [Y/n],
-      // [1/2/3/4], or [y/N/path] get enhanced button-card rendering. The
-      // bracket encodes the quick-action options; an UPPERCASE token marks the
-      // default (highlighted) button, following the CLI convention.
-      //
-      // A trailing CLI prompt marker ("> " or ">") is stripped before the
-      // match so hand_over's "Save tmux session? [y/N] > " still classifies
-      // as a choice card.
-      //
-      // No bracket → fall back to the historical heuristics:
-      //  - onEnter set (press-Enter-to-continue style) → confirm
-      //  - default                                                → input
-      let kind: 'input' | 'confirm' | 'choice' | 'notice' = 'input';
-      let cardOptions: { label: string; value: string; isDefault?: boolean }[] | undefined;
-
-      // 'notice' flag takes precedence: render an instruction + a single OK
-      // button with NO free-text input. Used by /load & --from DOSQ
-      // confirmations where the user edits an external file then
-      // acknowledges — a textarea there is useless and misleading. The OK
-      // button resolves to onEnter (default '') so the terminal path (which
-      // ignores `kind`) behaves identically: Enter-on-empty → onEnter → ''.
-      if (options?.notice) {
-        kind = 'notice';
-        cardOptions = [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }];
-      } else {
-        // Strip a trailing CLI prompt marker ("> " or ">").
-        const querySansMarker = query.replace(/\s*>\s*$/, '');
-        // Match a trailing bracket: [a/B/c] or [1/2/3/4] etc.
-        const bracketMatch = querySansMarker.match(/\[([^\]]+)\]$/);
-        if (bracketMatch) {
-          const tokens = bracketMatch[1].split('/');
-          // Map well-known letter tokens to human labels; numeric / other
-          // tokens pass through as their own label.
-          const labelFor = (tok: string): string => {
-            const lower = tok.toLowerCase();
-            if (lower === 'y') return 'Yes';
-            if (lower === 'n') return 'No';
-            if (lower === 'q') return 'Quit';
-            return tok;
-          };
-          cardOptions = tokens.map((tok) => {
-            const isDefault = tok !== tok.toLowerCase(); // contains an uppercase letter
-            return {
-              label: labelFor(tok),
-              value: tok.toLowerCase(),
-              isDefault
-            };
-          });
-          kind = 'choice';
-        } else if (options?.onEnter !== undefined) {
-          kind = 'confirm';
-          cardOptions = [
-            { label: 'Continue', value: options.onEnter },
-            { label: 'Cancel', value: options.onEsc ?? '' }
-          ];
-        }
-      }
-
-      hub.broadcastCard({
-        type: 'card',
-        cardId,
+    if (!options?.forceTerminal && serveHub?.isRunning() && serveHub.hasWebClient()) {
+      const { promise } = getQuestionCenter().registerAsk({
+        asker: options?.asker ?? 'lead',
         query,
-        kind,
-        options: cardOptions,
-        initialContent: options?.initialContent
+        options: { onEsc: options?.onEsc, onEnter: options?.onEnter }
       });
-
-      const result = await hub.waitForCardResponse(cardId);
-
-      // If serve stopped mid-card (ESC/exit/timeout), the resolver returns
-      // null. Fall back to onEsc if provided, else '' (same as terminal
-      // returning empty). We do NOT throw — the caller (state machine)
-      // expects a string.
-      if (result === null) {
-        return options?.onEsc ?? '';
-      }
-      return result;
+      return promise;
     }
 
     // Re-entrancy guard: if another ask() is already active (askResolver set),
