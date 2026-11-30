@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import type { PendingAsk } from '../types';
 import { chatApi } from '../main';
 
@@ -39,11 +39,15 @@ export interface DockEntry {
 
 const props = defineProps<{ asks: PendingAsk[] }>();
 
-const entries: DockEntry[] = props.asks.map<DockEntry>((a) => ({
-  id: a.id,
-  who: a.asker && a.asker !== 'lead' ? a.asker : 'lead',
-  query: a.query
-}));
+// Keep this projection reactive: the server can append/remove asks while the
+// dock stays mounted. A one-time map would leave stale cards on screen.
+const entries = computed<DockEntry[]>(() =>
+  props.asks.map((a) => ({
+    id: a.id,
+    who: a.asker && a.asker !== 'lead' ? a.asker : 'lead',
+    query: a.query
+  }))
+);
 
 /** Per-entry answer drafts, keyed by entry id (independent boxes). */
 const answers = ref<Record<number, string>>({});
