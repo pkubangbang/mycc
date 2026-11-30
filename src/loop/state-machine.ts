@@ -129,6 +129,24 @@ export interface TurnVars {
    * a generic blocker. Set/cleared by stop.ts on each hold.
    */
   preventStopStalls?: Record<number, true>;
+
+  /**
+   * VERIFIED ENDING: consecutive general (zero-guards) holds within the
+   * current turn. Same lifecycle as `preventStopHolds` (compaction-proof —
+   * TurnVars is never summarized) — drives the [PARTIAL RESULT] note's
+   * escalation wording from the 2nd hold onward. There is deliberately NO
+   * cap: the count exists so the user can SEE the hold, not so the machine
+   * can stop it (the value hierarchy — visibility over silent release).
+   */
+  verifiedEndingHolds?: number;
+
+  /**
+   * VERIFIED ENDING: the evaluator's one-sentence reason from the LAST
+   * general hold. Compaction-exempt (TurnVars survives summarization), so
+   * the next hold note can name what the previous attempt failed on instead
+   * of letting the loop retry forgotten failures. Cleared when the turn ends.
+   */
+  verifiedEndingLastReason?: string;
 }
 
 /** Pass lifetime — fresh at every COLLECT entry, flows LLM→HOOK→{TOOL|STOP} */

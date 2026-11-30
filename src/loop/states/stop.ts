@@ -129,53 +129,88 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
     // continues, so turn.* events, hook dedup and totalTurns all persist. The
     // SYSTEM note is the only thing the LLM sees — the gate never mutates the
     // todo (the agent must release the guard itself).
-    const guardResult = await checkPreventStop(env);
-    if (guardResult.held && guardResult.guard) {
-      const held = guardResult.guard;
+    const guardResult = await checkPreventStop(env, {
+      count: turn.verifiedEndingHolds ?? 0,
+      lastReason: turn.verifiedEndingLastReason
+    });
+    if (guardResult.held && (guardResult.guard || guardResult.partial)) {
       const stall = guardResult.stall === true;
-      const counts = (turn.preventStopHolds ??= {});
-      counts[held.id] = (counts[held.id] ?? 0) + 1;
-      const nth = counts[held.id];
+      const isPartialHold = guardResult.partial === true && !guardResult.guard;
+      const held = guardResult.guard;
+
+      // VERIFIED ENDING (zero-guards general hold): track the count and the
+      // last failure reason on TurnVars — compaction-proof (TurnVars is
+      // never summarized), so the note can escalate from the 2nd hold and
+      // name what the previous attempt failed on. NO cap: the count exists
+      // so the user can SEE the hold, not so the machine can stop it.
+      let nth = 1;
+      let lastReason: string | undefined;
+      if (isPartialHold) {
+        turn.verifiedEndingHolds = (turn.verifiedEndingHolds ?? 0) + 1;
+        nth = turn.verifiedEndingHolds;
+        if (guardResult.reason) turn.verifiedEndingLastReason = guardResult.reason;
+        lastReason = turn.verifiedEndingLastReason;
+      } else if (held) {
+        const counts = (turn.preventStopHolds ??= {});
+        counts[held.id] = (counts[held.id] ?? 0) + 1;
+        nth = counts[held.id];
+      }
       // Record the hold CAUSE for the hint round: a stall (backward-ask with
       // the goal unmet) needs "act on an assumption / declare a blocker",
       // not "satisfy the guard". Track per-id; cleared when the cause flips.
       const stalls = (turn.preventStopStalls ??= {});
-      if (stall) {
-        stalls[held.id] = true;
-      } else {
-        delete stalls[held.id];
+      if (held) {
+        if (stall) {
+          stalls[held.id] = true;
+        } else {
+          delete stalls[held.id];
+        }
       }
 
-      const lines = stall
+      const lines = isPartialHold
         ? [
-            `[STALL PREVENTED] Pinned todo #${held.id} "${held.name}" has an active stop-guard goal, ` +
-              `and your last message was a QUESTION to the user.`,
-            `Guard: "${held.condition}"`,
-            'The user is not available to answer preference/confirmation questions in auto mode. ' +
-              'Proceed with the most reasonable action toward the goal and state your assumption explicitly, ' +
-              'or — if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, ' +
-              'an irreversible decision) — declare the blocker as a STATEMENT and call brief with low confidence.'
+            `[PARTIAL RESULT] Your final report shows unfinished work — the turn may not end yet.`,
+            `Evaluator's grounds: ${guardResult.reason ?? 'the request is not fully addressed'}`,
+            'Continue and complete the work with concrete artifacts (tool results): do not ask, do not wait for approval.',
+            'Or, if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, an',
+            'irreversible decision), declare the blocker as a STATEMENT and finish with that explanation.'
           ]
-        : [
-            `[STOP BLOCKED] Pinned todo #${held.id} "${held.name}" prevents finishing this turn.`,
-            `Guard: "${held.condition}"`
-          ];
-      if (guardResult.reason) lines.push(`Evaluator's grounds: ${guardResult.reason}`);
+        : stall
+          ? [
+              `[STALL PREVENTED] Pinned todo #${held!.id} "${held!.name}" has an active stop-guard goal, ` +
+                `and your last message was a QUESTION to the user.`,
+              `Guard: "${held!.condition}"`,
+              'The user is not available to answer preference/confirmation questions in auto mode. ' +
+                'Proceed with the most reasonable action toward the goal and state your assumption explicitly, ' +
+                'or — if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, ' +
+                'an irreversible decision) — declare the blocker as a STATEMENT and call brief with low confidence.'
+            ]
+          : [
+              `[STOP BLOCKED] Pinned todo #${held!.id} "${held!.name}" prevents finishing this turn.`,
+              `Guard: "${held!.condition}"`
+            ];
       if (nth >= 2) {
-        // Escalate from the 2nd hold: repeating the same message is what lets a
-        // held guard spin. Name the count and the ways out.
-        if (stall) {
+        // Escalate from the 2nd hold: repeating the same message is what lets
+        // a held guard spin. Name the count and the ways out.
+        if (isPartialHold) {
+          lines.push(
+            `This is partial-result hold #${nth} in a row${lastReason ? ` — the previous attempt still left: ${lastReason}` : ''}.`,
+            'Restating the same state in different words will not clear it. Produce NEW tool results that cover',
+            'the unfinished part, or declare a hard blocker as a statement. Every hold is visible to the user; ESC',
+            'always interrupts.'
+          );
+        } else if (stall) {
           lines.push(
             `This is stall #${nth} in a row for this guard — the previous attempt still ended in a question.`,
             `Stop asking and ACT on a stated assumption toward the goal, or declare a hard blocker as a ` +
               `statement. If the goal genuinely no longer applies, release the guard with ` +
-              `todo_pinning(id=${held.id}, hash=<current hash>, pinned=false).`
+              `todo_pinning(id=${held!.id}, hash=<current hash>, pinned=false).`
           );
         } else {
           lines.push(
             `This is hold #${nth} in a row for this guard — the previous attempt did not satisfy it.`,
             `Either satisfy the guard with concrete, verifiable evidence, or release it with ` +
-              `todo_pinning(id=${held.id}, hash=<current hash>, pinned=false) once it no longer applies.`
+              `todo_pinning(id=${held!.id}, hash=<current hash>, pinned=false) once it no longer applies.`
           );
         }
       } else {
@@ -189,9 +224,11 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
       ctx.core.brief(
         'info',
         'stop',
-        stall
-          ? `Stall prevented (#${held.id}, hold ${nth}) — backward-ask deflected`
-          : `Stop guard held (#${held.id}, hold ${nth})`
+        isPartialHold
+          ? `Partial result held (verified ending, hold ${nth}) — pushing to completion`
+          : stall
+            ? `Stall prevented (#${held!.id}, hold ${nth}) — backward-ask deflected`
+            : `Stop guard held (#${held!.id}, hold ${nth})`
       );
       return AgentState.COLLECT;
     }

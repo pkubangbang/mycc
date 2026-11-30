@@ -160,6 +160,89 @@ guard. If this ever spins in the field, the fix belongs in the evaluator's
 prompt (demand concrete evidence) or in an opt-in cap — not in silently
 ignoring a guard.
 
+The same no-cap stance covers the VERIFIED ENDING general check below: a
+counter-based exit was proposed and rejected (it converts "goal unmet" into
+"abandoned at an arbitrary count", which in auto mode parks the loop with the
+goal unmet — the exact stall this gate exists to prevent). Every hold is
+VISIBLE; the count exists so the user can see the spin, not so the machine
+can stop it.
+
+## Verified Ending (the zero-guards general check)
+
+Since the Verified Ending extension, the gate ALSO runs with **zero guards**:
+the final assistant report itself is judged, and a report that shows
+unfinished work holds the turn. This is the generalization of the stall
+prevention: the pinned-todo guard covers *user-declared* goals, the general
+check covers the *request itself* — "if the report shows something is not
+finished or needs further ado, go ahead and do not wait for approval".
+
+### Scope and flag
+
+- `MYCC_VERIFIED_ENDING` / `--verified-ending`, default **ON**, read per call
+  (`isVerifiedEnding()` in `src/config.ts`). OFF restores the legacy
+  guards-only behavior byte-for-byte (the zero-guards early return survives
+  behind the flag).
+- **Main scope only.** Children (teammates) never run the general check: they
+  mail the lead, which is their completion channel, and TriologueLite's note
+  merging makes child-side hold evidence merge-drop-unsafe.
+
+### The verdict schema
+
+One batched fork per STOP still — the zero-guards case reuses the same
+`escAware` call with the same retry budget; there is no second fork. The
+`ending` enum gains `partial` and the verdict gains optional fields:
+
+- `ending: 'partial'` — the report itself leaves work open: stated remaining
+  steps, "I'll wait for your confirmation", a delivered-vs-asked mismatch, or
+  red tool results after the final claim.
+- `evidence?: string[]` — concrete artifacts (tool name + decisive line,
+  test tallies). A bare claim is NOT evidence.
+- `completeness?: { verdict: 'verified' | 'unverified' }` — present only when
+  ending is `complete`. VERIFIED requires the three-part test: an ACT (a tool
+  call that changed/inspected state), a CHECK (an artifact showing the act's
+  effect), and COVERAGE (every deliverable named in the ask has an artifact).
+  An UNVERIFIED complete is held as partial — claims without artifacts are
+  not evidence.
+- `delta?: 'new-artifacts' | 'restated-only' | 'no-change'` — self-audit
+  against the previous stop attempt.
+
+### Action matrix (stop.ts)
+
+| Verdict | Action |
+|---|---|
+| `blocked` | Allow stop (a declared hard blocker is a legitimate ending) |
+| `complete` + verified | Allow stop |
+| `complete` + unverified | Hold as partial |
+| `partial` | Hold: `[PARTIAL RESULT]` note → COLLECT without `markTurnBoundary()` |
+| `question` (goal unmet) | Hold as stall: the stall path reuses the `[STALL PREVENTED]` wording family |
+| malformed / non-JSON / throw | Fail-open: allow stop |
+
+The `[PARTIAL RESULT]` note says: continue and complete with concrete
+artifacts — **do not ask, do not wait for approval** — or declare a hard
+blocker as a statement. From the 2nd consecutive hold it names the count and
+the previous attempt's reason (from `TurnVars.verifiedEndingLastReason`,
+which is compaction-proof — TurnVars is never summarized, so the loop cannot
+retry forgotten failures), plus the exits: new tool results, a declared
+blocker, ESC, or the flag.
+
+### No cap, and what bounds it instead
+
+`TurnVars.verifiedEndingHolds` counts consecutive general holds for ESCALATION
+WORDING only — there is no threshold, no abandonment, no forced exit. The
+exits are: finish with evidence, declare a hard blocker, ESC (checked before
+the gate every round), fail-open on evaluator malfunction, or the flag. The
+hold count and last reason are injected INTO the evaluator prompt as state,
+so the `blocked` valve can fire on repetition (an undecidable request
+retried N times reads as impossible) — that is state injection, not a cap.
+
+### Observability
+
+Hold notes are emitted through the `preventstop` REMINDER_POLICY topic
+(`SYSTEM`, `every: 1`, retention `once`) — the newest hold note stays
+visible to the next evaluation while stale ones sweep, so an uncapped hold
+grind cannot accumulate unbounded note rows. This also fixes the pre-existing
+defect that raw uncategorized SYSTEM notes were never swept.
+
 ## Data Model
 
 ```ts

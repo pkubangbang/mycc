@@ -54,6 +54,7 @@ import { loader } from '../../context/shared/loader.js';
 import { forkChat } from '../../engine/chat-provider.js';
 import { startSpinner, stopSpinner } from '../../engine/chat-helpers.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
+import { isVerifiedEnding } from '../../config.js';
 
 /**
  * Shape of a single guard verdict returned by the LLM via forkChat.
@@ -71,10 +72,32 @@ interface PreventStopVerdict {
    *   proceed without the user.
    * - 'question' — a backward-ask to the user (preference / confirmation /
    *   "should I…?") instead of acting.
+   * - 'partial'  — the report itself leaves work open: stated remaining
+   *   steps, "I'll wait for your confirmation", a delivered-vs-asked
+   *   mismatch, or tool results showing red tests / errors after the
+   *   final claim. (Verified Ending.)
    * Optional: when absent or unparseable the gate falls back to the legacy
    * `held`-only behavior (fail-open — never trap the agent).
    */
-  ending?: 'complete' | 'blocked' | 'question';
+  ending?: 'complete' | 'blocked' | 'question' | 'partial';
+  /**
+   * Concrete artifacts backing the verdict: tool name + decisive line, file
+   * paths, test tallies. OPTIONAL (fail-open invariant: a required new field
+   * would void every legacy-shaped reply). Empty = cannot verify.
+   */
+  evidence?: string[];
+  /**
+   * Present only when ending === 'complete': whether the completeness was
+   * VERIFIED against tool evidence (an ACT + a CHECK + COVERAGE of every
+   * named deliverable) rather than merely claimed.
+   */
+  completeness?: { verdict: 'verified' | 'unverified' };
+  /**
+   * Self-audit compared to the PREVIOUS stop attempt: did this round produce
+   * NEW artifacts toward the goal, or only restate the same state in
+   * different words? Consumed by stop.ts for the stalemate escalation.
+   */
+  delta?: 'new-artifacts' | 'restated-only' | 'no-change';
 }
 
 /** Outcome of the STOP gate. */
@@ -90,6 +113,14 @@ export interface PreventStopResult {
    * plain goal-unmet hold. Drives the `[STALL PREVENTED]` note in stop.ts.
    */
   stall?: boolean;
+  /**
+   * True when the hold comes from the VERIFIED ENDING check — the report
+   * itself shows unfinished work (ending 'partial', or ending 'question' /
+   * unverified 'complete' with the goal unmet) even though NO pinned-todo
+   * guard exists. Drives the `[PARTIAL RESULT]` note in stop.ts. When
+   * undefined, the hold is a classic guard hold.
+   */
+  partial?: boolean;
 }
 
 /** The value returned when nothing blocks the turn. */
@@ -125,6 +156,9 @@ const PREVENT_STOP_RETRY_CONFIG: Partial<RetryConfig> = {
  * Exported for unit testing.
  */
 export function parsePreventStopResult(raw: string): PreventStopVerdict[] | null {
+  // Fail-open guard: a fork that yields nothing parseable must never throw
+  // the STOP gate into the catch path's brief noise — it is simply "no hold".
+  if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   try {
     const parsed = JSON.parse(trimmed);
@@ -147,45 +181,88 @@ export function parsePreventStopResult(raw: string): PreventStopVerdict[] | null
 /**
  * Evaluate every pinned todo's `preventStop` guard in one batched call.
  *
+ * @param holdState VERIFIED ENDING hold memory from TurnVars (compaction-
+ *   proof): the consecutive general-hold count and the previous hold's
+ *   evaluator reason. Injected into the prompt as STATE — never used as a
+ *   cap; it lets the 'blocked' valve fire on repetition and the delta
+ *   self-audit reference the previous attempt.
  * @returns `{ held: true, guard, reason }` when a guard holds (the turn must
  *   continue); `{ held: false }` in every other case, including every failure.
  */
-export async function checkPreventStop(env: MachineEnv): Promise<PreventStopResult> {
+export async function checkPreventStop(
+  env: MachineEnv,
+  holdState?: { count: number; lastReason?: string }
+): Promise<PreventStopResult> {
   const { triologue, ctx } = env;
   const guards = ctx.todo.getPreventStopTodos();
-  if (guards.length === 0) return NO_HOLD;
+
+  // VERIFIED ENDING: with the flag ON (default), the gate runs even with ZERO
+  // guards — the final report itself is judged, and a report that shows
+  // unfinished work holds the turn. With the flag OFF (or a child scope —
+  // children mail the lead, which is their completion channel, and
+  // TriologueLite's note merging makes child-side hold evidence unsafe),
+  // this is the legacy guards-only early return, byte-identical to the
+  // pre-feature behavior.
+  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main')) return NO_HOLD;
+
+  const generalCheck = guards.length === 0;
 
   // `id` is fixed (echoed back); `hash` is supplied by the LLM from the
   // conversation context so the anti-hallucination check stays active.
-  const guardLines = guards.map((g) => `- #${g.id} "${g.name}" [hash: ${g.hash}] — Guard: "${g.preventStop}"`);
+  const guardLines = generalCheck
+    ? ['Pinned todo guards: none. Judge the final assistant message alone.']
+    : guards.map((g) => `- #${g.id} "${g.name}" [hash: ${g.hash}] — Guard: "${g.preventStop}"`);
   const prompt = [
     'You are a STOP GUARD evaluator. Each item below is a condition the work MUST reach before the agent may finish its turn.',
     '',
-    'Pinned todo guards:',
     ...guardLines,
     '',
-    'Based on the conversation context above, decide for EACH guard whether it is STILL HELD —',
-    'i.e. the required state has NOT yet been verifiably reached.',
+    generalCheck
+      ? "Based on the conversation context above, judge whether the agent's FINAL assistant message completes the user's request."
+      : 'Based on the conversation context above, decide for EACH guard whether it is STILL HELD —',
+    generalCheck ? '' : 'i.e. the required state has NOT yet been verifiably reached.',
     '',
     "ALSO classify the agent's FINAL assistant message (the reply that is about to end the turn):",
-    '- "complete": a statement of finished work or a result.',
+    '- "complete": a statement of finished work or a result. VERIFIED only when the conversation shows',
+    '  (1) an ACT — a tool call that changed or inspected state, (2) a CHECK — an artifact showing the',
+    "  act's effect (test output, diff, exit status), and (3) COVERAGE — every deliverable named in the",
+    '  ask has at least one artifact. A bare claim ("I ran the tests") is NOT evidence — quote tool results.',
+    '  A report that answers a conversational question is complete once the question is answered; do NOT',
+    '  invent requirements beyond what was asked.',
     '- "blocked": a statement of a HARD blocker (missing credential, destructive ambiguity, an irreversible',
     '  decision) that genuinely cannot proceed without the user.',
     '- "question": a BACKWARD-ASK to the user — a preference / confirmation / "should I…?" question',
     '  asked INSTEAD of acting.',
+    '- "partial": the report itself leaves work open — stated remaining steps, "I\'ll wait for your',
+    '  confirmation", a delivered-vs-asked mismatch, or tool results showing red tests / errors after',
+    '  the final claim. Anything less than the three-part verified-complete test is partial.',
     '',
     'Reply with ONLY a JSON array, no other text. Schema:',
     '[',
-    '  {"id": <todo_id>, "hash": "<hash of that guard>", "held": <true|false>, "ending": "<complete|blocked|question>", "reason": "<one sentence>"}',
+    '  {"id": <todo_id>, "hash": "<hash of that guard>", "held": <true|false>, "ending": "<complete|blocked|question|partial>", "reason": "<one sentence>", "evidence": ["<artifact quotes>"], "completeness": {"verdict": "verified|unverified"}, "delta": "new-artifacts|restated-only|no-change"}',
     ']',
     '',
     'Rules:',
     '- "hash": copy the hash shown for that guard (a wrong hash voids the verdict).',
     '- "held": true when the required state is NOT satisfied yet, or you cannot verify it from the conversation.',
     '- "held": false only when the conversation contains concrete evidence the state was reached.',
+    '- "held" must also be true (with ending "partial") when the final report shows unfinished work even if',
+    '  no guard is listed.',
     '- "ending": classify the final assistant message per the definitions above; omit if you cannot tell.',
+    '- "completeness": include only when ending is "complete" — "verified" only under the three-part test.',
+    '- "delta": compared to the PREVIOUS stop attempt — "new-artifacts" when this round produced new tool',
+    '  results toward the goal, "restated-only" when the same state was re-phrased, "no-change" when',
+    '  nothing new appeared. Omit on the first attempt.',
     '- Judge EVIDENCE, not intent: the agent saying it will do something is not proof it did.',
-    '- Echo exactly one entry per guard above.'
+    ...(generalCheck && holdState && holdState.count >= 1
+      ? [
+          '',
+          `Context: this is verified-ending attempt #${holdState.count + 1} for this request.`,
+          ...(holdState.lastReason ? [`The previous attempt was held because: ${holdState.lastReason}.`] : []),
+          'Judge whether this attempt produced NEW evidence toward completion, or only restated the same state.'
+        ]
+      : []),
+    ...(generalCheck ? [] : ['- Echo exactly one entry per guard above.'])
   ].join('\n');
 
   const fullMessages = triologue.getMessages();
@@ -232,6 +309,29 @@ export async function checkPreventStop(env: MachineEnv): Promise<PreventStopResu
   if (!verdicts) {
     ctx.core.verbose('prevent-stop', 'forkChat returned non-JSON or non-array, allowing stop');
     return NO_HOLD;
+  }
+
+  // VERIFIED ENDING, zero-guards case: no guard can hold (there are none), so
+  // the only actionable outcome is the report-shape verdict. The first
+  // entry's ending decides the turn. 'blocked' allows the stop (a declared
+  // hard blocker is a legitimate ending); 'complete' allows it (optionally
+  // checked against the completeness self-audit — an UNVERIFIED complete is
+  // treated as partial: claims without artifacts are not evidence); anything
+  // else — 'partial' (self-reported leftover work), 'question' (backward-ask
+  // with the request unanswered), or unparseable — holds the turn. Fail-open
+  // only applies to EVALUATOR MALFUNCTION (throw/non-JSON above); an honest
+  // "not finished" verdict holds, per the no-cap contract.
+  if (generalCheck) {
+    const v = verdicts[0];
+    if (!v || typeof v.held !== 'boolean') return NO_HOLD; // malformed — fail-open
+    if (v.ending === 'blocked') return NO_HOLD;
+    if (v.ending === 'complete' && v.completeness?.verdict !== 'unverified') return NO_HOLD;
+    return {
+      held: true,
+      ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),
+      partial: true,
+      stall: v.ending === 'question'
+    };
   }
 
   // Collect every actionable guard that verifies against a live guard

@@ -29,6 +29,7 @@ vi.mock('../../../engine/chat-helpers.js', () => ({
 }));
 
 import { checkPreventStop } from '../../../loop/states/stop-prevent-stop.js';
+import { parsePreventStopResult } from '../../../loop/states/stop-prevent-stop.js';
 import { Todo } from '../../../context/shared/todo.js';
 import type { MachineEnv } from '../../../loop/state-machine.js';
 
@@ -59,6 +60,11 @@ describe('checkPreventStop', () => {
   let env: MachineEnv;
 
   beforeEach(() => {
+    // Pin the LEGACY guards-only behavior for this suite's zero-guard tests:
+    // the Verified Ending flag defaults ON (zero guards then judge the final
+    // report), so "no guard → no fork" holds only with the flag off. The
+    // verified-ending-on cases get their own describe block below.
+    process.env.MYCC_VERIFIED_ENDING = 'false';
     todo = new Todo();
     env = makeEnv(todo);
     forkChatMock.mockReset();
@@ -292,6 +298,7 @@ describe('checkPreventStop — STALL PREVENTION (ending classification)', () => 
   }
 
   beforeEach(() => {
+    process.env.MYCC_VERIFIED_ENDING = 'false';
     todo = new Todo();
     env = makeEnv(todo);
     forkChatMock.mockReset();
@@ -394,5 +401,116 @@ describe('checkPreventStop — STALL PREVENTION (ending classification)', () => 
     const r = await checkPreventStop(env);
     expect(r.held).toBe(false);
     expect(r.stall).toBeUndefined();
+  });
+});
+
+describe('checkPreventStop — VERIFIED ENDING (zero guards, flag ON)', () => {
+  let todo: Todo;
+  let env: MachineEnv;
+
+  beforeEach(() => {
+    process.env.MYCC_VERIFIED_ENDING = 'true';
+    todo = new Todo();
+    env = makeEnv(todo);
+    forkChatMock.mockReset();
+  });
+
+  it('forks ONCE with zero guards when the flag is ON (the report is judged)', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ held: false, ending: 'complete', completeness: { verdict: 'verified' } }]));
+
+    const r = await checkPreventStop(env);
+
+    expect(forkChatMock).toHaveBeenCalledTimes(1);
+    expect(r.held).toBe(false);
+  });
+
+  it('HOLDS on a partial ending: partial:true, no guard, reason carried', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(
+      JSON.stringify([{ held: true, ending: 'partial', reason: 'two of three files still fail lint' }])
+    );
+
+    const r = await checkPreventStop(env);
+
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+    expect(r.guard).toBeUndefined();
+    expect(r.reason).toBe('two of three files still fail lint');
+    expect(r.stall).toBeFalsy();
+  });
+
+  it('STALLS on a question ending with zero guards', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ held: true, ending: 'question', reason: 'asked user preference' }]));
+
+    const r = await checkPreventStop(env);
+
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+    expect(r.stall).toBe(true);
+  });
+
+  it('ALLOWS the stop on a blocked ending with zero guards (declared hard blocker)', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ held: true, ending: 'blocked', reason: 'needs prod credential' }]));
+
+    expect((await checkPreventStop(env)).held).toBe(false);
+  });
+
+  it('ALLOWS the stop on a VERIFIED complete ending', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(
+      JSON.stringify([{ held: false, ending: 'complete', completeness: { verdict: 'verified' } }])
+    );
+
+    expect((await checkPreventStop(env)).held).toBe(false);
+  });
+
+  it('HOLDS an UNVERIFIED complete ending (claims without artifacts are not evidence)', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(
+      JSON.stringify([{ held: false, ending: 'complete', completeness: { verdict: 'unverified' }, reason: 'no test output shown' }])
+    );
+
+    const r = await checkPreventStop(env);
+
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+  });
+
+  it('FAILS OPEN (no hold) when the zero-guards fork returns garbage or non-JSON', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce('I think the work is done, trust me');
+
+    expect((await checkPreventStop(env)).held).toBe(false);
+  });
+
+  it('injects the hold state into the prompt on repeat attempts', async () => {
+    todo.createTodo('plain task, no guard');
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ held: false, ending: 'complete', completeness: { verdict: 'verified' } }]));
+
+    await checkPreventStop(env, { count: 2, lastReason: 'lint still failing on two files' });
+
+    const prompt = forkChatMock.mock.calls[0]![2] as string;
+    expect(prompt).toContain('attempt #3');
+    expect(prompt).toContain('lint still failing on two files');
+  });
+
+  it('does NOT fork in child scope even with the flag ON (children mail the lead)', async () => {
+    todo.createTodo('plain task, no guard');
+    const childEnv = { ...env, scope: 'child' } as unknown as MachineEnv;
+
+    const r = await checkPreventStop(childEnv);
+
+    expect(r.held).toBe(false);
+    expect(forkChatMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('parsePreventStopResult — non-string fail-open', () => {
+  it('returns null on a non-string input instead of throwing', () => {
+    expect(parsePreventStopResult(undefined as unknown as string)).toBeNull();
+    expect(parsePreventStopResult(null as unknown as string)).toBeNull();
   });
 });

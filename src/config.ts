@@ -570,6 +570,30 @@ export function getMaxUploadMb(): number {
 }
 
 /**
+ * Whether the VERIFIED ENDING check is enabled (--verified-ending CLI flag /
+ * MYCC_VERIFIED_ENDING env var; default ON).
+ *
+ * When enabled, the STOP gate runs even with ZERO pinned-todo guards: the
+ * final assistant report itself is judged, and a report that shows unfinished
+ * work (ending "partial") keeps the turn alive — the loop continues and pushes
+ * the work to completion instead of ending on an unchecked partial result.
+ * There is NO hold budget anywhere (a counter-based exit was deliberately
+ * rejected: it converts "goal unmet" into "abandoned at an arbitrary count",
+ * which in auto mode parks the loop with the goal unmet — the exact stall
+ * this gate exists to prevent). The exits are: finish with evidence, declare
+ * a hard blocker, ESC, or this flag off.
+ *
+ * Disabled = today's guards-only behavior, byte-identical (the zero-guards
+ * early return is preserved behind this flag).
+ *
+ * Reads process.env per call (like isWireDebugLocal) so config reloads apply
+ * without a restart; absence means ON.
+ */
+export function isVerifiedEnding(): boolean {
+  return process.env.MYCC_VERIFIED_ENDING !== 'false';
+}
+
+/**
  * Check if the remote peer wire same-store/self escape hatch is enabled.
  *
  * Set via the `--debug-wire` CLI flag (which populates

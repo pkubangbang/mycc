@@ -85,7 +85,13 @@ export const REMINDER_POLICY: Readonly<Record<string, ReminderPolicy>> = {
   mail: { category: 'MAIL', retention: 'keep' },
   urgent: { category: 'URGENT', retention: 'keep' },
   system: { category: 'SYSTEM', retention: 'keep' },
-  hint: { category: 'HINT', retention: 'keep' }
+  hint: { category: 'HINT', retention: 'keep' },
+  // STOP-gate hold notes ([STOP BLOCKED] / [STALL PREVENTED] / [PARTIAL
+  // RESULT]). 'once' — not 'keep': the newest hold note must stay visible to
+  // the next stop evaluation while stale ones sweep, so a long uncapped hold
+  // grind cannot accumulate unbounded note rows. 'every' is 1 (the gate
+  // fires at most once per STOP, and every hold IS new information).
+  preventstop: { category: 'SYSTEM', every: 1, retention: 'once' }
 };
 
 /** The registry's cadence for a topic, clamped. Undefined ⇒ not a cadenced producer. */

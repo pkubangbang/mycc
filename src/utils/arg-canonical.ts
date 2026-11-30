@@ -49,7 +49,8 @@ export const BOOLEAN_FLAGS: string[] = [
   'debug-autofly',
   'allow-plan-off',
   'debug-wire',
-  'debug-ansi'
+  'debug-ansi',
+  'verified-ending'
 ];
 
 /** Flags that always take a value. */
@@ -172,6 +173,12 @@ export const ARG_ENV_MAP: Record<string, string> = {
   // Mirrored into env like the other debug flags so it survives the
   // restart/reload spawns, which do not carry the original argv.
   'debug-ansi': 'MYCC_DEBUG_ANSI',
+  // --verified-ending: the STOP gate judges not only pinned-todo guards but
+  // ALSO the final report itself — a report that shows unfinished work
+  // ("partial") keeps the turn alive and pushes the work to completion
+  // instead of ending unchecked. Default ON; setting the flag to false (or
+  // MYCC_VERIFIED_ENDING=false) restores the guards-only behavior.
+  'verified-ending': 'MYCC_VERIFIED_ENDING',
   // Env-configurable vars (override .env files)
   'ollama-host': 'OLLAMA_HOST',
   'ollama-api-key': 'OLLAMA_API_KEY',
