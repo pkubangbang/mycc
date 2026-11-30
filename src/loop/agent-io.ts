@@ -1017,9 +1017,6 @@ class AgentIO {
       }
 
       try {
-        this.activeLineEditor = new LineEditor({
-          prompt,
-          stdout: process.stdout,
         const onDone = (value: string) => {
             // Stop wrap-up polling
             stopPolling();
