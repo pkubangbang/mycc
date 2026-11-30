@@ -220,17 +220,20 @@ Implemented (branch `question-dock`, commit `3833755`):
    `question` (teammate-raised, IPC-routed) and `ask` (lead-side: bash-judge
    confirmations, git_commit, plan_on/off, DOSQ, hand_over, Retry…) backed
    by a **deferred promise** — judgeBash/core.question interfaces unchanged.
-2. **`ask()` serve branch** (agent-io.ts): with a browser attached
+2. **`ask()` transport selection** (agent-io.ts): with a browser attached
    (`hasWebClient()`), asks register in the center and the webui renders
-   them in the dock; without one (headless serve), the blocking card flow
-   stays. `prompt.ts` Stage B is gated the same way — the post-停止
-   duplicate card is structurally impossible now.
+   them in the dock; without one (headless serve), they use the terminal
+   LineEditor rather than an unanswered WebSocket card. `prompt.ts` Stage B
+   forces the terminal transport once selected, avoiding a browser-connect
+   race and the post-停止 duplicate card.
 3. **Shared id namespace** — asks and questions resolve through the SAME
    `question-answer` frame (no new WS frame types); answers journal as
    `[answer to <asker>] …` records.
-4. **flush-on-stop** — when the serve consumer goes away, pending asks
-   settle with their `onEsc` default (the exact `waitForCardResponse`-null
-   semantics; no new failure modes).
+4. **flush-on-consumer-loss** — the last browser disconnect, explicit
+   interrupt, /clear cancellation, or serve shutdown settles pending asks
+   with their `onEsc` default (the exact `waitForCardResponse`-null
+   semantics; no stranded deferred promises). A WebUI restart preserves asks
+   and replays the current snapshot to the reconnecting browser.
 5. **Retry card exception** — the serve-mode Retry confirm
    (web-input-provider.ts `promptRetry`) keeps its inline card + composer
    lock: it is a transport-level recovery affordance, not an agent ask.
@@ -251,10 +254,11 @@ the spinner Stage-A badge + flush-on-stop.
   entries without re-blocking. Touches ~5-6 files
   (question-center.ts, chat-helpers.ts, prompt/prompt-line, serve-hub.ts,
   serve-ws-handler.ts, src/web ChatState + App.vue).
-- **Phase 2 (additive)**: polish — dock counter/queue-list richness,
-  dialog ergonomics (options, multi-line answers), journal replay of
-  pending questions after webui reload. No contract changes; the queue
-  remains the single source of truth.
+- **Phase 2 (additive)**: polish — dock counter/queue-list richness and
+  dialog ergonomics (options, multi-line answers). Pending questions and asks
+  are restored through revisioned /history and WebSocket snapshots; no
+  transcript record kind is added, and the queue remains the single source
+  of truth.
 
 ## 5. Acceptance test (Phase 1 gate)
 
