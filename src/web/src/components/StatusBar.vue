@@ -1,9 +1,59 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import type { ChatState } from '../types';
 import { chatApi } from '../main';
+import IdentityCard from './IdentityCard.vue';
 
 const props = defineProps<{ state: ChatState }>();
+
+/**
+ * The (i) identity dropdown. StatusBar owns the open state, the trigger and the
+ * panel's anchor (`.status-center` is `position: relative`); IdentityCard.vue
+ * owns only the panel's contents. Dismissal lives here because both the trigger
+ * and the "click anywhere else" target are this component's DOM.
+ */
+const identityOpen = ref(false);
+const identityWrap = ref<HTMLElement | null>(null);
+
+function toggleIdentity(): void {
+  if (identityOpen.value) closeIdentity();
+  else openIdentity();
+}
+
+/**
+ * The trigger lies inside the "outside" test: a capture-phase `pointerdown`
+ * fires BEFORE the button's `click`, so an un-excluded anchor would close the
+ * panel on the very click that opens it (and then `toggleIdentity` would
+ * reopen it — a panel that flashes and re-opens on every click). Excluding the
+ * wrapper makes the trigger solely `toggleIdentity`'s business.
+ */
+function onDocumentPointerDown(event: PointerEvent): void {
+  const target = event.target as Node | null;
+  if (target && identityWrap.value?.contains(target)) return;
+  closeIdentity();
+}
+
+function openIdentity(): void {
+  identityOpen.value = true;
+  // Capture phase: the outside-click test must see the click even when the
+  // target stops propagation (the chat composer and cards do).
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onDocumentKeydown, true);
+}
+
+function closeIdentity(): void {
+  identityOpen.value = false;
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
+  document.removeEventListener('keydown', onDocumentKeydown, true);
+}
+
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeIdentity();
+}
+
+// Listeners are added only while open, but the component can unmount open
+// (a drawer remount of the shell) — never leave a document listener behind.
+onBeforeUnmount(closeIdentity);
 
 const statusText = computed(() => {
   switch (props.state.connectionStatus) {
@@ -44,7 +94,37 @@ function onRestart(): void {
       <span class="status-dot" :class="state.connectionStatus"></span>
       <span class="status-text">{{ statusText }}</span>
     </div>
-    <div class="status-center">mycc chat</div>
+    <div class="status-center">
+      <span class="status-title">mycc chat</span>
+      <div ref="identityWrap" class="identity-anchor">
+        <button
+          class="identity-btn"
+          :class="{ on: identityOpen }"
+          type="button"
+          title="实例信息（模型 / 工作目录 / 会话 ID）"
+          aria-label="实例信息"
+          :aria-expanded="identityOpen"
+          @click="toggleIdentity"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="10.5" x2="12" y2="16.5" />
+            <line x1="12" y1="7.5" x2="12" y2="7.6" />
+          </svg>
+        </button>
+        <IdentityCard v-if="identityOpen" :identity="state.identity" />
+      </div>
+    </div>
     <div class="status-right">
       <button
         v-if="state.showRetry"
@@ -164,6 +244,14 @@ function onRestart(): void {
   color: var(--text-status);
   font-size: 14px;
   flex-shrink: 0;
+  /* The identity dropdown is a popover that must paint ABOVE everything below
+     the bar (chat log, TodoCard, TeammateCard — all positioned with z-index 10
+     inside their own stacking contexts). A bare z-index on the panel cannot
+     escape the bar's stacking context, and a flex item with `z-index` but no
+     `position` ignores it entirely; making the bar `relative` + `z-index` puts
+     the whole bar — and therefore the panel — above the sibling sections. */
+  position: relative;
+  z-index: 60;
 }
 .status-left {
   display: flex;
@@ -186,7 +274,63 @@ function onRestart(): void {
   background: #ff4d4f;
 }
 .status-center {
+  /* The identity dropdown anchors to this wrapper (IdentityCard.vue positions
+     itself against the nearest positioned ancestor). */
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.status-title {
   font-weight: 600;
+  /* `normal` = the font's own line box (15 ascent + 4 descent = 19px here), so
+     the span's box IS its ink box. This keeps the title's height honest; the
+     icon's final optical placement is owned by .identity-anchor alone (below),
+     so no line-height on either side is tuned to compensate for the other. */
+  line-height: normal;
+}
+.identity-anchor {
+  display: flex;
+  align-items: center;
+  /* The ONE vertical alignment correction in this cluster. Flex centring
+     aligns the icon's 18px BOX with the title's 19px box; the glyph ink inside
+     that box is not concentric with it (the font's ascent/descent split leaves
+     the visible letters ~2px below the box centre), so a round icon reads high
+     until it is nudged down by exactly that amount. Measured by ink rows, not
+     box centres — see the "measure INK" rule in the vue-webui-development
+     skill. */
+  transform: translate(0, 1px);
+}
+.identity-btn {
+  background: transparent;
+  color: var(--text-status);
+  border: 1px solid transparent;
+  padding: 0;
+  /* An 18px square. Its position inside the title row is set by
+     .identity-anchor; nothing here compensates for the title's line box. */
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  opacity: 0.75;
+  transition:
+    opacity 0.15s,
+    background 0.15s;
+}
+.identity-btn > svg {
+  /* A flex item, so it does not ride a text baseline; block keeps its own box
+     exactly the 13px glyph box while justify/align centre it in the button. */
+  display: block;
+}
+.identity-btn:hover,
+.identity-btn.on {
+  opacity: 1;
+  background: var(--bg-status-btn);
+  border-color: var(--bg-status-btn-hover);
 }
 .status-right {
   display: flex;

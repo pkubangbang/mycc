@@ -248,6 +248,12 @@ export interface ChatState {
    *  instead of 退出 (exit); fetched from /config at app load. Defaults to
    *  false so a fetch failure degrades to the safe 退出 button. */
   persistent: boolean;
+  /** The serving instance's identity, rendered by IdentityCard.vue so a user
+   *  with several mycc instances open knows which one this page drives. All
+   *  three come from /config; null / '' means "not reported yet" (a fetch
+   *  failure or an older server), which the card renders as a placeholder —
+   *  never a stale value from another instance. */
+  identity: InstanceIdentity;
   /** Per-file upload size cap (MB), fetched from the server's /config
    *  endpoint at app load. Defaults to 50 when /config is unreachable. */
   maxUploadMb: number;
@@ -321,6 +327,25 @@ export interface FileInfo {
   filename: string;
   data: string;
   mimeType: string;
+}
+
+/**
+ * The serving mycc instance's identity, as reported by `/config`.
+ *
+ * Every field is a plain string the browser renders verbatim — no parsing,
+ * no inference. `null` means the server did not report it (fetch failed, or
+ * an older server), which the identity card renders as a placeholder rather
+ * than guessing from a default.
+ */
+export interface InstanceIdentity {
+  /** Active LLM provider ('ollama' | 'deepseek'). */
+  provider: string | null;
+  /** Chat model the active provider is configured with. */
+  model: string | null;
+  /** The serving process's workdir (`process.cwd()` on the server). */
+  workDir: string | null;
+  /** The serve instance's session id (also the IndexedDB cache key). */
+  sessionId: string | null;
 }
 
 /** A single option in a choice/confirm card. */

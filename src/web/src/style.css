@@ -126,6 +126,18 @@ body {
   --accent: #07c160;
   --accent-disabled: #a0d8b6;
   --accent-text: #fff;
+
+  /* Identity dropdown panel (IdentityCard.vue). Deliberately NOT --bg-status:
+     that is the status BAR's colour, and a popover painted the same value as
+     the strip it hangs from reads as a notch in the bar rather than a panel
+     above it. These are their own light-mode values — a raised white card with
+     a cool border, so it separates from both the dark bar and the #ededed app
+     background. --identity-label drives the small label + header text. */
+  --identity-panel-bg: #ffffff;
+  --identity-panel-border: #d4d8e0;
+  --identity-panel-text: #1f2430;
+  --identity-row-hover: #eef2f8;
+  --identity-label: #6b7380;
 }
 
 /* ── Theme: Dark ── */
@@ -216,6 +228,16 @@ body {
   --accent: #2ea854;
   --accent-disabled: #2a5a3a;
   --accent-text: #fff;
+
+  /* Identity dropdown panel — dark mode is its own palette, not the bar's
+     #0f3460: a lifted slate panel with a lighter border keeps it legible above
+     the #0f3460 bar AND distinguishable from the #1a1a2e chat background it
+     floats over. */
+  --identity-panel-bg: #1b2436;
+  --identity-panel-border: #33415c;
+  --identity-panel-text: #e4e9f2;
+  --identity-row-hover: #26324a;
+  --identity-label: #8b97ad;
 }
 
 /* ── Shiki dual-theme: DARK mode color resolution ──

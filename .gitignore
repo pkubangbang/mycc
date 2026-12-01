@@ -13,3 +13,6 @@ sigma/
 # tracked by git — skills here are local experiments. Approved skills are
 # migrated to the built-in skills/ directory (see tool-and-skill-development).
 .vitest/
+
+# TypeScript incremental build state (from a local typecheck run)
+src/web/tsconfig.tsbuildinfo

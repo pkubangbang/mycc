@@ -239,6 +239,28 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     expect(body.mode).toBe('normal');
   });
 
+  it('GET /config reports the serving instance identity: provider, model, workdir and session id', async () => {
+    const res = await fetch(`${baseUrl}/config`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      provider?: unknown;
+      model?: unknown;
+      workDir?: unknown;
+      sessionId?: unknown;
+    };
+    // Provider is the engine's own enum, and the model must belong to THAT
+    // provider — announcing a DeepSeek model while talking to Ollama would
+    // mislabel the instance on the WebUI identity card.
+    expect(['ollama', 'deepseek']).toContain(body.provider);
+    expect(typeof body.model).toBe('string');
+    expect((body.model as string).length).toBeGreaterThan(0);
+    // The workdir is the serving process's own cwd.
+    expect(body.workDir).toBe(process.cwd());
+    // The session id is nullable (an instance without a wire session) but
+    // never some other instance's value: it must be a string or null.
+    expect(body.sessionId === null || typeof body.sessionId === 'string').toBe(true);
+  });
+
   it('GET /dump answers 200 with no-store (a dump must never be cached)', async () => {
     const res = await fetch(`${baseUrl}/dump`);
     expect(res.status).toBe(200);

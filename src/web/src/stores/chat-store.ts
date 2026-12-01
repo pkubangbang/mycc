@@ -21,7 +21,14 @@
 
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { ChatMessage, SteeringNote, PendingQuestion, FileInfo, ConnectionStatus } from '../types';
+import type {
+  ChatMessage,
+  SteeringNote,
+  PendingQuestion,
+  FileInfo,
+  ConnectionStatus,
+  InstanceIdentity
+} from '../types';
 
 /** The 6 phases of the web UI interaction state machine.
  *
@@ -131,6 +138,11 @@ export const useChatStore = defineStore('chat', () => {
   /** Whether this serve instance is persistent (headless daemon). Defaults
    *  to false so a /config fetch failure degrades to the safe 退出 button. */
   const persistent = ref(false);
+  /** The serving instance's identity (provider / model / workdir / session id),
+   *  fetched from /config with the same defaults rule as `persistent`: an
+   *  all-null record until the server answers, so the identity card shows
+   *  placeholders rather than a value inherited from another instance. */
+  const identity = ref<InstanceIdentity>({ provider: null, model: null, workDir: null, sessionId: null });
   /** Per-file upload size cap (MB), fetched from the server's /config
    *  endpoint. Defaults to 50 so the UI is still usable when /config is
    *  unreachable. Moved here from ChatInput.vue so the fetch is app-level
@@ -301,6 +313,7 @@ export const useChatStore = defineStore('chat', () => {
     debugMode,
     lastServerMsg,
     persistent,
+    identity,
     maxUploadMb,
     // derived
     isWaiting,

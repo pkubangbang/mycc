@@ -24,7 +24,14 @@ import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import type { ViteDevServer as ViteServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { agentIO } from '../loop/agent-io.js';
-import { getMaxUploadMb, shouldDaemon, getApiProvider, isVerbose } from '../config.js';
+import {
+  getMaxUploadMb,
+  shouldDaemon,
+  getApiProvider,
+  getOllamaModel,
+  getDeepSeekModel,
+  isVerbose
+} from '../config.js';
 import { getSteeringManager } from '../loop/steering-manager.js';
 import { getQuestionCenter } from '../loop/question-center.js';
 import type { LogEntry } from './serve-types.js';
@@ -308,6 +315,20 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
             // 详细日志 toggle; it never turns it on.
             verbose: isVerbose(),
             sessionId: wireHooks?.getSessionId() ?? null,
+            // ── Instance identity (the WebUI "identity card") ──
+            // The serving PROCESS's own identity, so a browser user knows which
+            // mycc instance / model / workdir this page is talking to (several
+            // instances may be open on one machine). `sessionId` above is the
+            // identity's session component; these two complete it.
+            //
+            // `model` follows the ACTIVE provider, exactly like the engine's
+            // own model constant, so the card can never announce a DeepSeek
+            // model while the process is talking to Ollama.
+            provider: getApiProvider(),
+            model: getApiProvider() === 'deepseek' ? getDeepSeekModel() : getOllamaModel(),
+            // `process.cwd()` is the agent workdir (the `cd` the user launched
+            // from); the config helpers resolve everything else under it.
+            workDir: process.cwd(),
             // Plan/normal mode (row obs-002): the browser must be able to see
             // that edits are refused because the lead is in plan mode.
             mode: host.getMode()

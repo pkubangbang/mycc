@@ -43,7 +43,7 @@ import {
   dumpSummaryLine,
   DUMP_FORMAT
 } from './dump';
-import type { ClientFrame, WebuiDump } from './dump';
+import type { ClientFrame, ClientDumpSlice, WebuiDump } from './dump';
 import { readCachedChatlog, writeCachedChatlog, buildCacheKey } from './chatlog-cache';
 import type { ChatlogCacheRecord } from './chatlog-cache';
 import './style.css';
@@ -118,7 +118,7 @@ export function isMessageVisible(msg: ChatMessage, verboseLogs: boolean): boolea
 // WebSocket — survives HMR (module-level)
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let mountedApp: VueApp | null = null;
+let mountedApp: ReturnType<typeof createApp> | null = null;
 
 // ── Chatlog cache (lock-screen instant wake) ──
 // The current wire session id (the IndexedDB cache key). Set from /config at
@@ -551,6 +551,9 @@ async function fetchConfig(): Promise<boolean> {
       persistent?: boolean;
       verbose?: boolean;
       sessionId?: string | null;
+      provider?: string | null;
+      model?: string | null;
+      workDir?: string | null;
     };
     if (Number.isFinite(data.maxUploadMb) && (data.maxUploadMb as number) > 0) {
       store.maxUploadMb = data.maxUploadMb as number;
@@ -582,6 +585,17 @@ async function fetchConfig(): Promise<boolean> {
     // foreign history before fetchHistory() runs, and reconnect() connects
     // the WS only after fetchHistory() succeeds (see reconnect()).
     const newSid = typeof data.sessionId === 'string' ? data.sessionId : null;
+    // The identity card's fields ride the same response, and are adopted on
+    // EVERY successful /config (not only on a session change): a `--serve`
+    // restart that reuses the session id still reports the live process's
+    // model/workdir. `?? null` keeps a field the server omitted as "unknown"
+    // instead of leaving the previous value standing.
+    store.identity = {
+      provider: data.provider ?? null,
+      model: data.model ?? null,
+      workDir: data.workDir ?? null,
+      sessionId: newSid
+    };
     if (newSid !== sessionId) {
       sessionId = newSid;
       lastHistoryEtag = null;
