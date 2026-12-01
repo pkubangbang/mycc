@@ -101,6 +101,19 @@ const COMMAND_SUBCOMMANDS: Record<string, string[]> = {
  */
 
 /**
+ * Answer delivered when a blocking ask card is ABANDONED — stop, `/clear`, the
+ * last browser disconnecting, a hub restart that never re-attaches a client.
+ *
+ * It is a plain sentence, not a decision token, so an abandoned card can never
+ * be read as a user verdict: `git_commit`'s yes/no gate, the bash grant and the
+ * external-path prompt all receive text they cannot match, instead of the
+ * `onEsc` default which would look exactly like a real "No". Auto mode keeps
+ * its own settlement (`Core.question()` answers with `onEsc`), so this text
+ * applies only where nobody answered.
+ */
+export const ASK_CARD_ABANDONED_ANSWER = 'The user is not present and cannot answer.';
+
+/**
  * Options for ask()
  */
 export interface AskOptions {
@@ -113,8 +126,6 @@ export interface AskOptions {
   onEsc?: string;
   /** Value to resolve with when Enter pressed on empty input. If not set, returns ''. */
   onEnter?: string;
-  /** Who is asking (ask-kind entries label the dock with it; 'lead' is implicit). */
-  asker?: string;
   /** Force the terminal LineEditor even while the WebUI server is running. */
   forceTerminal?: boolean;
   /** Id of a queued teammate question this terminal prompt is currently answering. */
@@ -166,13 +177,14 @@ function parseBracketDefault(query: string): string | undefined {
  *
  * Precedence: `notice` (an instruction + one OK button, answer normally '')
  * beats a trailing bracket (button per token) beats a bare `onEnter` (a
- * single Continue button) beats free text. The returned `allowEmpty` is what
- * makes a notice answerable at all: its correct answer is ''.
+ * single Continue button) beats free text. Whether an empty answer is
+ * acceptable is the surface's rule, not this classifier's: the dock reads
+ * `onEnter === ''` (QuestionDock.vue) and the card renders per `kind`.
  */
 function classifyAsk(
   query: string,
   options?: { onEnter?: string; onEsc?: string; notice?: boolean }
-): { kind: AskKind; choices?: AskChoice[]; allowEmpty: boolean } {
+): { kind: AskKind; choices?: AskChoice[] } {
   const labelFor = (tok: string): string => {
     const lower = tok.toLowerCase();
     if (lower === 'y') return 'Yes';
@@ -184,8 +196,7 @@ function classifyAsk(
   if (options?.notice) {
     return {
       kind: 'notice',
-      choices: [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }],
-      allowEmpty: true
+      choices: [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }]
     };
   }
 
@@ -197,7 +208,7 @@ function classifyAsk(
       value: tok.toLowerCase(),
       isDefault: tok !== tok.toLowerCase()
     }));
-    return { kind: 'choice', choices, allowEmpty: choices.some((c) => c.value === '') };
+    return { kind: 'choice', choices };
   }
 
   if (options?.onEnter !== undefined) {
@@ -206,12 +217,11 @@ function classifyAsk(
       choices: [
         { label: 'Continue', value: options.onEnter, isDefault: true },
         { label: 'Cancel', value: options.onEsc ?? '' }
-      ],
-      allowEmpty: options.onEnter === ''
+      ]
     };
   }
 
-  return { kind: 'input', allowEmpty: false };
+  return { kind: 'input' };
 }
 
 /**
@@ -994,10 +1004,11 @@ class AgentIO {
    */
   /**
    * Ask via a webui BLOCKING card and park the ask() re-entrancy flag for the
-   * duration. Returns the answer string; a card cancelled by stop()/`/clear`
-   * (waitForCardResponse → null) resolves to `options.onEsc ?? ''`, the same
-   * conservative default every other abandoned surface uses. A headless
-   * daemon exits rather than hanging on a card nobody can see.
+   * duration. Returns the answer string; a card cancelled by stop()/`/clear`/
+   * last-browser-disconnect (waitForCardResponse → null) resolves to
+   * `ASK_CARD_ABANDONED_ANSWER`, never to the `onEsc` default — an abandoned
+   * card must not be mistaken for a user "No". A headless daemon exits rather
+   * than hanging on a card nobody can see.
    */
   private async askViaCard(hub: ServeHubLike, query: string, options?: AskOptions): Promise<string> {
     const classified = classifyAsk(query, options);
@@ -1015,16 +1026,18 @@ class AgentIO {
       const answer = await hub.waitForCardResponse(cardId, { askCard: true });
       if (!hub.isRunning()) {
         // A restart in progress keeps the same resolver alive on the same
-        // port — re-await it. A headless daemon must exit, not hang.
+        // port — re-await it. A headless daemon must exit, not hang. The
+        // re-await re-registers the card as cancellable: the resolver's own
+        // `askCardIds.delete` ran when the first await settled.
         if (hub.isRestarting()) {
-          const reAnswer = await hub.waitForCardResponse(cardId);
-          if (hub.isRestarting()) return options?.onEsc ?? '';
+          const reAnswer = await hub.waitForCardResponse(cardId, { askCard: true });
+          if (hub.isRestarting()) return ASK_CARD_ABANDONED_ANSWER;
           if (shouldDaemon() && !hub.isRunning()) throw new ServeDetachedExitError();
-          return reAnswer ?? options?.onEsc ?? '';
+          return reAnswer ?? ASK_CARD_ABANDONED_ANSWER;
         }
         if (shouldDaemon()) throw new ServeDetachedExitError();
       }
-      return answer ?? options?.onEsc ?? '';
+      return answer ?? ASK_CARD_ABANDONED_ANSWER;
     } finally {
       this.askCardPending = false;
       this.drainAskQueue();

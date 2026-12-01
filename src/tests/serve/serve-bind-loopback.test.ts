@@ -74,6 +74,7 @@ function makeHost(): WebStackHost {
     replayConnectionState: () => undefined,
     recordInboundFrame: () => undefined,
     clearPendingDiagFrame: () => undefined,
+    abortAskCards: () => undefined,
     dispatch: () => undefined
   };
   return {

@@ -272,9 +272,10 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
     //     event set; mail/steering re-enter COLLECT so the lead acts, while
     //     'holding' hands the turn back to PROMPT (see the switch below).
     //
-    // The user-interrupt (ESC / 停止) is deliberately NOT expressed as a reason
-    // in the allow-list: it is a preemptive signal handled by awaitTeammates's
-    // first-tick isNeglectedMode() check, so it can never be "not accepted".
+    // The user-interrupt (ESC / 停止) MUST be in the allow-list: awaitTeammates
+    // reports it through `accepts('esc') && isNeglectedMode()` (team.ts), so an
+    // omitted 'esc' silently disables the interrupt and the lead waits out the
+    // full 60s bound.
     if (autoState.getAuto()) {
       // Turn is over from the user's perspective; the loop continues in AWAIT.
       markTurnBoundary();
@@ -282,16 +283,13 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
     }
 
     const reason = await ctx.team.awaitTeammates({
-      reasons: ['all done', 'failed', 'holding', 'mail', 'steering', 'timeout'],
+      reasons: ['all done', 'failed', 'holding', 'mail', 'steering', 'esc', 'timeout'],
       timeoutMs: 60_000
     });
     switch (reason) {
       // Teammate events that need the lead to ACT — continue the turn.
-      // 'failed' is a CRASH: collect so the lead can inspect, re-spawn or
-      // reassign instead of ending the turn as if it finished.
       case 'mail':
       case 'steering':
-      case 'failed':
         return AgentState.COLLECT;
       case 'holding':
         // A teammate is blocked on a question for a human. The lead has no
@@ -313,6 +311,15 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
         ) {
           return AgentState.COLLECT;
         }
+        markTurnBoundary();
+        return AgentState.PROMPT;
+      // A crashed teammate ('failed') ENDS the turn, exactly like 'all done'.
+      // The status is sticky until tm_remove/dismissTeam, so returning COLLECT
+      // here re-entered STOP forever (COLLECT -> LLM -> STOP -> 'failed' again).
+      // The turn closes and the crash stays visible through the working-teammate
+      // notice and /team; the lead inspects, re-spawns or dismisses it from the
+      // next turn. Re-spawning the same name is blocked until then (team.ts).
+      case 'failed':
         markTurnBoundary();
         return AgentState.PROMPT;
       case 'timeout': {

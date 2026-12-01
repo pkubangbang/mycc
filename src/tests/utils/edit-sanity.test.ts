@@ -152,9 +152,11 @@ describe('formatSanityWarning', () => {
   it('leads with a warning header naming the file and that the edit was applied', () => {
     const block = formatSanityWarning(checkEditSanity(editCase('alpha\nanchor line\ngamma', 'anchor line', 'alpha\nchanged')), 'src/a.ts');
     expect(block).toContain('[Warning: possible unintended duplication in src/a.ts');
-    expect(block).toContain('nothing was rolled back');
+    expect(block).toContain('applied, nothing rolled back');
     expect(block).toMatch(/\n {2}- /);
     expect(block).toContain('read_file');
+    // A hint, not a paragraph: keep the whole block short.
+    expect(block.length).toBeLessThan(700);
   });
 
   // The warning rides on a SUCCESSFUL result, so it must not trip the loop's

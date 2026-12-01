@@ -2,9 +2,8 @@
  * interaction-center.test.ts - question queue unit tests
  *
  * Covers the teammate-question queue (question-center.ts): id minting,
- * revisioned snapshots, the pre-answered register (the COLLECT drain's
- * "answer without re-blocking" path), the answer responder delegation, and
- * sender-scoped drops. Lead-side asks are NOT covered here — they never enter
+ * revisioned snapshots, the answer responder delegation (the COLLECT drain's
+ * and the dock's shared answer path), and sender-scoped removal. Lead-side asks are NOT covered here — they never enter
  * this queue (docs/question-dock-prototype.md §3.4): they are blocking cards.
  */
 import { describe, it, expect, beforeEach, vi } from 'vite-plus/test';
@@ -52,35 +51,29 @@ describe('interaction center — question queue', () => {
     expect(center.count()).toBe(1);
   });
 
-  it('preAnswer keeps the question queued and takePreAnswer consumes the answer once', () => {
+  it('resolve removes only the answered question and leaves the rest queued', () => {
     const center = getQuestionCenter();
-    const q = center.enqueue({ sender: 'tm1', reqId: 1, query: 'q' });
+    const responder = vi.fn();
+    center.setResponder(responder);
+    const a = center.enqueue({ sender: 'tm1', reqId: 1, query: 'a' });
+    const b = center.enqueue({ sender: 'tm2', reqId: 2, query: 'b' });
 
-    center.preAnswer(q.id, 'pre-answered');
-    expect(center.count()).toBe(1);
-    expect(center.peekHead()?.id).toBe(q.id);
-    expect(center.takePreAnswer(q.id)).toBe('pre-answered');
-    // Consumed: a second take sees nothing.
-    expect(center.takePreAnswer(q.id)).toBeUndefined();
+    center.resolve(a.id, 'yes');
+
+    expect(responder).toHaveBeenCalledWith(a.id, 'tm1', 1, 'yes');
+    expect(center.peekQuestions().map((q) => q.id)).toEqual([b.id]);
   });
 
-  it('preAnswer on an unknown id is ignored', () => {
-    const center = getQuestionCenter();
-    center.preAnswer(123, 'x');
-    expect(center.takePreAnswer(123)).toBeUndefined();
-  });
-
-  it('dropForSender removes only that asker’s questions and drops their pre-answers', () => {
+  it('remove drops only that asker’s question and returns it', () => {
     const center = getQuestionCenter();
     const a = center.enqueue({ sender: 'tm1', reqId: 1, query: 'a' });
     const b = center.enqueue({ sender: 'tm2', reqId: 2, query: 'b' });
-    center.preAnswer(a.id, 'stale');
 
-    const dropped = center.dropForSender('tm1');
+    const removed = center.remove(a.id);
 
-    expect(dropped.map((q) => q.id)).toEqual([a.id]);
+    expect(removed?.id).toBe(a.id);
     expect(center.peekQuestions().map((q) => q.id)).toEqual([b.id]);
-    expect(center.takePreAnswer(a.id)).toBeUndefined();
+    expect(center.remove(999)).toBeUndefined();
   });
 
   it('clear drains everything and bumps the revision', () => {

@@ -117,6 +117,7 @@ function makeHost(transcriptPath: string | null): WebStackHost {
     replayConnectionState: () => undefined,
     recordInboundFrame: () => undefined,
     clearPendingDiagFrame: () => undefined,
+    abortAskCards: () => undefined,
     dispatch: () => undefined
   };
   return {

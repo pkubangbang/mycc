@@ -210,24 +210,32 @@ export class WebInputProvider implements InputProvider {
         { label: 'No', value: 'n' }
       ]
     });
-    const answer = await hub.waitForCardResponse(cardId);
+    const answer = await hub.waitForCardResponse(cardId, { askCard: true });
 
     if (!hub.isRunning()) {
       // Three-way guard (mirrors getInput): a restart in progress must keep
       // waiting for the same card; a headless daemon must exit, not hang.
       if (hub.isRestarting()) {
         // The hub is recycling on the same port — re-await the same card
-        // (the resolver survives the restart cycle) and re-evaluate.
-        const reAnswer = await hub.waitForCardResponse(cardId);
+        // (the resolver survives the restart cycle) and re-evaluate. The
+        // re-await re-registers the card as cancellable: the resolver's own
+        // `askCardIds.delete` ran when the first await settled.
+        const reAnswer = await hub.waitForCardResponse(cardId, { askCard: true });
         if (hub.isRestarting()) return true; // still cycling — default retry
         // Gated on shouldDaemon() — see getInput() entry guard.
         if (shouldDaemon() && !hub.isRunning()) throw new ServeDetachedExitError();
-        return reAnswer !== null && reAnswer.toLowerCase() !== 'n' && reAnswer.toLowerCase() !== 'no';
+        // No verdict: an abandoned card is not the user answering "No".
+        if (reAnswer === null) return true;
+        return reAnswer.toLowerCase() !== 'n' && reAnswer.toLowerCase() !== 'no';
       }
       // Gated on shouldDaemon() — see getInput() entry guard.
       if (shouldDaemon()) throw new ServeDetachedExitError();
       return this.userProvider.promptRetry(errorMessage);
     }
-    return answer !== null && answer.toLowerCase() !== 'n' && answer.toLowerCase() !== 'no';
+    // A cancelled card (stop, `/clear`, last browser disconnect) resolves to
+    // null: nobody answered, so do not retry — and do not record it as a user
+    // "No" either.
+    if (answer === null) return true;
+    return answer.toLowerCase() !== 'n' && answer.toLowerCase() !== 'no';
   }
 }

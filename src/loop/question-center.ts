@@ -11,8 +11,8 @@
  * 2. The webui could not answer mid-run: no WS frame addressed the queue,
  *    and the composer locked with a warning bar pointing at a card that
  *    would not exist until COLLECT.
- * 3. Answers had a single writer path (COLLECT), so pre-answered entries
- *    had nowhere to land and would re-block the user.
+ * 3. Answers had a single writer path (COLLECT), so an answer given at the
+ *    dock before COLLECT had nowhere to land and would re-block the user.
  *
  * This center is the single owner of the question queue (the design
  * invariant: THE QUEUE IS THE ONLY WRITER OF THE SCREEN). TeamManager is
@@ -106,19 +106,13 @@ export class QuestionCenter {
    * resolve(), which removes the question and delegates here.
    */
   private responder: ((id: number, sender: string, reqId: number, answer: string) => void) | null = null;
-  /**
-   * Pre-answered register: question id → answer. Written by preAnswer (any
-   * surface), consumed by the COLLECT drain — a pre-answered entry is
-   * responded to without re-blocking the user.
-   */
-  private answered = new Map<number, string>();
 
   /**
    * Answer a queued question: remove it (a no-op on an unknown id) and, when
    * found, delegate to the responder so the asking child's awaiting Promise
-   * resolves inline). Safe on an unknown id (no-op) and on a missing
-   * responder (a question is dropped; the COLLECT drain's pre-answer path is
-   * not consulted because the question is gone from the queue).
+   * resolves inline. Safe on an unknown id (no-op) and on a missing
+   * responder (the question is still removed — it has no answer surface to
+   * ride once resolved).
    */
   resolve(id: number, answer: string): void {
     const q = this.remove(id);
@@ -206,43 +200,6 @@ export class QuestionCenter {
   }
 
   /**
-   * Record an answer for a queued question WITHOUT removing it from the
-   * queue. The queue stays the single source of truth (projections keep
-   * projecting until the drain pops it); the COLLECT drain sees the
-   * pre-answered register and responds without re-blocking.
-   *
-   * Idempotent: re-answering the same id overwrites the stored answer.
-   * Unknown ids are ignored (the question may have been dropped).
-   */
-  preAnswer(id: number, answer: string): void {
-    if (this.questions.some((q) => q.id === id)) {
-      this.answered.set(id, answer);
-      this.emit();
-    }
-  }
-
-  /** Take the pre-answered answer for a question, if one was recorded. */
-  takePreAnswer(id: number): string | undefined {
-    const answer = this.answered.get(id);
-    if (answer !== undefined) {
-      this.answered.delete(id);
-    }
-    return answer;
-  }
-
-  /**
-   * Pop the head question (FIFO). The COLLECT drain iterates with this.
-   * Mutates and emits — a popped question disappears from all projections.
-   */
-  popHead(): PendingQuestion | undefined {
-    const head = this.questions.shift();
-    if (head) {
-      this.emit();
-    }
-    return head;
-  }
-
-  /**
    * Remove a single question by id (answer path). Mutates and emits when
    * found — the question disappears from all projections at once. Returns
    * the removed question, or undefined for an unknown id.
@@ -253,40 +210,15 @@ export class QuestionCenter {
       return undefined;
     }
     const [removed] = this.questions.splice(idx, 1);
-    this.answered.delete(id);
     this.emit();
     return removed;
   }
 
   /**
-   * Drop every queued question sent by `sender` (their IPC response is the
-   * caller's job — the center does not own IPC). Used when a teammate is
-   * removed or the team is dismissed: asking the user a question whose asker
-   * is gone is the misfire this prevents.
-   */
-  dropForSender(sender: string): PendingQuestion[] {
-    const dropped: PendingQuestion[] = [];
-    const kept: PendingQuestion[] = [];
-    for (const q of this.questions) {
-      if (q.sender === sender) {
-        dropped.push(q);
-        this.answered.delete(q.id);
-      } else {
-        kept.push(q);
-      }
-    }
-    if (dropped.length > 0) {
-      this.questions = kept;
-      this.emit();
-    }
-    return dropped;
-  }
-
   /** Drop everything (team dismissal). IPC responses are the caller's job. */
   clear(): PendingQuestion[] {
     const drained = this.questions;
     this.questions = [];
-    this.answered.clear();
     if (drained.length > 0) {
       this.emit();
     }

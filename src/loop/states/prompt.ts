@@ -224,11 +224,11 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
   // Pending teammate questions surface at the PROMPT, one at a time, BEFORE
   // the normal input wait — in the TERMINAL. When a webui client is
   // attached, this blocking box is NOT shown: the webui's surface is the
-  // persistent dock (ask entries + questions ride the question-state
-  // snapshot), and the user answers through the dock dialog at any moment.
+  // dock, which projects the question queue from the question-state
+  // snapshot, and the user answers through the dock dialog at any moment.
   // Showing BOTH (the dock + this Stage-B card re-asked through agentIO.ask
-  // → the ask serve branch → another widget) was the post-停止 duplicate
-  // flow. Serve-without-browser still gets the blocking box (the hub runs
+  // → the ask serve branch → a blocking card) is the duplicate flow this
+  // guard prevents. Serve-without-browser still gets the blocking box (the hub runs
   // but nobody is attached to the dock).
   const questionCenter = getQuestionCenter();
   const webClientAttached = (() => {

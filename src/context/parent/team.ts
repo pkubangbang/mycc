@@ -553,10 +553,13 @@ Answer: ${answer}
         return 'holding';
       }
 
-      // No working teammates → all done. (Idle/shutdown are the resting state.)
-      // A `failed` teammate is NOT done: it stopped without finishing, so the
-      // caller must be told instead of receiving "all done".
-      if (accepts('all done') && live.some((t) => t.status === 'failed') && !live.some((t) => t.status === 'working')) {
+      // No working teammates → the turn ends. (Idle/shutdown are the resting
+      // state.) A `failed` teammate is NOT "all done" — it stopped without
+      // finishing — so 'failed' wins when the caller accepts it. Callers that
+      // do not accept 'failed' still end the turn: the status is sticky until
+      // tm_remove/dismissTeam, so a COLLECT-driven caller would otherwise loop
+      // STOP→COLLECT→LLM→STOP until the user intervenes.
+      if (accepts('failed') && live.some((t) => t.status === 'failed') && !live.some((t) => t.status === 'working')) {
         return 'failed';
       }
 
@@ -770,33 +773,30 @@ Answer: ${answer}
    * Called at the start of each agent loop iteration
    */
   async handlePendingQuestions(): Promise<void> {
-    // Drain PRE-ANSWERED questions only (QuestionDock §3.1 rule 3 / §3.2): an
-    // unanswered question stays queued — it is projected by the dock (webui)
-    // and the prompt Stage B card (terminal), and answered via
+    // Auto mode: settle every question still queued NOW, at the COLLECT
+    // checkpoint. The IPC intake (`:message`) settles a question that
+    // ARRIVES while auto is on, but a question queued BEFORE auto was turned
+    // on has no other re-check point: the dock and the Stage-B card are user
+    // surfaces auto mode never presents, so the asking child would wait
+    // forever. The answer is the same onEsc default the intake uses (see the
+    // question branch above) — never a silent empty string when the asker
+    // supplied a default. resolve() removes + responds through the
+    // registered responder, which also appends the Q&A mail.
+    if (autoState.getAuto()) {
+      for (const q of this.questionCenter.peekQuestions()) {
+        const onEscValue = q.options?.onEsc ?? '';
+        this.questionCenter.resolve(q.id, onEscValue);
+        this.context.core.brief(
+          'info',
+          'question',
+          `auto mode: settled queued question from ${q.sender} with ${onEscValue === '' ? 'empty string' : `onEsc default ('${onEscValue}')`}`
+        );
+      }
+    }
+    // Non-auto mode: an unanswered question stays queued — it is projected by
+    // the dock (webui) and the prompt Stage B card (terminal), and answered via
     // questionCenter.resolve from either surface. Blocking here would be the
     // BEFORE defect: the question renders as a COLLECT card and locks the
     // composer instead of riding the dock.
-    for (const q of this.questionCenter.peekQuestions()) {
-      const preAnswered = this.questionCenter.takePreAnswer(q.id);
-      if (preAnswered === undefined) continue;
-      this.questionCenter.remove(q.id);
-      try {
-        const result = { question: q.query, answer: preAnswered };
-        this.sendResponse(q.sender, q.reqId, 'question_result', true, result);
-        // Add Q&A to lead's mailbox as system reminder (FYI, no action needed)
-        this.context.mail.appendMail(
-          'lead',
-          `Q&A from ${q.sender}`,
-          `<system-reminder>
-${q.sender} asked: ${result.question}
-Answer: ${result.answer}
-(Answer already sent to ${q.sender} - no forwarding needed)
-</system-reminder>`
-        );
-      } catch (err) {
-        this.sendResponse(q.sender, q.reqId, 'question_result', false, undefined, (err as Error).message);
-        this.context.core.brief('warn', 'question', `${q.sender}'s question was rejected`);
-      }
-    }
   }
 }

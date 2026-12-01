@@ -455,11 +455,12 @@ function fmtTime(at: number): string {
     @dragleave="onDragLeave"
     @drop="onDrop"
   >
-    <!-- Pending answers (asks + teammate questions) sit directly above the
-         composer, OUTSIDE the scrollable chat log: a blocked agent must be
+    <!-- Pending teammate questions sit directly above the composer, OUTSIDE
+         the scrollable chat log: a blocked teammate and its asker must be
          visible without scrolling, whether the user is at the bottom of the
-         transcript or scrolled up. The composer is NOT locked — answers go
-         through these cards, so the user can keep typing other input. -->
+         transcript or scrolled up. Lead-side asks are not here — they are
+         blocking cards in the log, and the composer locks while one is
+         pending. -->
     <QuestionDock :questions="state.questionQueue" />
 
     <!-- State-machine stage tag row (diagnostic) — visible ONLY in

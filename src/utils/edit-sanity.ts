@@ -179,8 +179,10 @@ export function formatSanityWarning(findings: SanityFinding[], filePath: string)
   if (findings.length === 0) return '';
   const bullets = findings.map((f) => `  - ${f.message}`).join('\n');
   return (
-    `\n\n[Warning: possible unintended duplication in ${filePath} — the edit WAS applied, nothing was rolled back]\n` +
+    `\n\n[Warning: possible unintended duplication in ${filePath} — applied, nothing rolled back]\n` +
     `${bullets}\n` +
-    `Review the edited region with read_file before moving on.`
+    `Check the region with read_file. For an intended insertion, re-run edit_file with ` +
+    `old_text=<anchor line>, new_text=<anchor line + new text>. Never rewrite the file via ` +
+    `shell or script — that skips verification and rollback.`
   );
 }

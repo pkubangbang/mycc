@@ -341,16 +341,15 @@ export class Core extends BaseCore implements CoreModule {
     }
 
     // In serve (webui) mode the ask routes through agentIO.ask's serve
-    // branch: with a browser attached it registers as an ask-kind entry in
-    // the interaction center (dock-only, composer never locks); without one
-    // it becomes a blocking card. Either way the asker label travels in the
-    // options — the dashed '--------------------' separator brief stays a
-    // terminal-only visual divider and is skipped here in both sub-cases.
+    // branch, where it is a BLOCKING card (`askViaCard`): the loop stops
+    // until the card is answered, and the composer is locked while it is
+    // pending. The asker name is not part of the card — the dashed
+    // '--------------------' separator brief below stays a terminal-only
+    // visual divider, which is why the serve branch skips it.
     if (isWebUiUp()) {
       const answer = await agentIO.ask(query, {
         onEsc: options?.onEsc,
-        onEnter: options?.onEnter,
-        asker
+        onEnter: options?.onEnter
       });
       return { question: query, answer, reason: '', source: 'user' };
     }

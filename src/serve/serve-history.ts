@@ -62,8 +62,9 @@ function djb2(str: string): string {
  *                       body-content hash that folds these fields in would
  *                       diverge from a file-only fingerprint. Without it a
  *                       steering push would be masked by a 304.)
- *   - question queue:    its revision (covers pending questions AND asks,
- *                       so an ask-only mutation cannot be hidden by a 304.)
+ *   - question queue:    its revision (a pending teammate question is a
+ *                       transient snapshot, not a transcript record — without
+ *                       it a queue mutation cannot be hidden by a 304.)
  *   - isRunning:       the agent running flag (transient — a running/idle
  *                       flip changes the payload's `isRunning` field but no
  *                       durable file, so it MUST be folded in or a 304 hides
@@ -144,9 +145,9 @@ export function computeHistoryVersion(
   // changes the set the client must adopt (see the revisioned-snapshot note
   // in src/loop/steering-manager.ts).
   parts.push(`steer:${steeringRevision}`);
-  // Pending questions AND asks are transient snapshots, not transcript
-  // records. Include their shared revision so ask-only mutations cannot be
-  // hidden behind a 304 response.
+  // Pending questions are transient snapshots, not transcript records.
+  // Include their revision so a queue-only mutation cannot be hidden behind a
+  // 304 response.
   parts.push(`questions:${questionRevision}`);
   parts.push(`running:${isRunning ? 1 : 0}`);
   // THE FALLBACK WINDOW: while the transcript holds no records, /history's BODY
@@ -528,76 +529,40 @@ export function readTranscriptRecords(transcriptPath: string): TranscriptRecord[
  *
  * The ONE predicate behind both questions /history asks: "does the transcript
  * own the body?" (the GET /history route in serve-hub.ts) and "may the body
- * still be the in-memory log?" (computeHistoryVersion). Sharing it is what
- * keeps an ETag and the body that carries it from disagreeing about which
- * source is live. The route applies it inline (`records.length > 0` on the
- * single read it shares with the ETag), so this count is not a second decision
- * — it is the number the route's `transcriptHasRecords` term is derived from.
+ * still be the in-memory log?" (computeHistoryVersion). Sharing it keeps an
+ * ETag and the body it guards from disagreeing about which source is live.
  *
- * WHY THE PREDICATE MUST NOT BE "there is no transcript path". The window is
- * real, and it is reached on EVERY serve start, which is why the tempting
- * shortcut silently loses turns:
- *
- *     initializeSession() → writeFreshSessionFiles()  creates
- *       triologue-lead-<sec>.jsonl with an EXCLUSIVE 'wx' open, leaving a
- *       PRESENT but ZERO-BYTE file;
- *     activateServe()                               runs afterwards.
- *
- * So by the time serve can answer /history, `transcriptPath` is non-null and
- * already points at an existing file. A predicate on existence (or on "no
- * path") therefore reads an EMPTY transcript as authoritative and projects zero
- * rows — every turn recorded before the first journal line is dropped from the
- * body instead of falling back to the log. Only RECORD COUNT answers the real
- * question ("has this file journaled anything yet?"), so it is the predicate
- * for BOTH decisions: the body and the `transcriptHasRecords` term in
- * computeHistoryVersion. Record count, not row count, also keeps a populated
- * transcript that merely PROJECTS to nothing (tool records, synthetic notes,
- * boundary marks) from resurrecting a stale serve-lifetime log over a real
- * journal.
+ * Not "there is no transcript path": initializeSession() creates a PRESENT but
+ * ZERO-BYTE file with an exclusive 'wx' open, and activateServe() runs after
+ * it. A predicate on existence therefore treats an empty transcript as
+ * authoritative and projects zero rows, dropping every turn journaled before
+ * the first record. Only RECORD COUNT answers "has this file journaled
+ * anything yet?". Record count (not row count) also keeps a populated
+ * transcript that merely PROJECTS to nothing — tool records, synthetic notes,
+ * boundary marks — from resurrecting a stale serve-lifetime log.
  *
  * KNOWN RESIDUAL DEFECT (recorded, not fixed here): a turn that only ever
  * reached the serve-lifetime log is visible while the transcript is empty and
- * VANISHES when the first record lands. That is a silent visibility REGRESSION —
- * worse than a stable zero, because a refresh makes a message the user just saw
- * disappear. Making such turns live exactly once end-to-end requires either
- * transferring the log tail into the transcript at that boundary or a
- * timestamp-keyed union-dedup in projectDisplay; both are separate designs that
- * must be reviewed on their own. Reported to the peer as a KNOWN DEFECT, not as
- * solved.
+ * VANISHES when the first record lands. Fixing it needs log-tail transfer at
+ * the boundary or a timestamp-keyed union-dedup in projectDisplay; both are
+ * separate designs.
  *
- * THE UPPER BOUND OF THE DOUBLE-ROW FLICKER — read this before claiming the
- * window is harmless. Once the first record lands, the file owns the body and
- * the fallback stops supplying rows, but the BROWSER may still be holding a
- * fallback row it rendered moments earlier from a socket frame or an older
- * snapshot. Fallback rows carry NO `seq` (they are messageLog entries), so the
- * client's identity gate (isAlreadyRendered / mergeSnapshot in
- * src/web/src/display-cursor.ts) has nothing to compare and cannot recognise
- * the journaled row as the same line. Consequence: the SAME line can be visible
- * TWICE for as long as it takes the next authoritative /history 200 to replace
- * the store — i.e. until the socket's post-open revalidation or a page reload,
- * bounded by that round-trip and by nothing else. The record-count keying only
- * guarantees the duplicate "obviously goes away"; it does NOT prevent it from
- * appearing. That is a FLICKER, not a fix.
+ * Double-row flicker, upper bound: fallback rows carry no `seq` (they are
+ * messageLog entries), so the client's identity gate (isAlreadyRendered /
+ * mergeSnapshot in src/web/src/display-cursor.ts) cannot match them to the
+ * journaled row. The same line can be visible TWICE until the next
+ * authoritative /history 200 replaces the store — a flicker, not a fix. A real
+ * fix must give fallback rows an identity the journal can match (synthetic seq
+ * namespace, or log-tail transfer), which changes the wire contract.
  *
- * A real fix must give fallback rows an identity the journal can match (a
- * synthetic seq namespace, or transferring the log tail into the transcript at
- * the boundary). Both change the wire contract, so neither belongs here.
+ * RELATED ACCEPTANCE CONSTRAINT (e): a LEGACY ETag must never answer 304. A
+ * token cached under a pre-`seq` fingerprint folds different inputs, so the
+ * tags cannot collide and the route must answer 200 with the full body; a 304
+ * there freezes the chat with no way forward but a reload. Any future edit to
+ * the ETag inputs must preserve that direction.
  *
- * RELATED ACCEPTANCE CONSTRAINT (e) — a LEGACY ETag must never answer 304. A
- * client that cached a snapshot under a pre-`seq` fingerprint (the format before
- * computeHistoryVersion folded `seq:` in, and before `log:` became conditional)
- * can present that token in If-None-Match. The current formula folds different
- * inputs, so the tags cannot collide and the route answers 200 with the FULL
- * body; a 304 there would hand the client an empty response it cannot merge
- * into the stale log, freezing the chat with no path forward except a reload.
- * Changing the ETag input set is therefore a breaking change for old clients
- * ONLY in the safe direction, and any future edit to those inputs must preserve
- * that direction.
- *
- * THERE IS DELIBERATELY NO `readHistory(path, messageLog)` HELPER. It had zero
- * production callers — the route inlines this predicate so ONE transcript read
- * feeds both the ETag and the body (see the `records` hoist in the route) — and
- * a second copy of the rule let tests stay green while the live route drifted.
+ * There is deliberately NO `readHistory(path, messageLog)` helper: it had zero
+ * production callers and let tests stay green while the live route drifted.
  * Assert the rule against the route, not against a lookalike.
  */
 export function countTranscriptRecords(transcriptPath: string | null): number {

@@ -7,10 +7,12 @@
  *
  * The wait is MODE-AWARE (see stop.ts):
  *   - INTERACTIVE (auto off): STOP runs a BOUNDED wait
- *     (`reasons: ['all done','failed','holding','mail','steering','timeout']`,
+ *     (`reasons: ['all done','failed','holding','mail','steering','esc','timeout']`,
  *      `timeoutMs: 60_000`) and routes:
- *        · 'mail' / 'steering' / 'failed' → COLLECT (a teammate needs the lead
+ *        · 'mail' / 'steering'           → COLLECT (a teammate needs the lead
  *          to act; this is STOP's whole job)
+ *        · 'failed'                      → PROMPT (a crashed teammate must not
+ *          pin the loop in STOP→COLLECT; its status is sticky until dismissed)
  *        · 'holding'                      → PROMPT (the lead cannot answer a
  *          teammate's question — the question's answer surfaces are the
  *          terminal Stage-B card and the webui dock, both at PROMPT. Routing
@@ -25,10 +27,10 @@
  *     (~30s heartbeats) from driving an infinite STOP→COLLECT→LLM→STOP cycle
  *     that never reaches PROMPT (the "停止 / WebUI frozen" bug).
  *
- * The user interrupt (ESC / 停止) is NOT expressed in `reasons` — it is a
- * preemptive signal awaitTeammates checks first every tick. These tests assert
- * STOP's routing table, the reasons argument it passes in interactive mode, and
- * that auto mode short-circuits the wait.
+ * The user interrupt (ESC / 停止) IS in `reasons`: awaitTeammates reports it
+ * through `accepts('esc') && isNeglectedMode()`, so an omitted entry silently
+ * disables it. These tests assert STOP's routing table, the reasons argument it
+ * passes in interactive mode, and that auto mode short-circuits the wait.
  *
  * The "shows letter-box BEFORE wait" and "idle at entry" cases verify STOP's
  * pre-wait behavior (presentResult + the working-teammate notice).
@@ -170,10 +172,10 @@ describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {
     expect(awaitTeammates).toHaveBeenCalledTimes(1);
     const opts = awaitTeammates.mock.calls[0][0]!;
     // The teammate-event set is accepted so the lead wakes promptly on mail
-    // and on a CRASH ('failed' — a dead teammate is not "all done").
-    // 'esc' is NOT in the list: the interrupt is handled first-tick, not here.
-    expect(opts.reasons).toEqual(['all done', 'failed', 'holding', 'mail', 'steering', 'timeout']);
-    expect(opts.reasons).not.toContain('esc');
+    // and on a CRASH ('failed' — a dead teammate is not "all done"). 'esc'
+    // must be accepted too: team.ts only reports it under accepts('esc'), so
+    // dropping it would make the interrupt wait out the whole 60s bound.
+    expect(opts.reasons).toEqual(['all done', 'failed', 'holding', 'mail', 'steering', 'esc', 'timeout']);
     // The bound (not the reasons list) keeps the prompt from being deferred
     // indefinitely.
     expect(opts.timeoutMs).toBe(60_000);
@@ -347,7 +349,7 @@ describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {
   // AUTO-mode early return also ends the turn, so it fires there too.
   describe('turn boundary wiring (markTurnBoundary call sites)', () => {
     const reasonToState: Array<{
-      reason: 'all done' | 'esc' | 'mail' | 'steering' | 'holding' | 'timeout';
+      reason: 'all done' | 'esc' | 'failed' | 'mail' | 'steering' | 'holding' | 'timeout';
       state: 'PROMPT' | 'COLLECT';
     }> = [
       { reason: 'all done', state: 'PROMPT' },
@@ -355,6 +357,9 @@ describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {
       // Teammate events continue the turn.
       { reason: 'mail', state: 'COLLECT' },
       { reason: 'steering', state: 'COLLECT' },
+      // 'failed' ENDS the turn: the crashed teammate's status stays sticky
+      // until it is dismissed, so COLLECT here would loop STOP→COLLECT→LLM.
+      { reason: 'failed', state: 'PROMPT' },
       // 'holding' ENDS the turn like 'timeout': the lead has nothing to act
       // on, and the question's answer surface lives at PROMPT.
       { reason: 'holding', state: 'PROMPT' },
