@@ -23,7 +23,6 @@ const props = defineProps<{ messages: ChatMessage[]; state: ChatState }>();
 
 const scrollContainer = ref<HTMLElement | null>(null);
 const showScrollButton = ref(false);
-let userScrolledUp = false;
 
 // ── Chatlog collapse + infinite scroll up (x / t / trackingTail scheme) ──
 //
@@ -254,22 +253,6 @@ function loadMore(): void {
 /**
  * Jump to the PREVIOUS AWAIT hint (the "↑ prev" button on an AWAIT row).
  *
- * Lives here because only this component knows the full filtered order: the
- * target may be collapsed out of the render window, so "where is the previous
- * hint?" cannot be answered from MessageItem's own props.
- *
- * Scan / expand / wait loop. One expansion is not guaranteed to reveal an
- * AWAIT, and after a capacity change the rows are not measurable until Vue has
- * flushed AND the browser has laid out. So instead of guessing how many ticks
- * to wait, each round asks the DOM the question it actually cares about — "is
- * an earlier AWAIT hint rendered yet?" — and repeats until it is (bounded by a
- * per-step timeout and a step count). AWAIT hints carry `data-await-hint`; rows
- * carry `data-msg-key`; both survive an expansion, so newly prepended rows are
- * found by the same query.
- */
-/**
- * Jump to the PREVIOUS AWAIT hint (the "↑ prev" button on an AWAIT row).
- *
  * The target is chosen by DATA, marked in the DOM, and then scrolled to by the
  * browser. Three facts make this exact, and each replaces a guess the earlier
  * implementations had to make:
@@ -307,6 +290,7 @@ const JUMP_BOTTOM_PAD = 50;
 const JUMP_TWEEN_MS = 260;
 
 let jumpCancelTween: (() => void) | null = null;
+let finishTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Ease `el.scrollTop` to `dest` over {@link JUMP_TWEEN_MS}.
@@ -367,6 +351,12 @@ function tweenScroll(el: HTMLElement, dest: number): void {
 function jumpToPrevAwait(fromIndex: number): void {
   const el = scrollContainer.value;
   if (!el) return;
+  // A new jump invalidates the previous jump's pending clear: cancel it on
+  // entry (same contract as tweenScroll's jumpCancelTween cancellation).
+  if (finishTimer) {
+    clearTimeout(finishTimer);
+    finishTimer = null;
+  }
 
   const JUMP_STEP_TIMEOUT_MS = 2000;
   const JUMP_MAX_EXPANSIONS = 60; // MAX_VISIBLE / SCROLL_BATCH, with headroom
@@ -395,20 +385,21 @@ function jumpToPrevAwait(fromIndex: number): void {
   // argument is irrelevant here and 0 keeps the call site simple.
   const targetKey = messageKey(targetMsg, 0);
   prevAwaitTargetKey.value = targetKey;
-  userScrolledUp = true;
   showScrollButton.value = true;
 
   const findTarget = (): HTMLElement | null => el.querySelector<HTMLElement>('.is-prev-await-target');
 
-  // Clear the marker + flash ONLY after the jump has finished with it. A fixed
-  // The timeout must not race the scroll: the class can disappear before
-  // scrollIntoView runs (or the flash can be added to a node about to be
-  // reset — which is why "marked" is sometimes observed as 0.
-  // reset), which is why "marked" was sometimes observed as 0.
-  let finishTimer: ReturnType<typeof setTimeout> | null = null;
+  // Clear the marker + flash ONLY after the jump has finished with it. The
+  // timer lives at MODULE scope (not per-closure): prevAwaitTargetKey is a
+  // shared ref, so a second "↑ prev" click during jump A's 1200ms window
+  // competes with A's pending timer — hoisting (like jumpCancelTween) lets
+  // jump B cancel A's timer on entry instead of the marker vanishing
+  // mid-jump-B (which would make findTarget() miss its target and flash the
+  // false "太远" notice).
   const finish = (): void => {
     if (finishTimer) return;
     finishTimer = setTimeout(() => {
+      finishTimer = null;
       prevAwaitTargetKey.value = null;
     }, 1200);
   };
@@ -555,7 +546,6 @@ function scrollToBottom(): void {
   if (el) {
     el.scrollTop = el.scrollHeight;
   }
-  userScrolledUp = false;
   showScrollButton.value = false;
   // Re-tracking the tail: fold the tail buffer into capacity and clear it
   // (size-preserving across the fold — no visual jump). The pure reducer
@@ -566,11 +556,9 @@ function scrollToBottom(): void {
 function onScroll(): void {
   if (isAtBottom()) {
     showScrollButton.value = false;
-    userScrolledUp = false;
     // Scrolled to the bottom → re-tracking the tail (x += t, t = 0).
     applyCollapseState(reduceReturnToTail(collapseState()));
   } else {
-    userScrolledUp = true;
     showScrollButton.value = true;
     // Scrolled away from the bottom → no longer tracking the tail; new
     // arrivals will buffer into t instead of disturbing the viewed history.
@@ -762,6 +750,11 @@ onMounted(() => {
       :class="{ 'is-prev-await-target': prevAwaitTargetKey !== null && prevAwaitTargetKey === messageKey(msg, index) }"
     >
       <CardItem v-if="msg.type === 'card' && msg.card" :card="msg.card" />
+      <!-- Card row whose payload was lost (server snapshot without card data /
+           historical message truncated): render a stub, not the raw MessageItem
+           renderer — msg has no text content and it would collapse to a blank
+           row. -->
+      <div v-else-if="msg.type === 'card'" class="card-fallback">⚠ 此消息的卡片内容已不可用</div>
       <MessageItem
         v-else
         :message="msg"
@@ -868,6 +861,16 @@ onMounted(() => {
 /* Outcome line for a prev-AWAIT jump that could not complete: a system remark
    about navigation, never a bubble. */
 .jump-notice {
+  padding: 2px 16px 6px;
+  font-size: 12px;
+  font-style: italic;
+  text-align: center;
+  color: var(--text-muted);
+  user-select: none;
+}
+/* Fallback row for a card message whose payload was lost: muted hint, never
+   an empty/collapsed row. */
+.card-fallback {
   padding: 2px 16px 6px;
   font-size: 12px;
   font-style: italic;

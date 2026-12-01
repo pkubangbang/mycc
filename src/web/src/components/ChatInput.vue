@@ -301,11 +301,13 @@ function onDragLeave(event: DragEvent): void {
 }
 
 function onDrop(event: DragEvent): void {
+  const rawFiles = event.dataTransfer?.files;
+  if (!rawFiles || rawFiles.length === 0) return;
+  // File drags: suppress the browser's default (open the file / navigate) and
+  // hand the files to the attachment queue.
   event.preventDefault();
   dragCounter = 0;
   dragOver.value = false;
-  const rawFiles = event.dataTransfer?.files;
-  if (!rawFiles || rawFiles.length === 0) return;
   addFiles(rawFiles);
 }
 

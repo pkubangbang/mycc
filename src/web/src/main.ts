@@ -77,7 +77,6 @@ function nextId(): number {
 }
 
 // pendingSteeringReview lifecycle: notes surfaced as the "继续…" card persist
-// pendingSteeringReview lifecycle: notes surfaced as the "继续…" card persist
 // across PROMPT cycles until the server stops holding them (consumed, or the
 // user resolved them). They are populated at the moment a 'prompt' message
 // transitions to the `prompt` phase, FROM the authoritative snapshot

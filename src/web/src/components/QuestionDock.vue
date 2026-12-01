@@ -65,6 +65,13 @@ const allowEmpty = computed(() => current.value?.options?.onEnter === '');
 // switches with it). An emptied queue closes the dialog — there is nothing left
 // to answer, and a modal over an empty dock would strand the user.
 watch(entries, (list) => {
+  // Prune drafts for entries that left the queue: the map is keyed by id, so
+  // an answered/withdrawn question would otherwise keep its (large) draft
+  // alive for as long as the dock is mounted.
+  for (const key of Object.keys(answers.value)) {
+    const id = Number(key);
+    if (!list.some((e) => e.id === id)) delete answers.value[id];
+  }
   if (list.length === 0) {
     dialogOpen.value = false;
     activeId.value = null;
@@ -114,7 +121,11 @@ function setAnswer(id: number, text: string): void {
 
 /** Submit the free-text answer (an empty one only where it is a real answer). */
 function submitText(entry: PendingQuestion): void {
-  const text = answerOf(entry.id);
+  const raw = answerOf(entry.id);
+  // Normalize at the dock: a draft is whitespace-only, or already empty,
+  // either means "empty answer" — send one canonical '' instead of raw
+  // keystrokes (a trailing newline would otherwise become the onEnter payload).
+  const text = allowEmpty.value ? raw.trim() : raw;
   if (!allowEmpty.value && !text.trim()) return;
   chatApi.sendQuestionAnswer(entry.id, text);
 }
