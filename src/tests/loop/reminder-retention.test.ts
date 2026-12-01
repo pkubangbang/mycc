@@ -15,7 +15,8 @@ import type { MachineEnv } from '../../loop/state-machine.js';
 import type { Message } from '../../types.js';
 import { setSessionContext } from '../../config.js';
 import { buildPlanBasePrompt } from '../../loop/prompts/lead.js';
-import { buildOutputBehaviorSection, buildOutputBehaviorDigest } from '../../loop/prompts/common.js';
+import { buildOutputBehaviorSection, buildOutputBehaviorDigest, OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../../loop/prompts/common.js';
+import { EXCLUDED_NOTE_CATEGORIES } from '../../session/restoration.js';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -278,6 +279,20 @@ describe('cadence registry', () => {
   it('registers the Output Behavior restatement as a per-turn zero NUDGE', () => {
     expect(REMINDER_POLICY.behavior).toEqual({ category: 'NUDGE', every: 1, retention: 'zero' });
     expect(nudgeEvery('behavior')).toBe(1);
+  });
+});
+
+describe('restoration readback skips infrastructure notes', () => {
+  it('the digest opens with the constant marker the readback filter keys on', () => {
+    expect(buildOutputBehaviorDigest().startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+  });
+
+  it('EXCLUDED_NOTE_CATEGORIES still names the per-turn reminder tags', () => {
+    // `toContain` on an array is a vitest-only matcher; the plain loop keeps
+    // the assertion independent of the matcher's type narrowing.
+    for (const tag of ['NUDGE', 'REMINDER']) {
+      expect((EXCLUDED_NOTE_CATEGORIES as readonly string[]).includes(tag)).toBe(true);
+    }
   });
 });
 

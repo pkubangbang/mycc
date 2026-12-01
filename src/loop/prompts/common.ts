@@ -115,7 +115,7 @@ export function buildOutputBehaviorDigest(): string {
   const critical = OUTPUT_BEHAVIOR_RULES.critical.map((rule) => `- ${rule.split('.')[0]}.`).join('\n');
   const shaping = OUTPUT_BEHAVIOR_RULES.shaping.map((rule, i) => `${i + 1}. ${rule.headline}`).join('\n');
   return [
-    '[NUDGE] Output Behavior (restated — these govern how you SPEAK, not what you DO):',
+    `${OUTPUT_BEHAVIOR_DIGEST_MARKER} — these govern how you SPEAK, not what you DO):`,
     '**CRITICAL**:',
     critical,
     'How to shape a reply:',
@@ -123,6 +123,19 @@ export function buildOutputBehaviorDigest(): string {
     'Say what holds now, not how it got there.'
   ].join('\n');
 }
+
+/**
+ * The single text the tail digest is recognised BY — in the live conversation
+ * and, crucially, when a transcript is re-read by the `/load` (`--from`)
+ * summarizer.
+ *
+ * Identity has to be CONTENT, not `meta.topic`: the retention topic is
+ * in-memory only and is stripped at both persistence boundaries
+ * (docs/loop/reminder-retention.md §2.2), so a row read back from the backlog
+ * has no topic at all. The digest opens with this marker on every emission, so
+ * one constant answers "is this the restatement?" on both sides.
+ */
+export const OUTPUT_BEHAVIOR_DIGEST_MARKER = '[NUDGE] Output Behavior (restated';
 
 export function buildVerificationSection(): string {
   return [

@@ -303,6 +303,28 @@ only the *emit* when there is nothing to say.
 
 ## 6. What is deleted
 
+
+
+`/load <id>` and `mycc --from <id>` re-understand the source session by
+SUMMARIZING its backlog (the lead transcript JSONL plus each child triologue).
+That read is token- and attention-limited, so
+`readTriologue()` in `src/session/restoration.ts` drops the rows the summary
+cannot use: a `user` row whose content opens with `[NUDGE]`, `[REMINDER]`,
+`[HINT]` or `[STOP]` never becomes a summarizer input line.
+
+The per-turn `[NUDGE] Output Behavior (restated …)` tail (the `behavior` topic,
+`every: 1`, `zero`) is the reason this matters most: it would otherwise appear
+on EVERY round of the backlog, crowding out what was asked, decided and changed.
+
+Identity is CONTENT here, because neither of the two richer keys survives into
+the file: `meta.topic` is stripped at both persistence boundaries (§2.2) and
+`user_origin` is consumed by the collation core. So the digest opens with one
+exported constant — `OUTPUT_BEHAVIOR_DIGEST_MARKER` (`prompts/common.ts`) — and
+the filter keys on it (plus the category prefix for the other note rows). The
+skip is read-side only: the backlog file is never rewritten.
+
+## 7. Migration and legacy data → see below
+
 | path | reason |
 |---|---|
 | `src/loop/triologue/fold-notes.ts` + `src/tests/fold-notes.test.ts` + `src/tests/fold-notes-integration.test.ts` | a read-time projection is a second mechanism for a job the sweep does; `STALE_ASSISTANT_ROWS`, `FOLDED_NUDGE_TEXT`, `isNudge`, `isTodoStateNote` all go |

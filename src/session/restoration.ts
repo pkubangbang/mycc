@@ -19,11 +19,46 @@ import { getTokenThreshold } from '../config.js';
 import { estimateTextTokens } from '../utils/token.js';
 import { minifyMessages } from '../utils/llm-chat-minifier.js';
 import { readTranscript, collateMessages } from '../loop/triologue/transcript.js';
+import { OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../loop/prompts/common.js';
 
 /**
  * A summary pair: [user_message, assistant_message]
  */
 export type SummaryPair = [Message, Message];
+
+/** The transcript note categories the restoration readback skips. */
+export const EXCLUDED_NOTE_CATEGORIES = ['NUDGE', 'REMINDER', 'HINT', 'STOP'] as const;
+
+/**
+ * The reminder categories a restored summary must NOT pay for.
+ *
+ * A session's backlog is mostly scaffolding: per-turn nags, event notices and
+ * the `[NUDGE] Output Behavior (restated …)` tail ride every COLLECT round, and
+ * they carry no information the re-understood starting context needs. Each one
+ * costs the summarizer tokens AND attention, pushing the real work (what was
+ * asked, what was decided, what changed) out of its focus.
+ *
+ * Dropped only when the row has the shape of an injected note: role `user`,
+ * and the content opens with one of these `[CATEGORY] ` prefixes. That prefix
+ * is the note's own identity — the collation core strips `user_origin` and the
+ * retention topic is memory-only, so neither survives into the backlog. A user
+ * who types text beginning with such a tag is the one false positive, which is
+ * accepted to keep the filter a pure read-side content check.
+ */
+const NOTE_CATEGORIES: readonly string[] = EXCLUDED_NOTE_CATEGORIES;
+
+/** True for a transcript row the /load (/--from) summarizer should skip. */
+function isInfrastructureNote(raw: Message): boolean {
+  if (raw.role !== 'user') return false;
+  const content = typeof raw.content === 'string' ? raw.content : '';
+  // The per-turn Output Behavior restatement is the one note whose retention is
+  // `zero` — re-emitted every COLLECT, identified by its constant marker.
+  if (content.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)) return true;
+  if (!content.startsWith('[')) return false;
+  const close = content.indexOf(']');
+  if (close < 0) return false;
+  return (NOTE_CATEGORIES as readonly string[]).includes(content.slice(1, close));
+}
 
 /**
  * Read messages from a JSONL triologue file.
@@ -34,17 +69,18 @@ export type SummaryPair = [Message, Message];
  *     kind/user_origin/timestamp by JsonlTranscriptWriter), or
  *   - a LEGACY whole-snapshot transcript (lines without `kind`, which
  *     readTranscript passes through as 'new' plain Messages — zero
- *     migration, already-baked {A, AB} duplicates in old files preserved
- *     identically to the old read).
+ *     migration; user_origin is absent there, so the note filter below falls
+ *     back to the note's OWN prefix, same as for a restored note).
  *
  * collateMessages() replays the appends the livelog performed ('new' =>
  * push, 'merge' => fold content into the last message) and strips the
  * envelope keys + record timestamp, so the returned Message[] is
- * triologue-parity-equivalent to the livelog and no display-only or
- * envelope field leaks into the LLM summarization path (minifyMessages).
- * Only Message-defined fields may therefore appear on each returned
- * message; the whitelist below keeps that guarantee explicit for the
- * collated output.
+ * triologue-parity-equivalent to the livelog. Only the messages the SUMMARIZER
+ * should read are returned: infrastructure notes (see
+ * isInfrastructureNote) are dropped here, at the single read point shared by
+ * the lead and every child triologue, so they cost the summarizer neither
+ * tokens nor attention. That is a read-side skip only — the backlog file is
+ * never modified.
  */
 function readTriologue(filePath: string): Message[] {
   const { records } = readTranscript(filePath);
@@ -52,6 +88,11 @@ function readTriologue(filePath: string): Message[] {
   const messages: Message[] = [];
 
   for (const raw of collated) {
+    // `user_origin` is consumed by the collation core (it decides whether a
+    // journal record folds), so it is NOT on the collated row. The note filter
+    // therefore keys on the emitted content: an injected note carries its
+    // `[CATEGORY] ` prefix, a genuine user submission never does.
+    if (isInfrastructureNote(raw as Message)) continue;
     // Whitelist Message-defined fields only — drop any stray extras so
     // they don't leak into LLM summarization.
     const msg: Message = { role: raw.role as Message['role'], content: raw.content as Message['content'] };
