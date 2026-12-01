@@ -781,3 +781,18 @@ Get-ChildItem env:                     # 列出所有环境变量
 ---
 
 > **提示：** 在 PowerShell 中善用 **Tab 键**自动补全，善用 `Get-Help` 和 `Get-Member` 探索命令，这是最高效的学习方式！
+
+---
+
+---
+
+## 15. PowerShell 超时要点 (实战速记)
+
+| 陷阱 | 真实翻车命令（摘录） | 正解 |
+|------|------|------|
+| 死循环条件永真 | `for($i=1;$i -ge 1;$i++){ }` | 循环必须有可达终止条件；延时用 `Start-Sleep` |
+| `.Wait()` 无 deadline | `$ws.ConnectAsync([Uri]"ws://127.0.0.1:4455", [Threading.CancellationToken]::None).Wait()`（对端未启动即挂死） | `CancelAfter(超时ms)` 或 `Wait(TimeSpan)` |
+| 引号里 `\t` 吃路径 | `Where-Object { $_.FullName -notmatch 'node_modules\|\	arget\\\|\\dist\\' }`（`'\target'` 变 TAB+arget） | 路径段写 `[\\/]target[\\/]` |
+| GCI 递归后置过滤 | `Get-ChildItem -Recurse -Path . -Include *.test.ts \| Where-Object { … -notmatch 'node_modules' }` | `git ls-files '*.test.ts'` / `rg -g`；GCI 必须加 `-Depth` + `-Filter` |
+
+通用：等待外部资源带总限；>60s 工作 → `bg_create`。

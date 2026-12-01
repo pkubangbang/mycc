@@ -18,6 +18,17 @@
 
 import type { ToolDefinition, AgentContext } from '../types.js';
 import { agentIO } from '../loop/agent-io.js';
+import { detectTimeoutPatterns, renderPatternWarning } from './bash-timeout-patterns.js';
+
+/**
+ * Post-timeout guidance: when a command actually times out, diagnose its shape
+ * (infinite loop, unbounded wait, recursive post-filter walk) and append the
+ * matching remediation so the LLM fixes the command instead of retrying.
+ * Deliberately NOT a pre-execution block: predicting timeouts before running
+ * is unreliable and would interfere with normal bash usage — the guidance
+ * fires only after a real timeout (first-time lesson via hook skill
+ * `learn-from-timeout`, which injects this knowledge once).
+ */
 
 const OUTPUT_CHAR_LIMIT = 20000;
 const DEFAULT_TIMEOUT_SECONDS = 30;
@@ -168,13 +179,21 @@ export const bashTool: ToolDefinition = {
     }
 
     if (timedOut) {
+      // Diagnose the timed-out command's shape and append remediation so the
+      // LLM fixes the command instead of retrying with a longer timeout.
+      // Post-hoc, not pre-execution: prediction is unreliable and would
+      // interfere with normal bash usage.
+      const hit = detectTimeoutPatterns(command);
       const msg = `Command timeout after ${timeoutSeconds} seconds`;
       ctx.core.brief('warn', 'bash', `${msg}\n\n${command}`);
-      return withWarning(timeoutWarning, `Error: ${msg}. Use bg_create to run as a service, or set a longer timeout.`);
+      return withWarning(
+        hit ? renderPatternWarning(hit) : null,
+        `Error: ${msg}. Use bg_create to run as a service, or set a longer timeout.`
+      );
     }
 
     if (interrupted) {
-      return withWarning(timeoutWarning, 'Command interrupted by user.');
+      return withWarning(null, 'Command interrupted by user.');
     }
 
     // Build LLM-friendly output

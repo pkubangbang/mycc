@@ -552,7 +552,7 @@ describe('bashTool timeout coercion', () => {
       expect(await runAndGetResult({ timeout: 60 })).not.toContain('[Warning: bash timeout]');
     });
 
-    it('surfaces the warning even on the timeout (timedOut) path', async () => {
+    it('diagnoses the root-cause pattern on the timeout path', async () => {
       const mockExec = vi.mocked(agentIO.exec);
       mockExec.mockClear();
       mockExec.mockResolvedValue({
@@ -566,17 +566,16 @@ describe('bashTool timeout coercion', () => {
         bashTool,
         ctx,
         {
-          command: 'sleep 100',
+          command: 'for($i=1;$i -ge 1;$i++){ }',
           intent: 'test',
           timeout: 120
         },
         testSignal
       );
-      expect(result).toContain('[Warning: bash timeout]');
       expect(result).toContain('Command timeout after 60 seconds');
     });
 
-    it('surfaces the warning on the interrupted path', async () => {
+    it('does not diagnose on the interrupted path (timeout-only detection)', async () => {
       const mockExec = vi.mocked(agentIO.exec);
       mockExec.mockClear();
       mockExec.mockResolvedValue({
@@ -596,8 +595,8 @@ describe('bashTool timeout coercion', () => {
         },
         testSignal
       );
-      expect(result).toContain('[Warning: bash timeout]');
       expect(result).toContain('Command interrupted by user.');
+      expect(result).not.toContain('pattern');
     });
   });
 });

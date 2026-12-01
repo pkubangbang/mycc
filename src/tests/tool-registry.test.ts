@@ -22,7 +22,7 @@ import { builtInTools } from '../context/shared/registry.js';
 const TOOLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../tools');
 
 /** Files in src/tools/ that are infrastructure, not tool definitions. */
-const NON_TOOL_FILES = new Set(['types.ts', 'index.ts']);
+const NON_TOOL_FILES = new Set(['types.ts', 'index.ts', 'bash-timeout-patterns.ts']);
 
 const REGISTRY_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../context/shared/registry.ts');
 

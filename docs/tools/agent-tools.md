@@ -78,6 +78,7 @@ interface ToolDefinition {
 - Enforces grant system: respects plan mode and intent validation
 - Blocks direct `git commit` — must use `git_commit` tool instead
 - On timeout, suggests using `bg_create` for long-running commands
+- Post-timeout diagnosis (`src/tools/bash-timeout-patterns.ts`): after a command actually times out, the tool analyzes its shape — recursive walk + post-filter (use `rg -g` / `git ls-files` / the `grep` tool instead), never-terminating loop (`for($i=1;$i -ge 1;...)`, `while($true)` without `break`, `for(;;)`), blocking `.Wait()/.Result` over async socket calls with `CancellationToken.None`, unbounded network polling without a total deadline — and appends targeted remediation to the timeout result. Deliberately NOT a pre-execution block: prediction is unreliable and would interfere with normal bash usage. Deeper case studies live in the `environment-detection` skill's PowerShell cheat sheet §15 (injected by hooks/skills when needed).
 
 **Example**:
 ```json
