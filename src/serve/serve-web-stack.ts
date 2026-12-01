@@ -24,6 +24,7 @@ import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import type { ViteDevServer as ViteServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { agentIO } from '../loop/agent-io.js';
+import crypto from 'crypto';
 import {
   getMaxUploadMb,
   shouldDaemon,
@@ -329,6 +330,13 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
             // `process.cwd()` is the agent workdir (the `cd` the user launched
             // from); the config helpers resolve everything else under it.
             workDir: process.cwd(),
+            // Per-process boot token (`crypto.randomUUID()` at stack build —
+            // this module is rebuilt per serve process). sessionId is REUSED
+            // across restart-webui by design, but queue revisions (steering /
+            // questions) are per-process and renumber from the new process's
+            // birth; the client keys its revision-reset condition on this
+            // token so the dock/bar cannot freeze on stale revisions.
+            bootToken: crypto.randomUUID(),
             // Plan/normal mode (row obs-002): the browser must be able to see
             // that edits are refused because the lead is in plan mode.
             mode: host.getMode()

@@ -120,6 +120,9 @@ function submitText(entry: PendingQuestion): void {
 }
 
 function onAnswerKeydown(e: KeyboardEvent, entry: PendingQuestion): void {
+  // IME guard: Enter during CJK composition confirms the candidate — do not
+  // submit the half-composed draft as the final answer.
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     submitText(entry);
@@ -167,6 +170,7 @@ function onDialogClose(): void {
     :open="dialogOpen && !!current"
     :title="`question (${currentIndex + 1}/${entries.length})`"
     :max-width="560"
+    :backdrop-close="false"
     @close="onDialogClose"
   >
     <template v-if="current">

@@ -3,11 +3,22 @@ import { ref } from 'vue';
 import type { CardPayload } from '../types';
 import { chatApi } from '../main';
 
+// Cards answered in THIS page lifetime, keyed by stable cardId. Component
+// state (`responded`) dies on remount — and a /history 200 remounts every
+// row (fresh ids → fresh v-for keys) — so an answered blocking ask would
+// re-enable its buttons and invite a duplicate `card-response`. This set
+// survives remounts; cleared implicitly by a page reload, which also clears
+// the server's expectation (abandoned cards resolve to null).
+const answeredCards = new Set<string>();
+
 const props = defineProps<{ card: CardPayload }>();
 
 // Whether this card has already received a response. Once true, the card
 // greys out and disables all interactive elements to prevent double-submit.
-const responded = ref(false);
+// Persisted per cardId in a module-level set (see answeredCards) so a
+// /history replacement that remounts this component (fresh row ids → new
+// v-for keys) cannot re-enable an ALREADY-ANSWERED card.
+const responded = ref(answeredCards.has(props.card.cardId));
 
 // Local model for the 'input' kind textarea.
 const inputValue = ref(props.card.initialContent ?? '');
@@ -16,13 +27,19 @@ function submitInput(): void {
   if (responded.value) return;
   const value = inputValue.value.trim();
   if (!value) return;
-  chatApi.sendCardResponse(props.card.cardId, value);
+  // Latch ONLY when the frame actually left the page: sendCardResponse
+  // returns wsSend's result, and latching on a failed send greys out the
+  // card with an undelivered answer (blocking ask stranded until re-broadcast).
+  if (!chatApi.sendCardResponse(props.card.cardId, value)) return;
+  answeredCards.add(props.card.cardId);
   responded.value = true;
 }
 
 function selectOption(value: string): void {
   if (responded.value) return;
-  chatApi.sendCardResponse(props.card.cardId, value);
+  // Same latch-only-on-sent rule as submitInput.
+  if (!chatApi.sendCardResponse(props.card.cardId, value)) return;
+  answeredCards.add(props.card.cardId);
   responded.value = true;
 }
 
@@ -65,12 +82,17 @@ function submitReason(): void {
   if (responded.value) return;
   const reason = inputValue.value.trim();
   if (!reason) return;
-  chatApi.sendCardResponse(props.card.cardId, reason);
+  // Latch-only-on-sent (see submitInput).
+  if (!chatApi.sendCardResponse(props.card.cardId, reason)) return;
+  answeredCards.add(props.card.cardId);
   responded.value = true;
   reasonOpen.value = false;
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  // IME guard: Enter during CJK composition confirms the candidate — do not
+  // submit the half-composed value (the responded latch makes it irreversible).
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     submitInput();
@@ -79,6 +101,8 @@ function onKeydown(event: KeyboardEvent): void {
 
 /** Same rule for the refusal reason: Enter submits, Shift+Enter adds a line. */
 function onReasonKeydown(event: KeyboardEvent): void {
+  // IME guard — see onKeydown.
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     submitReason();

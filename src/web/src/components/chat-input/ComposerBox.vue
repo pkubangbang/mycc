@@ -64,6 +64,10 @@ const emit = defineEmits<{
 }>();
 
 function onKeydown(event: KeyboardEvent): void {
+  // IME guard: while a CJK composition is in flight, Enter CONFIRMS the
+  // candidate — with key==='Enter' in that event. Sending here would submit
+  // the half-composed text (and preventDefault breaks the commit).
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     emit('send');

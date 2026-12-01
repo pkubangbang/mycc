@@ -346,6 +346,12 @@ export interface InstanceIdentity {
   workDir: string | null;
   /** The serve instance's session id (also the IndexedDB cache key). */
   sessionId: string | null;
+  /** Per-process boot token: a fresh value on every serve process start, so
+   * the client can detect a process restart that REUSES the sessionId — the
+   * designed case for `--serve` restarts. Queue revisions are per-process
+   * (steering-manager/question-center number from the new process's birth),
+   * so a token change requires the same resets a sessionId change performs. */
+  bootToken: string | null;
 }
 
 /** A single option in a choice/confirm card. */

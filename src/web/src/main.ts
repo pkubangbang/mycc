@@ -125,6 +125,11 @@ let mountedApp: ReturnType<typeof createApp> | null = null;
 // load; null when no wire session (caching is skipped — no stable key to bind
 // a log to, and a foreign log must never be shown).
 let sessionId: string | null = null;
+// The serving process's per-process boot token from /config (serve-web-stack
+// generates one per process). A token CHANGE with the SAME sessionId means a
+// `--serve` restart that reuses the session: queue revisions renumbered, so
+// fetchConfig performs the wholesale reset (see the fetchConfig guard).
+let bootToken: string | null = null;
 // The ETag the server last sent for /history. Sent back as If-None-Match on
 // the next fetch so an unchanged history returns 304 (0 bytes) and the
 // hydrated-from-cache copy stays on screen. Null until the first successful
@@ -554,6 +559,7 @@ async function fetchConfig(): Promise<boolean> {
       provider?: string | null;
       model?: string | null;
       workDir?: string | null;
+      bootToken?: string | null;
     };
     if (Number.isFinite(data.maxUploadMb) && (data.maxUploadMb as number) > 0) {
       store.maxUploadMb = data.maxUploadMb as number;
@@ -585,6 +591,16 @@ async function fetchConfig(): Promise<boolean> {
     // foreign history before fetchHistory() runs, and reconnect() connects
     // the WS only after fetchHistory() succeeds (see reconnect()).
     const newSid = typeof data.sessionId === 'string' ? data.sessionId : null;
+    // Per-process boot token: a RESTARTED serve process reuses the sessionId
+    // by design (`--serve` restart-webui), but its queue revisions (steering
+    // / questions) are per-process and renumber from the new process's birth.
+    // A client holding a higher revision would reject every snapshot as
+    // stale, freezing the dock/steering bar until a page reload. The token
+    // change (not just the sessionId change) therefore requires the same
+    // wholesale reset below. `?? null` treats an older server's omittted
+    // field as "unknown"; unknown !== known always triggers on the FIRST
+    // config after upgrade, which is a safe superset (same reset as reload).
+    const newBootToken = typeof data.bootToken === 'string' ? data.bootToken : null;
     // The identity card's fields ride the same response, and are adopted on
     // EVERY successful /config (not only on a session change): a `--serve`
     // restart that reuses the session id still reports the live process's
@@ -594,9 +610,11 @@ async function fetchConfig(): Promise<boolean> {
       provider: data.provider ?? null,
       model: data.model ?? null,
       workDir: data.workDir ?? null,
-      sessionId: newSid
+      sessionId: newSid,
+      bootToken: newBootToken
     };
-    if (newSid !== sessionId) {
+    if (newSid !== sessionId || (newBootToken !== null && bootToken !== null && newBootToken !== bootToken)) {
+      bootToken = newBootToken;
       sessionId = newSid;
       lastHistoryEtag = null;
       // RESET THE DISPLAY CURSOR TOO. `seq` restarts at 1 for every new session
@@ -1176,7 +1194,17 @@ export const chatApi = {
   sendRetry(answer: string): void {
     // Echo the chosen retry answer as a user bubble so the user sees their
     // choice reflected in the chat record (matches sendInput feedback).
-    store.messages.push({ type: 'user', content: answer, timestamp: Date.now(), id: nextId() });
+    // optimistic: true — required like sendInput/sendSteer echoes: the server
+    // journals this submission and broadcasts it back, and
+    // reconcileOptimisticUserRow only replaces rows marked optimistic, so an
+    // unmarked local copy renders alongside the journaled row (duplicate bubble).
+    store.messages.push({
+      type: 'user',
+      content: answer,
+      timestamp: Date.now(),
+      id: nextId(),
+      optimistic: true
+    });
     // Local optimistic mutation — see historyDirty in fetchHistory.
     historyDirty = true;
     store.showRetry = false;
@@ -1185,13 +1213,17 @@ export const chatApi = {
     store.setPhase('submitted');
     wsSend({ type: 'input', text: answer });
   },
-  /** Respond to an interactive card. Called by CardItem.vue. */
-  sendCardResponse(cardId: string, value: string): void {
+  /** Respond to an interactive card. Called by CardItem.vue.
+   * Returns false when the frame never left the page (socket not OPEN /
+   * send threw) so the caller does NOT latch `responded` — a greyed-out card
+   * with an undelivered answer is a stranded blocking ask until the server
+   * re-broadcasts. */
+  sendCardResponse(cardId: string, value: string): boolean {
     // Optimistic: card-response → working always (agent resumes TOOL→LLM).
     // Matches the transition table; the server confirms via subsequent
     // broadcasts (running:on / prompt).
     store.setPhase('working');
-    wsSend({ type: 'card-response', cardId, value });
+    return wsSend({ type: 'card-response', cardId, value });
   },
   /**
    * QuestionDock answer dialog submit: resolve a pending teammate question

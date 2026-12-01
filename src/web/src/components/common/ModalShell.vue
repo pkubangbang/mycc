@@ -24,14 +24,22 @@
  */
 import { ref, watch, onBeforeUnmount, nextTick } from 'vue';
 
-const props = defineProps<{
-  /** Whether the modal is mounted/visible. */
-  open: boolean;
-  /** Title shown in the header (also the aria-label of the dialog). */
-  title: string;
-  /** Optional max panel width in px (default 520). */
-  maxWidth?: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** Whether the modal is mounted/visible. */
+    open: boolean;
+    /** Title shown in the header (also the aria-label of the dialog). */
+    title: string;
+    /** Optional max panel width in px (default 520). */
+    maxWidth?: number;
+    /** Whether clicking the dim backdrop emits 'close' (default true).
+     * Dialogs whose draft must survive a stray pointer click — e.g.
+     * QuestionDock's answer dialog (its contract pins explicit-close-only) —
+     * pass false. */
+    backdropClose?: boolean;
+  }>(),
+  { maxWidth: undefined, backdropClose: true }
+);
 
 const emit = defineEmits<{
   (e: 'close'): void;
@@ -85,7 +93,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="props.open" class="modal-overlay" @click.self="emit('close')">
+    <div v-if="props.open" class="modal-overlay" @click.self="props.backdropClose && emit('close')">
       <div
         ref="panel"
         class="modal-panel"
