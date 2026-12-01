@@ -1309,7 +1309,10 @@ function collectClientSlice(capturedAt: number): ReturnType<typeof buildClientSl
       inputText: store.inputText,
       pendingFiles: (store.pendingFiles ?? []).map((f) => f.filename),
       steeringBuffer: store.steeringBuffer.map((n) => ({ id: n.id, text: n.text })),
-      pendingSteeringReview: store.pendingSteeringReview.map((n) => ({ id: n.id, text: n.text }))
+      pendingSteeringReview: store.pendingSteeringReview.map((n) => ({ id: n.id, text: n.text })),
+      questionQueue: store.questionQueue.map((q) => ({ id: q.id, sender: q.sender, query: q.query })),
+      questionRevision: store.questionRevision,
+      steeringRevision: store.steeringRevision
     },
     cursor: {
       lastRenderedSeq,

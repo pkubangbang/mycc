@@ -15,7 +15,7 @@
  * (`.status-center`, which StatusBar makes `position: relative`); a panel that
  * also decided where it hung would need to know about the title next to it.
  */
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import type { InstanceIdentity } from '../types';
 import { writeClipboardVerified } from '../clipboard';
 
@@ -61,6 +61,17 @@ async function copyValue(row: IdentityRow): Promise<void> {
     ok ? 1200 : 2200
   );
 }
+
+// The panel unmounts via v-if while a feedback timer may still be pending
+// (copy a row → close the dropdown within 1.2–2.2s): clear it so the
+// callback never fires against the unmounted instance. Harmless in Vue 3,
+// but a real dangling timer and trivially preventable.
+onBeforeUnmount(() => {
+  if (feedbackTimer) {
+    clearTimeout(feedbackTimer);
+    feedbackTimer = null;
+  }
+});
 </script>
 
 <template>

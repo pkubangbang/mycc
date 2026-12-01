@@ -56,6 +56,13 @@ export interface ClientFrame {
   seq?: number;
   label?: string;
   content?: string;
+  /** Inbound state frames only: the steer-state `notes` payload (trimmed). */
+  notes?: Array<{ id?: number; text?: string }>;
+  /** Inbound state frames only: the question-state `questions` payload (trimmed). */
+  questions?: Array<{ id?: number; sender?: string; query?: string }>;
+  /** Inbound state frames only: the snapshot's revision (steering or question,
+   * matching whichever payload is present) — the number the gate compared. */
+  revision?: number;
   /** Outbound only: false when wsSend found no OPEN socket (the frame never left). */
   sent?: boolean;
   /**
@@ -99,6 +106,13 @@ export interface ClientDumpSlice {
     pendingFiles: string[];
     steeringBuffer: Array<{ id: number; text: string }>;
     pendingSteeringReview: Array<{ id: number; text: string }>;
+    /** Live dock queue + the REVISION the client last adopted — the two
+     * numbers that decide whether a question-state snapshot is rejected
+     * ("dock froze empty"). A dock incident dump without them cannot answer
+     * "which revisions did each side hold?". */
+    questionQueue: Array<{ id: number; sender: string; query: string }>;
+    questionRevision: number;
+    steeringRevision: number;
   };
   cursor: {
     lastRenderedSeq: number;
@@ -198,6 +212,29 @@ export function recordFrame(
   if (typeof m.label === 'string') frame.label = m.label;
   const text = typeof m.content === 'string' ? m.content : typeof m.query === 'string' ? m.query : undefined;
   if (text !== undefined) frame.content = truncateContent(text);
+  // State frames carry their payload OUTSIDE content/query: a steer-state
+  // frame's evidence is its `notes` array, a question-state's its `questions`.
+  // A dump of a "note reappeared" / "dock froze" incident must show WHAT the
+  // queue held at frame time, not just that a frame arrived.
+  if (Array.isArray(m.notes)) {
+    frame.notes = (m.notes as unknown[])
+      .filter((n): n is Record<string, unknown> => !!(n && typeof n === 'object'))
+      .map((n) => ({
+        id: typeof n.id === 'number' ? n.id : undefined,
+        text: typeof n.text === 'string' ? truncateContent(n.text) : undefined
+      }));
+    frame.revision = typeof m.steeringRevision === 'number' ? m.steeringRevision : undefined;
+  }
+  if (Array.isArray(m.questions)) {
+    frame.questions = (m.questions as unknown[])
+      .filter((q): q is Record<string, unknown> => !!(q && typeof q === 'object'))
+      .map((q) => ({
+        id: typeof q.id === 'number' ? q.id : undefined,
+        sender: typeof q.sender === 'string' ? q.sender : undefined,
+        query: typeof q.query === 'string' ? truncateContent(q.query) : undefined
+      }));
+    frame.revision = typeof m.questionRevision === 'number' ? m.questionRevision : undefined;
+  }
   if (extra.droppedByGate !== undefined) frame.droppedByGate = extra.droppedByGate;
   if (extra.sent !== undefined) frame.sent = extra.sent;
   return frame;

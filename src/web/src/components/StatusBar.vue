@@ -48,6 +48,9 @@ function closeIdentity(): void {
 }
 
 function onDocumentKeydown(event: KeyboardEvent): void {
+  // Honor another consumer's Esc first: the panel is a passive popover, a
+  // modal dialog's Esc (ModalShell closes itself and preventDefaults) wins.
+  if (event.defaultPrevented) return;
   if (event.key === 'Escape') closeIdentity();
 }
 
