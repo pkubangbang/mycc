@@ -46,13 +46,14 @@ describe('QuestionDock surface shape', () => {
   it('renders one dock line for the whole queue instead of one card per entry', () => {
     // The line exists while anything is pending…
     expect(source).toMatch(/v-if="entries\.length\s*>\s*0"/);
-    // …and it is a single strip, not a v-for over every entry.
+    // …and it is a single full-width rectangle, not a v-for over every entry.
     expect(source).toMatch(/class="dock-strip"/);
     expect(source).not.toMatch(/v-for="entry in entries"/);
   });
 
   it('shows the queue counter and a next-question switcher on the line', () => {
-    expect(source).toMatch(/currentIndex\s*\+\s*1\s*\}\}\/\{\{\s*entries\.length/);
+    // The strip carries the queue size as a badge and the optional switcher.
+    expect(source).toMatch(/class="dock-count"/);
     expect(source).toMatch(/class="dock-next"/);
     expect(source).toMatch(/v-if="entries\.length\s*>\s*1"/);
   });

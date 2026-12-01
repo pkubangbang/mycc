@@ -16,8 +16,9 @@
  * Grouping is a frontend computed property — no backend per-teammate state.
  * See the "@-prefix teammate label convention" section in MYCC.md.
  */
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue';
 import type { ChatMessage } from '../types';
+import { groupTeammates, formatTime, type TeammateSummary } from '../teammate-groups';
 
 const props = defineProps<{ teammateMessages: ChatMessage[] }>();
 const emit = defineEmits<{ (e: 'open-teammate', name: string): void }>();
@@ -61,168 +62,185 @@ onBeforeUnmount(() => {
   mql = null;
 });
 
-interface TeammateSummary {
-  name: string;
-  count: number;
-  currentTool: string;
-  /** True when this teammate's last message is the exit notice (toolTag
-   *  'exit') — i.e. it has "retired". See TeammateDrawer's `done` field. */
-  done: boolean;
-  /** Last message time formatted as HH:mm:ss (en-GB, 24h), or '' when the
-   *  last message carries no timestamp. */
-  lastTime: string;
-}
+/**
+ * The panel's two faces. `active` lists live teammates and `retired` is the
+ * RETIREMENT LIST — the back face that keeps the front clean. Both subsets
+ * come from ../teammate-groups, the same projection the drawer reads, so the
+ * card and the drawer cannot disagree about who retired.
+ */
+const grouped = computed(() => groupTeammates(props.teammateMessages));
+const active = computed(() => grouped.value.active);
+const retired = computed(() => grouped.value.retired);
+
+/** Which face to show. */
+type TeamFace = 'active' | 'retired';
 
 /**
- * Parse the teammate name out of a `@name/tool` (or `@name`) label.
- * Returns null when the label doesn't start with `@`.
+ * The face the DATA asks for: the front while anyone is working, the back
+ * once everyone has retired. This is what makes the retirement list reachable
+ * without a click — the panel never sits empty over an active chat log.
  */
-function teammateName(label: string | undefined): string | null {
-  if (!label || !label.startsWith('@')) return null;
-  const rest = label.slice(1);
-  const slashIdx = rest.indexOf('/');
-  return slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-}
+const autoFace = computed<TeamFace>(() => (active.value.length > 0 ? 'active' : 'retired'));
 
 /**
- * Parse the tool tag out of a `@name/tool` label. Returns null when there
- * is no `/` (label was `@name` only).
+ * The user's explicit choice, or null when following the data. THE ONLY
+ * user-written face value — `face` is the single projection every render
+ * reads, so there is exactly one writer for the shown face and no second
+ * source that can disagree.
  */
-function toolTag(label: string | undefined): string | null {
-  if (!label || !label.startsWith('@')) return null;
-  const rest = label.slice(1);
-  const slashIdx = rest.indexOf('/');
-  return slashIdx >= 0 ? rest.slice(slashIdx + 1) : null;
-}
+const pinnedFace = ref<TeamFace | null>(null);
 
-/**
- * Format a message timestamp as HH:mm:ss (en-GB, 24h). Returns '' when the
- * message carries no timestamp. Mirrors the format used by TeammateDrawer's
- * timeStr() helper so the card and drawer render times consistently.
- */
-function timeStr(m: ChatMessage): string {
-  return m.timestamp ? new Date(m.timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '';
-}
+/** The face actually rendered: an explicit choice wins over the data. */
+const face = computed<TeamFace>(() => pinnedFace.value ?? autoFace.value);
 
-/** Group teammate messages by teammate name, preserving first-seen order. */
-const teammates = computed<TeammateSummary[]>(() => {
-  const order: string[] = [];
-  const messagesMap = new Map<string, ChatMessage[]>();
-  const lastTool = new Map<string, string>();
-  for (const m of props.teammateMessages) {
-    const name = teammateName(m.label);
-    if (!name) continue;
-    if (!messagesMap.has(name)) {
-      order.push(name);
-      messagesMap.set(name, []);
-    }
-    messagesMap.get(name)!.push(m);
-    const tool = toolTag(m.label);
-    lastTool.set(name, tool ?? '—');
-  }
-  return order.map((name) => {
-    const msgs = messagesMap.get(name) ?? [];
-    const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-    return {
-      name,
-      count: msgs.length,
-      currentTool: lastTool.get(name) ?? '—',
-      done: last !== null && toolTag(last.label) === 'exit',
-      lastTime: last ? timeStr(last) : ''
-    };
-  });
+/** Rows for the shown face — one `v-for`, not two copies of the row markup. */
+const visible = computed(() => (face.value === 'active' ? active.value : retired.value));
+
+// The pin lives only as long as its content: when the pinned face runs out of
+// rows there is nothing left to look at, so the panel returns to the derived
+// default. A pin whose face still HAS rows survives a data change — a new
+// teammate joining must not yank a reader off the retirement list they
+// deliberately opened.
+// ORDER MATTERS: `visible` must be declared before this watcher — the argument
+// is evaluated at setup time, so watching a `const` declared below throws
+// "Cannot access 'visible' before initialization" and the card never mounts.
+watch(visible, (rows) => {
+  if (pinnedFace.value !== null && rows.length === 0) pinnedFace.value = null;
 });
 
-/**
- * Whether every teammate has "retired" — each one's last message is the exit
- * notice. When true, the card collapses into a thin, semi-transparent trigger
- * at the top-right (just a narrow handle that still opens the drawer on
- * click). The moment any teammate re-activates (a newer non-exit message
- * arrives) or a brand-new teammate appears, `allDone` flips false and the
- * full card restores. With zero teammates, allDone is false (nothing to do).
- */
-const allDone = computed(() => teammates.value.length > 0 && teammates.value.every((t) => t.done));
+/** The tab strip renders only when something is behind the front face. */
+const hasBackFace = computed(() => retired.value.length > 0);
+
+/** The card's own scroll container; reset on a face switch. */
+const cardRef = ref<HTMLElement | null>(null);
 
 /**
- * Count of ACTIVE (non-retired) teammates — the `x` in the narrow-screen
- * `TEAM (x)` pill. A teammate is active when its last message is NOT the
- * exit notice (toolTag 'exit'). Retired teammates are excluded so the pill
- * reflects live work, matching how the full card greys-out retired rows.
+ * The single entry point for a face change. Clears the pin's scroll position
+ * so the other face does not open mid-list from where the previous one was.
  */
-const activeCount = computed(() => teammates.value.filter((t) => !t.done).length);
+function setFace(next: TeamFace): void {
+  pinnedFace.value = next;
+  if (cardRef.value) cardRef.value.scrollTop = 0;
+}
 
+/**
+ * Arrow-key navigation for the tab strip. Roles are declared in the template
+ * (tablist/tab); this supplies the keyboard behaviour a tablist is expected
+ * to have while leaving the buttons in the natural Tab order.
+ */
+function onTabKeydown(e: KeyboardEvent): void {
+  if (!hasBackFace.value) return;
+  const target: TeamFace | null =
+    e.key === 'ArrowLeft' || e.key === 'Home' ? 'active' : e.key === 'ArrowRight' || e.key === 'End' ? 'retired' : null;
+  if (target === null) return;
+  e.preventDefault();
+  setFace(target);
+}
+
+/** Open the drawer for a teammate; the drawer shows the full timeline. */
 function onClick(name: string): void {
   emit('open-teammate', name);
 }
 
-// When collapsed (allDone), the thin trigger opens the drawer on the first
-// teammate — the drawer itself shows every teammate, so the choice is just
-// which accordion starts expanded.
-function onCollapsedClick(): void {
-  const first = teammates.value[0]?.name;
-  if (first) emit('open-teammate', first);
+/**
+ * On narrow screens the multi-row card is replaced by a single-line pill.
+ * Clicking it opens the drawer on the first teammate of the shown face, so
+ * an all-retired panel still leads the reader somewhere.
+ */
+function onNarrowClick(): void {
+  const target = visible.value[0]?.name ?? grouped.value.all[0]?.name;
+  if (target) emit('open-teammate', target);
 }
 
-// On narrow screens the multi-row card is replaced by a single-line
-// `TEAM (x)` pill. Clicking it opens the drawer on the first ACTIVE
-// teammate (so its accordion starts expanded); if none are active — which
-// can't happen here because the allDone branch renders above this one, but
-// is guarded for safety — it falls back to the first teammate overall.
-function onNarrowClick(): void {
-  const target = teammates.value.find((t) => !t.done)?.name ?? teammates.value[0]?.name;
-  if (target) emit('open-teammate', target);
+/** Time for a summary row, via the shared formatter. */
+function rowTime(t: TeammateSummary): string {
+  return t.lastTime || (t.messages.length ? formatTime(t.messages[t.messages.length - 1].timestamp) : '');
 }
 </script>
 
 <template>
-  <!-- Collapsed: every teammate has retired. Render only a thin, dimmed
-       trigger at the top-right edge — a narrow pill that still opens the
-       drawer on click. Restores the full card the moment any teammate
-       re-activates or a new one appears (allDone flips false). -->
+  <!-- Narrow-screen pill: at least one teammate exists but the viewport is
+       ≤600px, where the multi-row card (let alone two tabs) does not fit.
+       A single-line pill hugging the top-right opens the drawer on the first
+       teammate of the shown face. Restores to the full card once the viewport
+       widens (isNarrow flips false). -->
   <button
-    v-if="allDone"
-    class="teammate-card collapsed"
-    type="button"
-    title="所有 teammate 已完成 — 点击展开"
-    @click="onCollapsedClick"
-  >
-    <span class="collapsed-label">Team · 已完成</span>
-  </button>
-  <!-- Narrow-screen collapsed pill: at least one teammate exists and not all
-       are retired, but the viewport is ≤600px. Replace the multi-row card
-       with a single-line `TEAM (x)` pill (x = active/non-retired count) so
-       the panel hugs the top-right with minimal horizontal footprint. Click
-       opens the drawer on the first active teammate. Restores to the full
-       card once the viewport widens (isNarrow flips false). -->
-  <button
-    v-else-if="teammates.length > 0 && isNarrow"
+    v-if="grouped.all.length > 0 && isNarrow"
     class="teammate-card narrow-pill"
     type="button"
-    :title="`TEAM (${activeCount}) — 点击展开`"
+    :title="`TEAM (${active.length})${retired.length ? ` · 已完成 ${retired.length}` : ''} — 点击展开`"
     @click="onNarrowClick"
   >
-    <span class="narrow-pill-label">TEAM ({{ activeCount }})</span>
+    <span class="narrow-pill-label">TEAM ({{ active.length }})</span>
   </button>
-  <!-- Full card: at least one teammate is NOT retired, wide screen. -->
-  <div class="teammate-card" v-else-if="teammates.length > 0">
-    <div class="card-title">Team</div>
-    <button
-      v-for="t in teammates"
-      :key="t.name"
-      class="teammate-row"
-      :class="{ retired: t.done }"
-      type="button"
-      :title="t.done ? `${t.name} 已完成 — Open ${t.name}'s message timeline` : `Open ${t.name}'s message timeline`"
-      @click="onClick(t.name)"
+  <!-- Full card (wide screens, at least one teammate). The header is a tab
+       strip only when something sits behind the front face; with no retirement
+       list it is the plain title, so the panel stays visually unchanged until
+       there is a back face to offer. -->
+  <div class="teammate-card" v-else-if="grouped.all.length > 0" ref="cardRef">
+    <div v-if="hasBackFace" class="card-tabs" role="tablist" aria-label="Team faces" @keydown="onTabKeydown">
+      <button
+        id="team-tab-active"
+        class="card-tab"
+        type="button"
+        role="tab"
+        :aria-selected="face === 'active'"
+        aria-controls="team-face"
+        @click="setFace('active')"
+      >
+        {{ active.length }} 活跃
+      </button>
+      <button
+        id="team-tab-retired"
+        class="card-tab"
+        type="button"
+        role="tab"
+        :aria-selected="face === 'retired'"
+        aria-controls="team-face"
+        @click="setFace('retired')"
+      >
+        {{ retired.length }} 完成
+      </button>
+    </div>
+    <div v-else class="card-title">Team</div>
+    <!-- One list for both faces: only the middle cell differs, so the row
+         markup exists once. -->
+    <div
+      id="team-face"
+      class="card-face"
+      :role="hasBackFace ? 'tabpanel' : undefined"
+      :aria-labelledby="hasBackFace ? `team-tab-${face}` : undefined"
     >
-      <span class="row-name">@{{ t.name }}</span>
-      <span class="row-count-pill" :class="{ 'is-done': t.done }">
-        <template v-if="t.done">✓ {{ t.count }}</template>
-        <template v-else>{{ t.count }}</template>
-      </span>
-      <span class="row-tool">{{ t.done ? 'done' : t.currentTool }}</span>
-      <span class="row-time" v-if="t.lastTime">{{ t.lastTime }}</span>
-    </button>
+      <button
+        v-for="t in visible"
+        :key="t.name"
+        class="teammate-row"
+        :class="{ retired: t.done }"
+        type="button"
+        :title="t.done ? `${t.name} 已完成 — Open ${t.name}'s message timeline` : `Open ${t.name}'s message timeline`"
+        @click="onClick(t.name)"
+      >
+        <span class="row-name">@{{ t.name }}</span>
+        <span class="row-count-pill" :class="{ 'is-done': t.done, 'is-failed': t.failed }">
+          <template v-if="t.failed">✗ {{ t.count }}</template>
+          <template v-else-if="t.done">✓ {{ t.count }}</template>
+          <template v-else>{{ t.count }}</template>
+        </span>
+        <span class="row-tool" :class="{ 'is-failed': t.failed }">{{
+          t.failed ? '异常退出' : t.done ? '已完成' : t.currentTool
+        }}</span>
+        <span class="row-time" v-if="rowTime(t)">{{ rowTime(t) }}</span>
+      </button>
+      <div v-if="visible.length === 0" class="card-empty">
+        <template v-if="face === 'active'">
+          暂无进行中的 teammate
+          <button v-if="hasBackFace" class="empty-link" type="button" @click="setFace('retired')">
+            查看已完成 ({{ retired.length }})
+          </button>
+        </template>
+        <template v-else>暂无已完成的 teammate</template>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -264,14 +282,80 @@ function onNarrowClick(): void {
   flex-direction: column;
   gap: 2px;
 }
-.card-title {
+/* Header when there is no back face: the plain title. */
+.card-title,
+.card-tabs {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-status-btn);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   padding: 0 4px 4px;
-  border-bottom: 1px solid var(--border-color);
+  /* A hairline that is visible on the card's DARK surface in BOTH themes.
+     --border-color is tuned for the page background: it reads as a highlight
+     on the light theme's near-black card (10.3:1) and vanishes on the dark
+     theme's navy card (1.1:1). A tint of the retired-name token measures
+     ~1.5:1 in both, which is a separating rule rather than a lit edge. */
+  border-bottom: 1px solid color-mix(in srgb, var(--team-retired-name) 20%, transparent);
+}
+/* Tab strip: one segment per face. Rendered only when a retirement list
+   exists, so the panel is unchanged until there is a back face to offer. */
+.card-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 0 4px;
+}
+.card-tab {
+  flex: 1 1 auto;
+  /* Per-segment floor: at N≥10 a two-digit count must not reflow the strip
+     and shift the selected underline. */
+  min-width: 64px;
+  padding: 2px 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-status-btn);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color 0.12s,
+    border-color 0.12s;
+}
+.card-tab:hover {
+  color: var(--text-status);
+}
+.card-tab[aria-selected='true'] {
+  color: var(--text-status);
+  border-bottom-color: var(--accent);
+}
+/* The rows of the shown face. One list for both faces — only the middle
+   cell differs — so a face switch is a content swap in a fixed footprint. */
+.card-face {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.card-empty {
+  padding: 8px 4px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--team-retired-meta);
+  text-align: center;
+}
+.empty-link {
+  display: block;
+  margin: 4px auto 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--team-retired-name);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .teammate-row {
   /* Four-corner layout via a 2×2 grid:
@@ -347,11 +431,21 @@ function onNarrowClick(): void {
   line-height: 1.6;
   white-space: nowrap;
 }
+/* Retired count pill: tinted from the name token instead of the solid track
+   the active pill uses, so the two pills differ in texture, not only hue. The
+   mix anchors on --bg-status (opaque) rather than `transparent`, so the track
+   survives the row hover instead of dissolving behind it. */
 .row-count-pill.is-done {
-  color: #5cdbd3;
+  color: var(--team-retired-name);
+  background: color-mix(in srgb, var(--team-retired-name) 16%, var(--bg-status));
 }
-/* Bottom-left: tool tag from the most recent message. Dims to 11px as a
-   sub-detail under the name line. */
+/* Crash (异常退出): the only place amber appears in the card. */
+.row-count-pill.is-failed {
+  color: var(--team-retired-alert);
+  background: color-mix(in srgb, var(--team-retired-alert) 16%, var(--bg-status));
+}
+/* Bottom-left: tool tag from the most recent message, or the retirement
+   state once the teammate has exited. */
 .row-tool {
   color: #ffd666;
   font-size: 11px;
@@ -359,26 +453,38 @@ function onNarrowClick(): void {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Bottom-right: last-message time (HH:mm:ss). Dims to 11px to match the
-   tool line. */
+.row-tool.is-failed {
+  color: var(--team-retired-alert);
+}
+/* Bottom-right: last-message time (HH:mm:ss), dimmed to match the tool line.
+   No `opacity` here — an opacity dim is exactly what dropped retired rows
+   below AA before; the explicit meta token is the dimmer. */
 .row-time {
   justify-self: end;
   color: var(--text-status-btn);
   font-size: 11px;
   white-space: nowrap;
-  opacity: 0.75;
 }
-.teammate-row.retired {
-  opacity: 0.6;
+/* A retired row: desaturated name + meta instead of `opacity`. Dimming the
+   whole row took the count pill and the timestamp below AA with it, and left
+   nothing legible at 11px. Hover PRESSES DEEPER (the darker button surface)
+   rather than lighting up, which reads as an archive row rather than an
+   invitation back. */
+.teammate-row.retired .row-name {
+  color: var(--team-retired-name);
 }
-/* Narrow-screen collapsed pill: the viewport is ≤600px (the codebase-wide
-   phone-width breakpoint) and at least one teammate is still active. The
-   multi-row card is too wide for a phone, so the panel narrows to a
-   single-line `TEAM (x)` pill hugging the top-right — just a compact,
-   clickable tab that opens the drawer. Distinct from the allDone
-   `.collapsed` pill (which fires regardless of viewport once every
-   teammate retires). Restores to the full multi-row card when the viewport
-   widens past the breakpoint. */
+.teammate-row.retired .row-tool,
+.teammate-row.retired .row-time {
+  color: var(--team-retired-meta);
+}
+.teammate-row.retired:hover {
+  background: var(--bg-status-btn);
+}
+/* Narrow-screen pill: the viewport is ≤600px (the codebase-wide phone-width
+   breakpoint), where neither the multi-row card nor a two-segment tab strip
+   fits. A single-line `TEAM (x)` pill hugging the top-right opens the drawer
+   on the first teammate of the shown face. Restores to the full card once the
+   viewport widens past the breakpoint. */
 .teammate-card.narrow-pill {
   width: auto;
   padding: 4px 10px;
@@ -398,28 +504,6 @@ function onNarrowClick(): void {
   color: var(--text-status-btn);
   font-weight: 600;
   letter-spacing: 0.3px;
-  white-space: nowrap;
-}
-/* Collapsed card: every teammate has retired. The card becomes a thin,
-   semi-transparent pill hugging the top-right edge — just enough of a
-   trigger to reopen the drawer. It stays clickable (button element) and
-   restores to the full card once a teammate re-activates or a new one
-   appears (allDone flips false). */
-.teammate-card.collapsed {
-  width: auto;
-  padding: 4px 10px;
-  opacity: 0.45;
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-  font-size: 11px;
-  border: none;
-  cursor: pointer;
-  transition: opacity 0.18s;
-}
-.teammate-card.collapsed:hover {
-  opacity: 0.8;
-}
-.collapsed-label {
-  color: var(--text-status-btn);
   white-space: nowrap;
 }
 </style>

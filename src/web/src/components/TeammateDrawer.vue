@@ -22,6 +22,7 @@ import type { ComponentPublicInstance } from 'vue';
 import MarkdownIt from 'markdown-it';
 import type { ChatMessage } from '../types';
 import { backslashPolicy } from '../backslash-policy';
+import { groupTeammates, toolTag, formatTime, type TeammateSummary } from '../teammate-groups';
 
 const props = defineProps<{
   teammateMessages: ChatMessage[];
@@ -30,60 +31,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
 
-interface TeammateGroup {
-  name: string;
-  count: number;
-  currentTool: string;
-  messages: ChatMessage[];
-  /** True when this teammate's last message is the exit notice (toolTag
-   *  'exit'), i.e. the teammate has "retired". A newer non-exit message
-   *  (re-activation) flips this back to false. Drives the "已完成" badge in
-   *  the accordion header and the TeammateCard collapse logic. */
-  done: boolean;
-}
-
-function teammateName(label: string | undefined): string | null {
-  if (!label || !label.startsWith('@')) return null;
-  const rest = label.slice(1);
-  const slashIdx = rest.indexOf('/');
-  return slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-}
-
-function toolTag(label: string | undefined): string | null {
-  if (!label || !label.startsWith('@')) return null;
-  const rest = label.slice(1);
-  const slashIdx = rest.indexOf('/');
-  return slashIdx >= 0 ? rest.slice(slashIdx + 1) : null;
-}
-
-/** Group teammate messages by teammate name, preserving first-seen order. */
-const groups = computed<TeammateGroup[]>(() => {
-  const order: string[] = [];
-  const messagesMap = new Map<string, ChatMessage[]>();
-  const lastTool = new Map<string, string>();
-  for (const m of props.teammateMessages) {
-    const name = teammateName(m.label);
-    if (!name) continue;
-    if (!messagesMap.has(name)) {
-      order.push(name);
-      messagesMap.set(name, []);
-    }
-    messagesMap.get(name)!.push(m);
-    const tool = toolTag(m.label);
-    lastTool.set(name, tool ?? '—');
-  }
-  return order.map((name) => {
-    const msgs = messagesMap.get(name) ?? [];
-    const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-    return {
-      name,
-      count: msgs.length,
-      currentTool: lastTool.get(name) ?? '—',
-      messages: msgs,
-      done: last !== null ? toolTag(last.label) === 'exit' : false
-    };
-  });
-});
+/**
+ * Every teammate, in first-seen order. Grouping, the retirement rule and the
+ * label parsers live in ../teammate-groups.ts, shared with TeammateCard — the
+ * drawer does not re-derive "who is retired", it reads the same projection.
+ * `done` / `failed` drive the 已完成 badge and the crashed-row tint.
+ */
+const groups = computed<TeammateSummary[]>(() => groupTeammates(props.teammateMessages).all);
 
 // Expanded accordions — a Set of teammate names. Initialized from
 // initiallyExpanded (or the first teammate) on open.
@@ -178,7 +132,7 @@ function toolPrefix(m: ChatMessage): string {
 }
 
 function timeStr(m: ChatMessage): string {
-  return m.timestamp ? new Date(m.timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '';
+  return formatTime(m.timestamp);
 }
 
 // Auto-scroll the body of an expanded accordion to the bottom when new
@@ -542,10 +496,12 @@ const drawerStyle = computed(() => (drawerWidth.value > 0 ? { width: `${drawerWi
   color: var(--accent-text);
   background: color-mix(in srgb, var(--accent) 70%, transparent);
 }
-/* Dim a retired teammate's header slightly so the done state is scannable
-   at a glance without obscuring the tool line. */
-.accordion-header.done {
-  opacity: 0.78;
+/* A retired teammate's header keeps its full text contrast; `done` is
+   signalled by the 已完成 badge and by the desaturated name token, never by
+   opacity. Opacity dims the badge, the count and the tool line together — the
+   row would lose its scannability exactly where the reader needs it. */
+.accordion-header.done .acc-name {
+  color: var(--team-retired-name);
 }
 /* Expanded accordion body: fills the accordion's flex-grown height and
    scrolls internally. min-height:0 lets the flex item shrink so the body

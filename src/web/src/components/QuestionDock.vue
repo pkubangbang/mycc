@@ -14,8 +14,9 @@ import ModalShell from './common/ModalShell.vue';
  * (`CardItem`) answered through `card-response`, or it is invalidated in auto
  * mode. The two surfaces therefore never compete for the user's attention.
  *
- * SHAPE: a single dock LINE pinned above the composer, plus an answer DIALOG.
- * The line states the current entry (who, one-line brief, counter); the dialog
+ * SHAPE: ONE full-width rectangle pinned above the composer — an icon, the
+ * sender, a one-line brief, and (when the queue holds more than one) a "next
+ * question" control — and clicking the rectangle opens the answer DIALOG that
  * carries the textarea. A queue of N questions therefore occupies one row, not
  * N cards — the composer keeps its room.
  *
@@ -151,27 +152,37 @@ function onDialogClose(): void {
 </script>
 
 <template>
-  <!-- One line, always pinned above the composer while anything is pending. -->
-  <div v-if="entries.length > 0" class="question-dock" role="region" aria-label="pending questions">
-    <button class="dock-strip" type="button" :title="current!.query" @click="openDialog">
-      <span class="dock-icon" aria-hidden="true">⚠</span>
-      <span class="dock-count">{{ entries.length }}</span>
-      <span class="dock-who">@{{ current!.sender }}</span>
-      <span class="dock-brief">{{ brief(current!.query) }}</span>
-      <span class="dock-index">{{ currentIndex + 1 }}/{{ entries.length }}</span>
-      <!-- Separate control: cycles the queue without opening the dialog, so a
-           click meant to "answer the other one" does not first open this one. -->
-      <span
-        v-if="entries.length > 1"
-        class="dock-next"
-        role="button"
-        tabindex="0"
-        aria-label="next question"
-        @click.stop="cycle(1)"
-        @keydown.enter.stop.prevent="cycle(1)"
-        @keydown.space.stop.prevent="cycle(1)"
-        >›</span
-      >
+  <!-- THE dock: one full-width coloured rectangle, always pinned above the
+       composer while anything is pending. There is no wrapper row — this
+       element IS both the layout row and the only surface, so the strip can
+       never be a card inside a card. -->
+  <div
+    v-if="entries.length > 0"
+    class="dock-strip"
+    role="button"
+    tabindex="0"
+    aria-label="pending questions"
+    :title="current!.query"
+    @click="openDialog"
+    @keydown.enter.stop.prevent="openDialog"
+    @keydown.space.stop.prevent="openDialog"
+  >
+    <span class="dock-icon" aria-hidden="true">?</span>
+    <span class="dock-who">@{{ current!.sender }}</span>
+    <span class="dock-brief">{{ brief(current!.query) }}</span>
+    <span class="dock-count">{{ entries.length }}</span>
+    <!-- "next question": its own control inside the rectangle. A real button so
+         it is keyboard-reachable; it stops the click from opening the dialog
+         for the question the user is trying to skip. -->
+    <button
+      v-if="entries.length > 1"
+      class="dock-next"
+      type="button"
+      aria-label="next question"
+      title="next question"
+      @click.stop="cycle(1)"
+    >
+      ›
     </button>
   </div>
 
@@ -220,29 +231,26 @@ function onDialogClose(): void {
 </template>
 
 <style scoped>
-.question-dock {
-  /* A sibling of the composer, NOT a child of the scrollable chat log: the
-     pending answer is visible regardless of the transcript's scroll position. */
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 6px 16px 0;
-}
+/* ONE element, ONE surface. `.dock-strip` is simultaneously the layout row
+   pinned above the composer and the coloured rectangle itself: icon, sender,
+   brief, count and the optional "next question" control live directly in it.
+   No wrapper row exists, so the strip can never read as a card inside a card,
+   and no rule sits between it and the composer below (the seam is gone by
+   construction). */
 .dock-strip {
-  width: 100%;
-  max-width: 80%;
+  flex: 0 0 auto;
   box-sizing: border-box;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 6px;
-  /* One line, fixed height: the queue's length does not change the dock's
-     footprint. */
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 8px;
+  /* One line, fixed height: the queue's length does not change the footprint. */
+  min-height: 34px;
+  padding: 0 16px;
+  /* Square edges: it is a band of the composer, not a floating card. */
+  border-radius: 0;
   background: var(--bubble-warn-bg);
-  border: 1px solid var(--bubble-warn-border);
+  border-bottom: 1px solid var(--bubble-warn-border);
   color: var(--text-primary);
   font: inherit;
   font-size: 12px;
@@ -250,22 +258,40 @@ function onDialogClose(): void {
   cursor: pointer;
 }
 .dock-strip:hover {
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--bubble-warn-bg) 88%, #d97706);
+}
+.dock-strip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .dock-icon {
-  color: #d97706;
-  font-weight: 700;
+  /* The strip's leading mark: a question glyph, not a warning — the amber
+     surface already says "pending", and an alert triangle on every queued
+     question read as an error banner. */
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #d97706;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
 }
 .dock-count {
   flex-shrink: 0;
   min-width: 16px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 8px;
-  background: #d97706;
-  color: #fff;
+  background: color-mix(in srgb, #d97706 18%, transparent);
+  color: #b45309;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   text-align: center;
+  line-height: 16px;
 }
 .dock-who {
   flex-shrink: 0;
@@ -281,22 +307,28 @@ function onDialogClose(): void {
   text-overflow: ellipsis;
   color: var(--text-primary);
 }
-.dock-index {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
 .dock-next {
+  /* "next question": its own control INSIDE the rectangle. A real button so it
+     is keyboard-reachable; it stops the click from opening the dialog. */
   flex-shrink: 0;
-  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
   border-radius: 4px;
+  background: transparent;
   color: var(--text-muted);
+  font: inherit;
   font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
 .dock-next:hover {
   color: var(--accent);
+  background: color-mix(in srgb, #d97706 12%, transparent);
 }
 
 /* ── dialog body ── */

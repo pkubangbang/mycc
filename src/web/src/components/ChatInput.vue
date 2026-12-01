@@ -655,21 +655,27 @@ function fmtTime(at: number): string {
      template and shifted every following row by one, which made the visible
      edge disagree with `--band-h`. */
   flex: 0 0 auto;
+  /* The visible bar is the shell's OWN top rule — see .chat-input above. One
+     rule for the top edge; a painted bar here draws a SECOND line under the
+     question strip (a seam inside the composer), and the -3px pull makes it
+     dip below the strip's rounded corner. The transparent padding is the drag
+     target only. */
   position: relative;
   height: 2px;
   margin: -3px 0 0;
   padding: 3px 0;
   cursor: row-resize;
-  background: var(--border-color);
+  background: transparent;
   z-index: 5;
-  transition: background 0.15s;
   touch-action: none;
   -webkit-touch-callout: none;
   user-select: none;
 }
 .input-resize-handle:hover,
 .input-resize-handle:active {
-  background: var(--accent);
+  /* The handle only signals grab-ability (the row-resize cursor); painting it
+     on hover re-creates the seam under the question strip. */
+  cursor: row-resize;
 }
 /* Transient toast shown when the user clicks the lightning bolt while
    already in auto mode. Floats above the composer, auto-clears in 2.5s. */

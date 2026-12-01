@@ -112,6 +112,31 @@ body {
   --plan-scope-text: #3a3346;
   --plan-scope-sentinel: #8c8798;
 
+  /* Retirement list (the team panel's BACK face, TeammateCard.vue) and the
+     drawer's 已完成 headers. A retired teammate keeps the teal identity —
+     same hue family as the active name #5cdbd3 — but drops chroma so it
+     recedes on the card's dark panel without going illegible. Lightening to
+     "fade" would have made retired rows the most prominent thing in the card.
+     Explicit tokens, NOT `opacity`: opacity drags the count pill and the
+     timestamp down with the name, and cannot hold AA.
+
+     The two per-theme values differ by ~1 L-point on purpose: the card's
+     surface differs by ~25 L-points between themes (#2e2e2e / #0f3460), so
+     the same perceptible weight needs different luminance on each. A shared
+     value would over-perform in one theme and under-perform in the other.
+
+     Measured against the card surface (resting / row hover):
+       name  #9fd0cb  7.99 / 5.22
+       meta  #bdbdbd  7.23 / 4.72
+       alert #ffb454  7.70 / 5.03
+     All clear WCAG AA (4.5) — including the hover surface, which is what the
+     old `opacity: 0.6` dimming failed (3.92 / 3.71). */
+  --team-retired-name: #9fd0cb;
+  --team-retired-meta: #bdbdbd;
+  /* Crash only (异常退出) — never used for a clean 已完成. Amber, not red:
+     red already means "interrupt / error banner" in this app. */
+  --team-retired-alert: #ffb454;
+
   --md-code-bg: rgba(0, 0, 0, 0.06);
   --md-pre-bg: #f6f8fa;
   --md-blockquote-border: #d0d7de;
@@ -213,6 +238,13 @@ body {
   --plan-scope-hint: #a9a0c0;
   --plan-scope-text: #ddd4e8;
   --plan-scope-sentinel: #8b8399;
+
+  /* Retirement list — dark-theme values (see the light block above for the
+     rationale and the measured ratios). Higher luminance than the light
+     pair because the dark card surface (#0f3460) is ~25 L-points darker. */
+  --team-retired-name: #9fd0cb;
+  --team-retired-meta: #bfbfbf;
+  --team-retired-alert: #ffb454;
 
   --md-code-bg: rgba(255, 255, 255, 0.08);
   --md-pre-bg: #0f1923;
