@@ -7,12 +7,18 @@
  *
  * The wait is MODE-AWARE (see stop.ts):
  *   - INTERACTIVE (auto off): STOP runs a BOUNDED wait
- *     (`reasons: ['all done','holding','mail','steering','timeout']`,
+ *     (`reasons: ['all done','failed','holding','mail','steering','timeout']`,
  *      `timeoutMs: 60_000`) and routes:
- *        · 'holding' / 'mail' / 'steering' → COLLECT (continue the turn —
- *          a teammate needs the lead to act; this is STOP's whole job)
- *        · 'timeout'                       → COLLECT + SYSTEM timeout note
- *        · 'esc' / 'all done'             → PROMPT
+ *        · 'mail' / 'steering' / 'failed' → COLLECT (a teammate needs the lead
+ *          to act; this is STOP's whole job)
+ *        · 'holding'                      → PROMPT (the lead cannot answer a
+ *          teammate's question — the question's answer surfaces are the
+ *          terminal Stage-B card and the webui dock, both at PROMPT. Routing
+ *          COLLECT here spun STOP→COLLECT→LLM→STOP forever because
+ *          handlePendingQuestions() drains pre-answered entries only.)
+ *          Exception: pending mail → COLLECT first (see the switch in stop.ts).
+ *        · 'timeout'                       → PROMPT + report
+ *        · 'esc' / 'all done'              → PROMPT
  *   - AUTO (auto on): STOP SKIPS the wait entirely and returns PROMPT. PROMPT
  *     then redirects to AWAIT, which owns the unbounded teammate-event wait.
  *     Skipping here is what prevents a still-working teammate's periodic mail
@@ -87,8 +93,8 @@ vi.mock('../../../loop/triologue.js', () => {
 
 // serve-registry is no longer imported by stop.ts (the steering check moved
 // into awaitTeammates). The mock remains harmless but is not exercised here;
-// the old getSteeringNotes/drainSteering stub entries were pruned when those
-// dead hub facades were removed (hub keeps pushSteer/resolveSteering only).
+// the hub keeps pushSteer/resolveSteering only, with no getSteeringNotes or
+// drainSteering facade to stub.
 vi.mock('../../../serve/serve-registry.js', () => ({
   getServeHub: vi.fn(() => ({
     isRunning: vi.fn(() => false)
@@ -190,21 +196,59 @@ describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {
     expect(result).toBe(AgentState.COLLECT);
   });
 
-  it('wakes on a teammate question (holding) and on steering, both → COLLECT', async () => {
-    for (const reason of ['holding', 'steering'] as const) {
-      vi.clearAllMocks();
-      const ctx = createMockContext({
-        team: {
-          listTeammates: vi.fn(() => [{ name: 'dev1', status: 'working' }]) as never,
-          awaitTeammates: vi.fn(async () => reason) as never
-        }
-      });
-      const env = createMockMachineEnv({ triologue });
-      env.ctx = ctx;
+  it('wakes on a teammate question (holding) and hands the turn back to PROMPT', async () => {
+    // The lead cannot answer a teammate's question, so continuing the turn is
+    // pure spin (handlePendingQuestions only drains pre-answered entries).
+    // PROMPT is where the question is projected (Stage-B card / webui dock).
+    const ctx = createMockContext({
+      team: {
+        listTeammates: vi.fn(() => [{ name: 'dev1', status: 'holding' }]) as never,
+        awaitTeammates: vi.fn(async () => 'holding' as const) as never
+      },
+      mail: { hasNewMails: vi.fn(() => false) } as never
+    });
+    const env = createMockMachineEnv({ triologue });
+    env.ctx = ctx;
 
-      const result = await handleStop(env, createTurnVars(), createChatData());
-      expect(result).toBe(AgentState.COLLECT);
-    }
+    const result = await handleStop(env, createTurnVars(), createChatData());
+
+    expect(result).toBe(AgentState.PROMPT);
+    // The turn ENDED, so the boundary helper ran.
+    expect(env.sequence.markPromptBoundary).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes holding → COLLECT only when mail is also pending', async () => {
+    // awaitTeammates reports 'holding' before 'mail', so without this tie-break
+    // a teammate's result would sit unread behind the prompt.
+    const awaitTeammates = vi.fn(async () => 'holding' as const);
+    const ctx = createMockContext({
+      team: {
+        listTeammates: vi.fn(() => [{ name: 'dev1', status: 'holding' }]) as never,
+        awaitTeammates: awaitTeammates as never
+      },
+      mail: { hasNewMails: vi.fn(() => true) } as never
+    });
+    const env = createMockMachineEnv({ triologue });
+    env.ctx = ctx;
+
+    const result = await handleStop(env, createTurnVars(), createChatData());
+
+    expect(result).toBe(AgentState.COLLECT);
+    expect(env.sequence.markPromptBoundary).not.toHaveBeenCalled();
+  });
+
+  it('wakes on steering and routes to COLLECT', async () => {
+    const ctx = createMockContext({
+      team: {
+        listTeammates: vi.fn(() => [{ name: 'dev1', status: 'working' }]) as never,
+        awaitTeammates: vi.fn(async () => 'steering' as const) as never
+      }
+    });
+    const env = createMockMachineEnv({ triologue });
+    env.ctx = ctx;
+
+    const result = await handleStop(env, createTurnVars(), createChatData());
+    expect(result).toBe(AgentState.COLLECT);
   });
 
   // ── reason routing: all done → PROMPT ──
@@ -311,9 +355,11 @@ describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {
       // Teammate events continue the turn.
       { reason: 'mail', state: 'COLLECT' },
       { reason: 'steering', state: 'COLLECT' },
-      { reason: 'holding', state: 'COLLECT' },
+      // 'holding' ENDS the turn like 'timeout': the lead has nothing to act
+      // on, and the question's answer surface lives at PROMPT.
+      { reason: 'holding', state: 'PROMPT' },
       // 'timeout' ENDS the turn: the 60s bound is what returns the prompt to
-      // the user. (It used to re-enter COLLECT and spin forever.)
+      // the user.
       { reason: 'timeout', state: 'PROMPT' }
     ];
 

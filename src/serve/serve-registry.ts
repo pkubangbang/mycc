@@ -125,8 +125,20 @@ export interface ServeHubLike {
 
   // ── card bridge ──
   broadcastCard(card: unknown): void;
-  waitForCardResponse(cardId: string): Promise<string | null>;
+  /**
+   * Wait for a card's answer. `askCard` registers the id as a LEAD-SIDE ASK
+   * (agent-io's blocking ask card) so `abortAskCards()` can cancel it on an
+   * ESC/interrupt; every other card settles on its own terms.
+   */
+  waitForCardResponse(cardId: string, opts?: { askCard?: boolean }): Promise<string | null>;
   submitCardResponse(cardId: string, value: string): void;
+  /**
+   * Cancel the outstanding lead-side ask cards, resolving each to `null` (the
+   * awaiting `ask()` maps that to its `onEsc` default). The seam an interrupt
+   * needs: a card ask is awaited inline by the tool that raised it, so it
+   * cannot linger across a neglection.
+   */
+  abortAskCards(): void;
 
   // ── steering (hub is the sole writer) ──
   pushSteer(text: string): void;

@@ -167,15 +167,13 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
       // the steer path. The answer also journals as a genuine user
       // submission so /history replay renders the right-side bubble (same
       // record kind as the terminal's triologue.user path).
-      // An EMPTY answer is legitimate and required: a `notice` ask (DOSQ
-      // edit-then-OK) and any ask whose onEnter is '' resolve to '' — the old
-      // `msg.answer !== ''` guard made those permanently unanswerable.
+      // An EMPTY answer is legitimate and required: a free-text question may
+      // resolve to '', so the frame must not gate on non-empty text.
+      // Lead-side asks are NOT routed here: they are blocking cards answered
+      // through `card-response` (see the arm above), never dock entries.
       if (typeof msg.id === 'number' && typeof msg.answer === 'string') {
         const center = getQuestionCenter();
-        const q = center
-          .peekQuestions()
-          .find((p) => p.id === msg.id);
-        const a = q ? undefined : center.peekAsks().find((p) => p.id === msg.id);
+        const q = center.get(msg.id);
         if (q) {
           // If Stage B is already waiting in the terminal, complete that
           // LineEditor with the dock answer too. The terminal path journals
@@ -184,12 +182,6 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
           if (!deliveredToTerminal) {
             hub.journalUserSubmission(`[answer to @${q.sender}] ${q.query}\n→ ${msg.answer}`, 'prompt');
           }
-        } else if (a) {
-          // Not a question → an ask-kind entry (bash-judge / git_commit /
-          // DOSQ…): settle its deferred promise. Journal it the same way so
-          // replay shows the answer bubble; the asker label replaces the
-          // sender label.
-          hub.journalUserSubmission(`[answer to ${a.asker}] ${a.query}\n→ ${msg.answer}`, 'prompt');
         }
         // Resolve AFTER journaling so the answer bubble precedes the queue
         // mutation's snapshot. An unknown id is an idempotent no-op.

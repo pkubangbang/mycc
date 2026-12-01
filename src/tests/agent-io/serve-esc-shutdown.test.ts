@@ -11,7 +11,6 @@ vi.mock('../../serve/serve-registry.js', () => ({
 }));
 
 import { agentIO } from '../../loop/agent-io.js';
-import { getQuestionCenter, resetQuestionCenter } from '../../loop/question-center.js';
 
 // `process.emit('message', ...)` is how the Coordinator delivers IPC to the
 // agent process, but Node's typed EventEmitter overload does not list
@@ -44,21 +43,18 @@ afterEach(() => {
   state.neglectedModeFlag = false;
   state.activeLineEditor = null;
   state.llmAbortController = null;
-  resetQuestionCenter();
 });
 
 describe('agentIO serve-mode ESC shutdown', () => {
-  it('settles pending dock asks with onEsc when Stop triggers neglection', async () => {
-    const { promise } = getQuestionCenter().registerAsk({
-      asker: 'bash-judge',
-      query: 'Commit? [y/N]',
-      options: { onEsc: 'n' }
-    });
+  it('aborts the outstanding lead-side ask card when Stop triggers neglection', () => {
+    // A lead ask is a BLOCKING card awaited inline by the tool that raised it,
+    // so an interrupt must cancel it or the tool can never return to STOP.
+    const abortAskCards = vi.fn();
+    vi.mocked(tryGetServeHub).mockReturnValue({ abortAskCards } as never);
 
     agentIO.triggerNeglection();
 
-    await expect(promise).resolves.toBe('n');
-    expect(getQuestionCenter().peekAsks()).toHaveLength(0);
+    expect(abortAskCards).toHaveBeenCalledOnce();
   });
 
   it('ignores a second ESC while graceful shutdown is pending even after isRunning flips false', async () => {
@@ -69,7 +65,8 @@ describe('agentIO serve-mode ESC shutdown', () => {
     const hub = {
       isRunning: vi.fn().mockReturnValueOnce(true).mockReturnValue(false),
       gracefulShutdown: vi.fn(() => shutdownPromise),
-      setAutoStateProvider: vi.fn()
+      setAutoStateProvider: vi.fn(),
+      abortAskCards: vi.fn()
     };
     vi.mocked(tryGetServeHub).mockReturnValue(hub as never);
 

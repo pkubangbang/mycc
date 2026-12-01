@@ -87,6 +87,12 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   // ── Card bridge — keyed resolvers for interactive cards ──
   private cardResolvers: Map<string, (value: string | null) => void> = new Map();
+  /**
+   * Card ids minted for a lead-side ASK (agent-io.ts `askViaCard`). Only these
+   * are cancelled by `abortAskCards()`; every other card (CrossroadCard,
+   * Retry) settles on its own terms.
+   */
+  private askCardIds: Set<string> = new Set();
 
   // ── Steering — owned by the loop-homed manager, NOT the hub ──
   // ServeHub is the sole WRITER (the only reader of the WS 'steer' frame);
@@ -461,10 +467,7 @@ export class ServeHub implements HubHandler, ServeHubLike {
       if (!this.isRunning()) return;
       this.clients.broadcastBespoke('question-state', {
         questionRevision: snapshot.revision,
-        questions: snapshot.questions,
-        // Ask entries ride the SAME frame (no new frame types): the dock
-        // renders them like questions — asker label + query + answer dialog.
-        asks: snapshot.asks
+        questions: snapshot.questions
       });
     });
   }
@@ -531,6 +534,7 @@ export class ServeHub implements HubHandler, ServeHubLike {
       disconnectTimer: this.disconnectTimer,
       isRunning: () => this.running,
       replayConnectionState: (ws) => this.replayConnectionState(ws),
+      abortAskCards: () => this.abortAskCards(),
       recordInboundFrame: (rawText) => this.recordInboundFrame(rawText),
       clearPendingDiagFrame: () => this.diagnostics.clearPending(),
       dispatch: (ws, rawText) => handleWsMessage(this, ws, rawText)
@@ -551,8 +555,7 @@ export class ServeHub implements HubHandler, ServeHubLike {
         JSON.stringify({
           type: 'question-state',
           questionRevision: questions.revision,
-          questions: questions.questions,
-          asks: questions.asks
+          questions: questions.questions
         })
       );
     } catch {
@@ -650,9 +653,11 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   /** Resolve blocked waitForInput() with null + clear all card resolvers. */
   abortInput(): void {
-    // Shared cancellation seam for shutdown and /clear. Deferred dock asks
-    // use the same onEsc fallback as aborted serve cards.
-    getQuestionCenter().flushAsks();
+    // Shared cancellation seam for shutdown, /clear and stop. The lead-side ask
+    // card is awaited inline by the tool that raised it, so it is settled by
+    // the resolver loop below. `abortAskCards()` runs FIRST so the ask-card
+    // bookkeeping is dropped before the resolvers are wiped.
+    this.abortAskCards();
     if (this.inputResolver) {
       this.inputResolver(null);
     }
@@ -746,13 +751,34 @@ export class ServeHub implements HubHandler, ServeHubLike {
   }
 
   /** Block until a matching card-response arrives or stop() aborts with null. */
-  waitForCardResponse(cardId: string): Promise<string | null> {
+  waitForCardResponse(cardId: string, opts?: { askCard?: boolean }): Promise<string | null> {
     return new Promise((resolve) => {
+      if (opts?.askCard) this.askCardIds.add(cardId);
       this.cardResolvers.set(cardId, (value: string | null) => {
         this.cardResolvers.delete(cardId);
+        this.askCardIds.delete(cardId);
         resolve(value);
       });
     });
+  }
+
+  /**
+   * Cancel the outstanding ask cards — an ESC/interrupt seam for lead-side asks
+   * (agent-io.ts `triggerNeglection`). A lead ask is a BLOCKING card, so an
+   * interrupt must settle it; otherwise the tool that raised the ask can never
+   * return to STOP. Resolves each with null, which the ask() caller maps to its
+   * `onEsc` default — the same "stop waiting" answer `abortInput()` gives.
+   *
+   * Cards minted for other purposes (CrossroadCard, Retry) are untouched: their
+   * ids are not in this set.
+   */
+  abortAskCards(): void {
+    if (this.askCardIds.size === 0) return;
+    for (const cardId of this.askCardIds) {
+      const resolver = this.cardResolvers.get(cardId);
+      if (resolver) resolver(null);
+    }
+    this.askCardIds.clear();
   }
 
   /** Resolve a pending card response (stale/duplicate ids silently drop). */

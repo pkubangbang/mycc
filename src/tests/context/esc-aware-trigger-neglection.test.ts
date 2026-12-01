@@ -73,7 +73,10 @@ vi.mock('../../serve/serve-registry.js', () => {
     setAutoStateProvider: () => {},
     isInputBlocked: () => false,
     gracefulShutdown: () => Promise.resolve(),
-    onWrapUpSettled: () => {}
+    onWrapUpSettled: () => {},
+    // The interrupt seam settles outstanding lead-side ask cards; the stub must
+    // implement it or triggerNeglection throws (a stub gap, not a no-op).
+    abortAskCards: () => {}
   };
   // The lazy-serve refactor: shared/boot call sites now use the null-safe
   // tryGetServeHub() (getServeHub() throws until the serve layer is loaded)

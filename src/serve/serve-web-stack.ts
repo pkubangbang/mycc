@@ -288,7 +288,6 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
         // pending-question queue (see question-center.ts header).
         questionRevision: questions.revision,
         questionBuffer: questions.questions,
-        askBuffer: questions.asks,
         isRunning: host.agentRunning()
       });
       res.status(200).set({ 'Content-Type': 'application/json' }).end(payload);

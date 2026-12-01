@@ -1,10 +1,14 @@
 /**
- * Empty-answer resolution on the `question-answer` frame.
+ * `question-answer` frame — teammate questions only.
  *
- * A `notice` ask (DOSQ edit-then-OK) and any ask whose onEnter is '' have the
- * EMPTY string as their correct answer. The frame used to reject '' outright
- * (`msg.answer !== ''`), which made those asks permanently unanswerable while a
- * browser was attached — the agent hung with a visible-but-dead card.
+ * The dock answers QUEUED TEAMMATE QUESTIONS; a lead-side ask is never in the
+ * queue (docs/question-dock-prototype.md §3.4), so an `answer` carrying an
+ * empty string is a legitimate question answer (a free-text question whose
+ * correct answer is blank) and must reach the center — the frame must never
+ * gate on non-empty text.
+ *
+ * Lead-side asks answer through `card-response` instead (see
+ * serve-ws-handler.ts), so this frame must NOT try to settle them.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { WebSocket } from 'ws';
@@ -32,48 +36,40 @@ describe('question-answer frame', () => {
     resetQuestionCenter();
   });
 
-  it('resolves a notice ask with the empty answer', async () => {
+  it('answers a queued question with the empty string', () => {
     const center = getQuestionCenter();
-    const { promise } = center.registerAsk({
-      asker: 'lead',
-      query: 'Edit the DOSQ file if needed, save and close, then click OK to continue',
-      options: { onEsc: '', onEnter: '' },
-      kind: 'notice',
-      choices: [{ label: 'OK', value: '', isDefault: true }],
-      allowEmpty: true
-    });
+    const responder = vi.fn();
+    center.setResponder(responder);
+    const q = center.enqueue({ sender: 'tm1', reqId: 5, query: 'Which branch?' });
 
-    handleWsMessage(makeHub(), {} as WebSocket, JSON.stringify({ type: 'question-answer', id: 1, answer: '' }));
+    handleWsMessage(makeHub(), {} as WebSocket, JSON.stringify({ type: 'question-answer', id: q.id, answer: '' }));
 
-    await expect(promise).resolves.toBe('');
-    expect(center.peekAsks()).toHaveLength(0);
+    expect(responder).toHaveBeenCalledWith(q.id, 'tm1', 5, '');
+    expect(center.count()).toBe(0);
   });
 
-  it('resolves a plain choice ask with a non-empty answer', async () => {
+  it('answers a queued question with a non-empty answer', () => {
     const center = getQuestionCenter();
-    const { promise } = center.registerAsk({
-      asker: 'lead',
-      query: 'Proceed? [y/N]',
-      options: { onEsc: 'n' },
-      kind: 'choice',
-      choices: [
-        { label: 'Yes', value: 'y' },
-        { label: 'No', value: 'n', isDefault: true }
-      ]
-    });
+    const responder = vi.fn();
+    center.setResponder(responder);
+    const q = center.enqueue({ sender: 'tm1', reqId: 5, query: 'Proceed? [y/N]' });
 
-    handleWsMessage(makeHub(), {} as WebSocket, JSON.stringify({ type: 'question-answer', id: 1, answer: 'y' }));
+    handleWsMessage(makeHub(), {} as WebSocket, JSON.stringify({ type: 'question-answer', id: q.id, answer: 'y' }));
 
-    await expect(promise).resolves.toBe('y');
+    expect(responder).toHaveBeenCalledWith(q.id, 'tm1', 5, 'y');
+    expect(center.count()).toBe(0);
   });
 
   it('a stale id is an idempotent no-op (no throw, queue untouched)', () => {
     const center = getQuestionCenter();
-    center.registerAsk({ asker: 'lead', query: 'Q?', options: { onEsc: 'n' } });
+    const responder = vi.fn();
+    center.setResponder(responder);
+    center.enqueue({ sender: 'tm1', reqId: 5, query: 'Q?' });
 
     expect(() =>
       handleWsMessage(makeHub(), {} as WebSocket, JSON.stringify({ type: 'question-answer', id: 999, answer: 'x' }))
     ).not.toThrow();
-    expect(center.peekAsks()).toHaveLength(1);
+    expect(responder).not.toHaveBeenCalled();
+    expect(center.count()).toBe(1);
   });
 });

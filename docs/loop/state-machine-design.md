@@ -18,8 +18,8 @@ The original `src/loop/agent-loop.ts` has been removed; the state machine in `sr
 | **llm** | Auto-compact (proactive via `needsCompact()` or deferred via `pass.deferredCompact`). Build system prompt, call `retryChat` with internal retry loop, handle abort. Crossroad detection (turning words → truncate + generate alternative continuation). Records a successful LLM stage (`recordLlmSuccess()` increments the streak — a pure counter; it does NOT engage auto mode). | `src/loop/states/llm.ts` |
 | **hook** | Augment tool calls with metadata. Evaluate hook conditions. Inject, replace, or block tool calls. Handle the plan-scope brief reflection. Crossroad continuation injection. Handle deferred compact requests (sets `pass.deferredCompact`, actual compact runs at LLM stage). Branch to `tool` or `stop`. | `src/loop/states/hook.ts` |
 | **tool** | Execute tool calls sequentially. Handle ESC interruption, hook blocking, sequence tracking, ResultTooLargeError, confusion scoring (semantic duplication via embedding similarity, error results), keyword extraction from brief messages. | `src/loop/states/tool.ts` |
-| **stop** | Handle the no-tool-call case. Neglected mode wrap-up (ESC during LLM → display final response, exit auto mode if on). Await teammates (if any). Always transitions to `prompt` — PROMPT is the single decision point for the auto-redirect. | `src/loop/states/stop.ts` |
-| **wait** | Autonomous-mode block. Replaces prompting when auto mode is on. Blocks for an external event — new mail, a teammate state change (holding/working), or a webui steering note — then transitions to `collect`. ESC (or a programmatic `setAuto(false)`) exits auto mode and returns to `prompt`. Polls every 1s. | `src/loop/states/await.ts` |
+| **stop** | Handle the no-tool-call case. Neglected mode wrap-up (ESC during LLM → display final response, exit auto mode if on). Await teammates (if any): teammate mail / steering / a CRASH return to `collect`; a teammate block on a question (`holding`) and the 60s wait bound return to `prompt`, because the question's answer surfaces (terminal Stage-B card, webui dock) only exist at PROMPT. | `src/loop/states/stop.ts` |
+| **wait** | Autonomous-mode block. Replaces prompting when auto mode is on. Blocks for an external event — new mail, a teammate state change (holding/working), or a webui steering note — then transitions to `collect`. `holding` here is a transient child state, not a queued question: in auto mode a teammate's question is settled at IPC intake with its `onEsc` default and never enqueues, so the wake is bounded. ESC (or a programmatic `setAuto(false)`) exits auto mode and returns to `prompt`. Polls every 1s. | `src/loop/states/await.ts` |
 
 ## Data Tiers
 
@@ -67,9 +67,11 @@ type StateHandler = (
 | hook | crossroad continuation | collect |
 | tool | all executed | collect |
 | tool | ESC interrupt | prompt |
-| stop | got question / new mail | collect |
-| stop | timeout | collect |
-| stop | all done / no teammates | prompt (always — PROMPT decides the auto-redirect) |
+| stop | new mail / steering / teammate crashed | collect |
+| stop | teammate blocked on a question (`holding`), no new mail | prompt (the answer surfaces live at PROMPT) |
+| stop | holding with new mail also pending | collect (drain the mailbox first, then prompt) |
+| stop | wait bound reached (60s) | prompt |
+| stop | all done / no teammates / ESC | prompt (PROMPT decides the auto-redirect) |
 | wait | event arrived (mail / teammate / steering) | collect |
 | wait | ESC / programmatic auto-off | prompt |
 
@@ -123,7 +125,7 @@ src/loop/states/collect.ts      — handleCollect
 src/loop/states/llm.ts          — handleLlm
 src/loop/states/hook.ts         — handleHook
 src/loop/states/tool.ts         — handleTool
-src/loop/states/stop.ts         — handleStop (always → PROMPT)
+src/loop/states/stop.ts         — handleStop (COLLECT for actionable teammate events, PROMPT otherwise)
 src/loop/states/await.ts         — handleWait (autonomous-mode block)
 ```
 
@@ -155,5 +157,6 @@ src/loop/states/await.ts         — handleWait (autonomous-mode block)
 | deferred messages | tool | `tool.ts` |
 | confusion scoring (semantic duplication) | tool | `tool.ts` |
 | awaitTeam + timeout | stop | `stop.ts` |
+| teammate question intake (auto-mode invalidation) | — (IPC intake) | `team.ts` |
 | neglected wrap-up | stop | `stop.ts` |
 | auto-mode block | wait | `await.ts` |

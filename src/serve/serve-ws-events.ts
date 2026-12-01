@@ -16,7 +16,6 @@
 import type { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 import { agentIO } from '../loop/agent-io.js';
-import { getQuestionCenter } from '../loop/question-center.js';
 import type { ClientRegistry } from './serve-clients.js';
 import type { DisconnectTimer } from './serve-disconnect-timer.js';
 
@@ -26,6 +25,13 @@ export interface WsEventHost {
   readonly disconnectTimer: DisconnectTimer;
   /** Whether the HTTP/WS stack is up (stop() clears it FIRST). */
   isRunning(): boolean;
+  /**
+   * Cancel outstanding lead-side ask cards (the blocking card a lead ask
+   * awaits), resolving each to null. Called when the LAST browser drops:
+   * nobody can answer it, and in persistent serve mode the reconnect timer
+   * never expires.
+   */
+  abortAskCards(): void;
   /**
    * Re-send the transient state /history does not carry to a fresh socket: the
    * blocked prompt (so the composer enables), the auto flag, the running flag
@@ -88,9 +94,10 @@ export function onWsClose(host: WsEventHost, ws: WebSocket): void {
   if (!host.isRunning()) return;
   host.clients.delete(ws);
   if (host.clients.size === 0) {
-    // No browser can answer dock asks now. Flush immediately, including in
-    // persistent serve mode where the reconnect timer never expires.
-    getQuestionCenter().flushAsks();
+    // No browser can answer a lead-side ask card now. Cancel it immediately,
+    // including in persistent serve mode where the reconnect timer never
+    // expires — otherwise the tool awaiting the card hangs forever.
+    host.abortAskCards();
     host.disconnectTimer.start();
   }
 }

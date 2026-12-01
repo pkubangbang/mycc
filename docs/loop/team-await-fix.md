@@ -203,7 +203,7 @@ The existing `stop-team-await.test.ts` mocks `awaitTeam` — it can't test the n
 1. **Teammate idle at entry → returns PROMPT immediately** (no working teammates, no events). Verifies the `!hasWorking` short-circuit.
 2. **Teammate working, then goes idle mid-poll → returns PROMPT**. Mock `listTeammates()` to return 'working' on first call, 'idle' on second. Verifies the re-read catches the transition.
 3. **Teammate working, mail arrives → returns COLLECT**. Mock `hasNewMails()` to return true after first tick. Verifies the heartbeat event path.
-4. **Teammate holding → returns COLLECT** immediately. Regression guard for the question path.
+4. **Teammate holding → returns PROMPT** immediately (regression guard for the question path): the lead cannot answer a teammate's question, and the answer surfaces (terminal Stage-B card, webui dock) both live at PROMPT. A pending-mail check precedes it — `holding` with unread mail → COLLECT once, so a result is not left behind the prompt.
 5. **ESC pressed during wait → returns PROMPT**. Mock `isNeglectedMode()` to return true on second tick.
 6. **Steering note arrives during wait → returns COLLECT**. Mock serve hub steering notes.
 7. **Teammate working with passed deadline (stale ETA) → keeps polling, does NOT return PROMPT**. This is the reproduction-1 guard: the old code returned 'all done' → PROMPT; the new code keeps polling until the teammate goes idle or mail arrives.

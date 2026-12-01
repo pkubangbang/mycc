@@ -460,7 +460,7 @@ function fmtTime(at: number): string {
          visible without scrolling, whether the user is at the bottom of the
          transcript or scrolled up. The composer is NOT locked — answers go
          through these cards, so the user can keep typing other input. -->
-    <QuestionDock :asks="state.askQueue" :questions="state.questionQueue" />
+    <QuestionDock :questions="state.questionQueue" />
 
     <!-- State-machine stage tag row (diagnostic) — visible ONLY in
          detailed-logs (详细日志) mode. -->

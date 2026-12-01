@@ -12,11 +12,11 @@ import type { KeyInfo } from '../utils/key-parser.js';
 import { getWrapUpState } from './wrap-up-state.js';
 import { tryDisplayWrapUp } from './esc-wrap-up.js';
 import chalk from 'chalk';
-import { isVerbose } from '../config.js';
+import { isVerbose, shouldDaemon } from '../config.js';
 import { getToolColor } from '../utils/tool-colors.js';
 import { slashRegistry } from '../slashes/index.js';
-import { tryGetServeHub, onServeHubReady } from '../serve/serve-registry.js';
-import { getQuestionCenter } from './question-center.js';
+import { tryGetServeHub, onServeHubReady, type ServeHubLike } from '../serve/serve-registry.js';
+import { ServeDetachedExitError } from '../serve/serve-errors.js';
 import type { AskKind, AskChoice } from './question-center.js';
 import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
@@ -296,6 +296,14 @@ class AgentIO {
   private activeQuestionPromptId: number | null = null;
   /** The LineEditor's normal completion path, exposed for an answer from the WebUI dock. */
   private activeAskSubmit: ((value: string) => void) | null = null;
+  /**
+   * True while a webui blocking card is the active ask transport. Part of the
+   * ask() re-entrancy guard: a card ask has no `askResolver`, so without this
+   * a second ask would open a second card against one composer.
+   */
+  private askCardPending = false;
+  /** Monotonic suffix keeping card ids unique within a millisecond. */
+  private askCardSeq = 0;
 
   // Re-entrancy guard: queue concurrent ask() calls so the singleton
   // askResolver/askOnEsc/activeLineEditor fields are never
@@ -483,9 +491,10 @@ class AgentIO {
     }
     // Set neglected mode (subsequent logs will be buffered)
     this.setNeglectedMode(true);
-    // Dock asks await deferred promises rather than the LineEditor. Interrupt
-    // must settle them or the active tool can never return to STOP.
-    getQuestionCenter().flushAsks();
+    // Lead asks are BLOCKING cards, never dock entries, so an interrupt must
+    // cancel the outstanding card — otherwise the tool that raised the ask can
+    // never return to STOP.
+    tryGetServeHub()?.abortAskCards();
 
     const controller = this.getLlmAbortController();
     if (controller) {
@@ -983,40 +992,78 @@ class AgentIO {
    * @param query - The question to display, or the prompt text if useAsPrompt is true
    * @param options - Optional settings: useAsPrompt, initialContent, onEsc, onEnter
    */
+  /**
+   * Ask via a webui BLOCKING card and park the ask() re-entrancy flag for the
+   * duration. Returns the answer string; a card cancelled by stop()/`/clear`
+   * (waitForCardResponse → null) resolves to `options.onEsc ?? ''`, the same
+   * conservative default every other abandoned surface uses. A headless
+   * daemon exits rather than hanging on a card nobody can see.
+   */
+  private async askViaCard(hub: ServeHubLike, query: string, options?: AskOptions): Promise<string> {
+    const classified = classifyAsk(query, options);
+    this.askCardPending = true;
+    try {
+      const cardId = `ask-${Date.now()}-${++this.askCardSeq}`;
+      hub.broadcastCard({
+        type: 'card',
+        cardId,
+        query,
+        kind: classified.kind,
+        options: classified.choices,
+        initialContent: options?.initialContent
+      });
+      const answer = await hub.waitForCardResponse(cardId, { askCard: true });
+      if (!hub.isRunning()) {
+        // A restart in progress keeps the same resolver alive on the same
+        // port — re-await it. A headless daemon must exit, not hang.
+        if (hub.isRestarting()) {
+          const reAnswer = await hub.waitForCardResponse(cardId);
+          if (hub.isRestarting()) return options?.onEsc ?? '';
+          if (shouldDaemon() && !hub.isRunning()) throw new ServeDetachedExitError();
+          return reAnswer ?? options?.onEsc ?? '';
+        }
+        if (shouldDaemon()) throw new ServeDetachedExitError();
+      }
+      return answer ?? options?.onEsc ?? '';
+    } finally {
+      this.askCardPending = false;
+      this.drainAskQueue();
+    }
+  }
+
   async ask(query: string, options?: AskOptions): Promise<string> {
     if (!this.isMainProcessFlag) {
       throw new Error('question() only available in main process');
     }
 
-    // Use the WebUI dock only while a browser can actually answer. A headless
-    // serve process must fall through to the terminal LineEditor; broadcasting
-    // a card to zero clients strands this await forever. forceTerminal pins a
-    // prior prompt-stage transport decision across a browser-connect race.
-    const serveHub = tryGetServeHub();
-    if (!options?.forceTerminal && serveHub?.isRunning() && serveHub.hasWebClient()) {
-      const classified = classifyAsk(query, options);
-      const { promise } = getQuestionCenter().registerAsk({
-        asker: options?.asker ?? 'lead',
-        query,
-        options: { onEsc: options?.onEsc, onEnter: options?.onEnter },
-        kind: classified.kind,
-        choices: classified.choices,
-        initialContent: options?.initialContent,
-        allowEmpty: classified.allowEmpty
-      });
-      return promise;
-    }
-
-    // Re-entrancy guard: if another ask() is already active (askResolver set),
-    // wait in a queue until it completes. This prevents the singleton
-    // askResolver/askOnEsc/askOnEnter/activeLineEditor fields from being
-    // overwritten by a concurrent call, which would orphan the first call's
-    // Promise and permanently block the caller (e.g. a teammate waiting for
-    // an external_path_access or grant_request response).
-    if (this.askResolver !== null) {
+    // Re-entrancy guard: only ONE ask may be outstanding at a time. Two
+    // concurrent asks would fight over a single answer surface (the terminal
+    // LineEditor singleton, or two webui cards against one composer), which
+    // orphans the first caller's Promise and permanently blocks it (e.g. a
+    // teammate waiting for an external_path_access or grant_request response).
+    // It must sit ABOVE the transport branch so it covers every transport.
+    if (this.askResolver !== null || this.askCardPending) {
       await new Promise<void>((release) => {
         this.askQueue.push(release);
       });
+    }
+
+    // Re-read the hub AFTER the wait: a queued ask may be arriving long after
+    // this call started, and the transport decision must reflect the current
+    // client state.
+    const hub = tryGetServeHub();
+
+    // Webui transport: a BLOCKING card. A lead-side ask stops the loop, so it
+    // must look like a stop — it never rides the browsable question dock
+    // (docs/question-dock-prototype.md §3.4: teammate questions go to the
+    // dock, lead asks are blocking or invalidated). The composer locks while
+    // the card is outstanding, exactly like the Retry confirm.
+    //
+    // Broadcasting to zero clients would strand this await forever, so the
+    // card path requires a live attached browser; forceTerminal pins a prior
+    // prompt-stage transport decision across a browser-connect race.
+    if (!options?.forceTerminal && hub?.isRunning() && hub.hasWebClient()) {
+      return this.askViaCard(hub, query, options);
     }
 
     const useAsPrompt = options?.useAsPrompt ?? false;

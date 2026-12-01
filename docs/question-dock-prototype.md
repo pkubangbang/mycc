@@ -55,11 +55,17 @@ until COLLECT, and when it surfaces it renders twice and locks the composer.
 
 ## 2. Design invariant
 
-**THE QUEUE IS THE ONLY WRITER OF THE SCREEN.** `pendingQuestions`
-(team.ts:57-63) is the single source of truth. Spinner notification, prompt
-question card, dock, and answer dialog are
-read-only projections. One `resolveQuestion(id, answer)`. COLLECT drains
-whatever remains unanswered.
+**THE QUEUE IS THE ONLY WRITER OF THE SCREEN.** The pending-question queue owned
+by `QuestionCenter` (`src/loop/question-center.ts`) is the single source of
+truth. Spinner notification, prompt question card, dock, and answer dialog are
+read-only projections. One `center.resolve(id, answer)`. Its snapshot is the
+teammate-question queue only; lead-side asks never enter it (§3.4), so a
+surface never keeps a second copy and never has to filter one out.
+
+`handlePendingQuestions()` at COLLECT drains only **pre-answered** entries
+(`takePreAnswer`); an unanswered question stays queued and is answered from its
+own surface. Draining it here would be the BEFORE defect — a blocking card in
+the transcript instead of the dock.
 
 ## 3. AFTER prototypes (annotated on the observed BEFORE states)
 
@@ -90,35 +96,32 @@ mechanics) and the question card is shown immediately at the prompt stage.
 
 At the prompt, if questions are pending, the FIRST pending question is
 rendered as the question card (one at a time — the next one only after this
-is answered). The prompt area shows a **special footer line** telling the
-user they are answering the question, not composing a query:
+is answered). The question text IS the LineEditor prompt
+(`agentIO.ask(query, { useAsPrompt: true, questionId })`), so the editor itself
+says what is being answered:
 
 ```
 BEFORE:  agent >> _                                   ← no trace of the question
-AFTER:
-┌──────────────────────────────────────────────┐
-│ (asker) Should the scratch task target       │
-│ sqlite or postgres?                          │  ← question card at the prompt
-└──────────────────────────────────────────────┘
-agent >> _                                        ← typing here answers the question
-──────────────────────────────────────────────────
- ⚠ answering @asker's question — ENTER submits the answer, not a query
-──────────────────────────────────────────────────
-   ↑ special footer line: replaces the normal send semantics while a
-     question is pending; reverts to the normal prompt footer once the
-     queue is empty
+AFTER:   ┌──────────────────────────────────────────────┐
+         │ question from @asker (1 of N)                │
+         │ Should the scratch task target               │  ← question card at the prompt
+         │ sqlite or postgres?                          │
+         └──────────────────────────────────────────────┘
+         Should the scratch task target sqlite or postgres? >> _   ← typing here is the answer
 ```
 
 Rules:
 1. One question at a time at the prompt; answering it pops the next from
    the queue (until empty, then the normal prompt returns).
-2. The footer line rides the LineEditor's own re-render — never prints over
-   the prompt (immune to the agent-io.ts:459-460 swallow).
-3. ENTER submits the answer to `resolveQuestion(id, answer)` and resumes the
-   interrupted run (drain consumes the pre-answered entry without
+2. ESC at the card leaves the question queued and returns to the normal
+   prompt (`onEsc: ''`), so it can be answered later.
+3. ENTER submits the answer via `center.resolve(id, answer)` and resumes the
+   interrupted run (the drain consumes the pre-answered entry without
    re-blocking); the queue count in the spinner notification drops
    accordingly if the run is still going.
 4. Suppressed under `isPlainOutput()` like the rest of the spinner.
+5. A webui client attached SUPPRESSES this card entirely — the dock is the
+   surface then, and showing both produced a duplicate answer flow after 停止.
 
 ### 3.2 Webui — sticky QuestionDock replaces both transient cards
 
@@ -144,141 +147,158 @@ Rules:
 │ chat log…                                    │
 │ [15:33:09] [question] Should the scratch…     │ ← normal log row (kept)
 ├──────────────────────────────────────────────┤
-│ ⚠ 1 question waiting                         │ ← DOCK LINE: pinned above composer
-│  asker: "Should the scratch task target       │    shows the FIRST question's
-│  sqlite or postgres?"          [show next ›] │    brief in the largest area;
-│                              (1/1)           │    "show next" cycles through
-├──────────────────────────────────────────────┤│    the queue (wraps to first)
-│ [ chat input…                        ] [send]│ ← composer UNLOCKED
+│ ⚠ 2 question @asker Should the scratch task…  1/2 › │ ← DOCK LINE (one row)
+├──────────────────────────────────────────────┤    count badge + kind + asker +
+│ [ chat input…                        ] [send]│ ← composer UNLOCKED + one-line brief +
+│                                              │    counter + next switcher
 ```
 
-**Click the dock line → answer dialog (both widths):**
+The dock line is a FIXED-HEIGHT single row (30px). The brief is the only
+elastic part and is truncated by CSS (`text-overflow: ellipsis`), so the
+queue's length never changes the dock's footprint.
+
+**Click the dock line → answer dialog:**
 
 ```
-┌──────────────────── question (1/1) ────────────────────┐
-│ (asker) Should the scratch task target                 │
-│ sqlite or postgres?                                    │
-│ [ answer…                              ]  [show next ›]│
-│                              [ cancel ]  [ submit ]   │
-└───────────────────────────────────────────────────────┘
+┌──────────────────── question (1/2) ────────────────────┐
+│ ⚠ question   asker                                     │
+│ Should the scratch task target sqlite or postgres?     │
+│ [ 回答…                                              ] │
+│  [ ‹ ] [ next › ]        [ cancel ] [ submit ]         │
+└────────────────────────────────────────────────────────┘
 ```
 
-The dialog is the answer surface; submitting calls `resolveQuestion(id, answer)`.
-The dock line itself stays a one-line summary — the largest area is the
-first question's brief, not the composer.
+The dialog is the answer surface; submitting calls
+`chatApi.sendQuestionAnswer(id, answer)` → the `question-answer` frame →
+`center.resolve(id, answer)`. The dock line itself stays a one-line summary.
 
-**375px AFTER** — dock collapses to one compact bar; tapping it opens the
-same answer dialog:
-
-```
-│ ⚠ 1 question — tap to answer          ›   │
-├────────────────────────────────────────────┤
-│ [ chat input…                        ] [send]│
-```
+**375px** — the SAME line and the SAME dialog; only the elastic brief shrinks
+(the CSS truncation absorbs the narrower width). There is no separate
+mobile variant.
 
 Key changes vs BEFORE:
 1. **One card, not two** — the yellow notification card and the blue reply
    card merge into the single dock; the log keeps one plain row.
-2. **Dock line = first question's brief + "show next" switcher + counter** —
-   the user sees the head of the queue at a glance and can cycle through all
-   pending questions; every question stays reachable until answered. The
+2. **Dock line = head of the queue + "next" switcher + counter** — the user
+   sees the head of the queue at a glance and can cycle through all pending
+   questions; every question stays reachable until answered. The
    principle: **all questions are eventually answered** — the dock does not
-   disappear while the queue is non-empty, and COLLECT drains whatever
-   remains.
+   disappear while the queue is non-empty.
 3. **Click/tap → answer dialog** — the dock line is clickable at any width;
-   the dialog carries the answer box (submit/cancel, plus show-next to
-   switch which question the answer targets). This replaces the old blue
-   inline reply card.
+   the dialog carries the answer box (submit/cancel, plus next to switch
+   which question the answer targets). This replaces the old blue inline
+   reply card.
 4. **Composer stays enabled** — the main chat input is never hijacked for
    answers (answers go through the dialog); no more "input will not be
    submitted" warning bar.
+5. **Selection is tracked by entry ID, not index** — an index points at a
+   different entry once the queue shrinks, which would submit an answer to the
+   wrong question.
+6. **The dialog closes itself when the queue empties** (the answered entry
+   leaves the server snapshot), and a draft typed for one entry survives
+   cycling to another.
 
 ### 3.3 Journaling
 
 Question rows ride the existing DisplayNote path (tool: `question`); answers
-journal as existing `'user'` records via `setUserJournalProvider`. **Zero new
-record kinds.** Pending queue state (both questions and asks) is restored from
-the server-owned revisioned `/history` snapshot and replayed to each new
-WebSocket client; the transcript remains the durable source for chat rows.
+journal as existing `'user'` records via `hub.journalUserSubmission(...)`
+(`serve-ws-handler.ts`, the `question-answer` frame). **Zero new record kinds.**
+Pending queue state (teammate questions and the outstanding ask card) is
+restored from the server-owned revisioned `/history` snapshot and replayed to
+each new WebSocket client; the transcript remains the durable source for chat
+rows.
 
 ### 3.4 Ruling — 「只在terminal阻塞的事件」 (terminal-blocking events)
 
 The webui "no follow-up cards, banner-only" principle and the 双端保持行为相近
 (dual-end behavioral similarity) principle seemed irreconcilable: either the
 webui showed a blocking card (violating banner-only) or it did not (the webui
-user could miss an ask). The resolution is a reframe, not a trade-off:
+user could miss an ask). The resolution is a **split by OWNER**, not a
+trade-off:
 
-**Capability-Parity Invariant** — every pending user-input event is visible
-and answerable at any moment on BOTH ends, each through its native idiom:
-the terminal blocks on it (the `ask()` card, unchanged), the webui carries
-it in the persistent dock (answerable any time, never blocking the chat
-window). Parity is of CAPABILITY, not of chrome. Banner-only webui is the
-invariant's consequence, not a compromise against it.
+**Teammate questions go to the dock; lead-side asks never do.**
 
-Implemented (branch `question-dock`, commit `3833755`):
+- A **teammate question** blocks the CHILD, not the lead — the lead keeps
+  working and the user may answer whenever they choose. It is a queued,
+  browsable item, so it rides the dock (visible at any moment, never blocking
+  the composer). Its native terminal idiom is the PROMPT question card.
+- A **lead-side ask** (`bash-judge`, `git_commit`, `plan_on/off`, DOSQ,
+  `hand_over`, external-path grants…, raised by `core.question()` /
+  `agentIO.ask()`) blocks the LEAD's own control flow. It is not a queue the
+  user browses: it is either BLOCKING or INVALIDATED. `core.question()` settles
+  it immediately in auto mode (`source: 'auto'`); otherwise it must be answered
+  before the loop can continue. Putting it in a browsable dock invites the user
+  to page past the one thing the agent is stopped on — a stranded agent and a
+  misleading "N pending" badge.
 
-1. **Two entry kinds in one interaction center** (`src/loop/question-center.ts`):
-   `question` (teammate-raised, IPC-routed) and `ask` (lead-side: bash-judge
-   confirmations, git_commit, plan_on/off, DOSQ, hand_over, Retry…) backed
-   by a **deferred promise** — judgeBash/core.question interfaces unchanged.
-2. **`ask()` transport selection** (agent-io.ts): with a browser attached
-   (`hasWebClient()`), asks register in the center and the webui renders
-   them in the dock; without one (headless serve), they use the terminal
-   LineEditor rather than an unanswered WebSocket card. `prompt.ts` Stage B
-   forces the terminal transport once selected, avoiding a browser-connect
-   race and the post-停止 duplicate card.
-3. **Shared id namespace** — asks and questions resolve through the SAME
-   `question-answer` frame (no new WS frame types); answers journal as
-   `[answer to <asker>] …` records.
-4. **flush-on-consumer-loss** — the last browser disconnect, explicit
-   interrupt, /clear cancellation, or serve shutdown settles pending asks
-   with their `onEsc` default (the exact `waitForCardResponse`-null
-   semantics; no stranded deferred promises). A WebUI restart preserves asks
-   and replays the current snapshot to the reconnecting browser.
-5. **Retry card exception** — the serve-mode Retry confirm
-   (web-input-provider.ts `promptRetry`) keeps its inline card + composer
-   lock: it is a transport-level recovery affordance, not an agent ask.
+Rules that follow:
 
-Accepted cost: the webui loses the forced-answer nudge (an ask can sit in
-the dock while the user types other input). Mitigation: dock persistence +
-the spinner Stage-A badge + flush-on-consumer-loss.
+1. `QuestionCenter` holds teammate questions only (`questions`). It has no ask
+   queue, no ask resolvers, and no `flushAsks()`.
+2. `ask()` has TWO transports and no third: with a browser attached it shows
+   the webui BLOCKING card (composer locked, like `promptRetry`); without one
+   it uses the terminal LineEditor. A browser-connect race is resolved by
+   `prompt.ts` Stage B pinning the terminal transport once selected.
+3. `question-answer` remains the single answer frame for both kinds — the
+   blocking card and the dock both answer by id, so no new frame type is
+   needed and the server routes by id alone.
+4. flush-on-consumer-loss — the last browser disconnect, explicit interrupt,
+   /clear cancellation, or serve shutdown settles a pending blocking card with
+   its `onEsc` default (the `waitForCardResponse`-null semantics), so no
+   stranded promises. A WebUI restart replays the outstanding card to the
+   reconnecting browser.
+5. The Retry confirm (`web-input-provider.ts` `promptRetry`) is the same shape
+   as every other lead-side ask: inline card + composer lock.
+
+Accepted cost: the webui loses the "answer an ask at any moment" affordance.
+It is replaced by an explicit lock — the user always knows the agent is
+stopped and what it is stopped on.
 
 ## 4. Phase scope
 
-- **Phase 1 (recommended)**: full question-presence surface — spinner
-  notification + ESC-to-question + prompt question card with the special
-  answer footer (terminal), and the sticky dock with first-question brief,
-  "show next" switcher, and click-to-answer dialog (webui, both widths).
-  Both surfaces answer early: terminal via the prompt footer, webui via the
-  dialog (`question-answer` frame → `resolveQuestion(id, answer)`, mirroring
-  `card-response` at serve-ws-handler.ts:149); COLLECT consumes pre-answered
-  entries without re-blocking. Touches ~5-6 files
-  (question-center.ts, chat-helpers.ts, prompt/prompt-line, serve-hub.ts,
-  serve-ws-handler.ts, src/web ChatState + App.vue).
-- **Phase 2 (additive)**: polish — dock counter/queue-list richness and
-  dialog ergonomics (options, multi-line answers). Pending questions and asks
-  are restored through revisioned /history and WebSocket snapshots; no
-  transcript record kind is added, and the queue remains the single source
-  of truth.
+**Implemented** (this is the current state, not a proposal):
+
+- Terminal: spinner notification (§3.1 Stage A) + question card at PROMPT
+  (§3.1 Stage B). Files: `src/engine/chat-helpers.ts` (spinner badge),
+  `src/loop/states/prompt.ts` (Stage B card), `src/loop/agent-io.ts`
+  (`ask({ useAsPrompt, questionId })`, `resolveQuestionPrompt`).
+- Webui: sticky one-line dock + "next" switcher + click-to-answer dialog
+  (§3.2). Files: `src/web/src/components/QuestionDock.vue` (mounted from
+  `ChatInput.vue`), `src/web/src/components/common/ModalShell.vue`,
+  `src/serve/serve-ws-handler.ts` (`question-answer` frame),
+  `src/web/src/stores/chat-store.ts` (`questionQueue`).
+- Shared queue: `src/loop/question-center.ts`.
+
+**Out of the dock by design (§3.4):** lead-side asks (`agentIO.ask()` /
+`core.question()`). They use the terminal LineEditor or the webui blocking
+card; the dock projects the teammate-question queue only.
+
+**Not implemented / deliberately out of scope:** the Stage-B "special footer
+whisper" (a `⚠ answering …` line under the editor). The question text is the
+editor prompt instead, which states the same fact without a second surface
+that could drift from the LineEditor's own re-render. Treat it as an optional
+polish item, not a contract.
 
 ## 5. Acceptance test (Phase 1 gate)
 
 Diff the implementation against §3 side by side with the BEFORE captures:
 - spinner notification visible during run, naming the asker, the queue
   count, and the ESC shortcut; suppressed under `isPlainOutput()`,
-- ESC at the spinner lands on the question card at the prompt; answering
-  via the footer calls `resolveQuestion(id, answer)` and RESUMES the
-  interrupted run; the drain at COLLECT does not re-block on pre-answered
-  entries,
-- prompt shows the special answer footer (ENTER = answer, not query), one
-  question at a time; footer reverts to normal when the queue empties,
-- dock line present and sticky during run at 375px AND 1280px: shows the
-  FIRST question's brief as the largest element, "show next" cycles with
-  a counter, dock does not disappear while the queue is non-empty,
+- ESC at the spinner lands on the question card at the prompt; answering it
+  calls `center.resolve(id, answer)` and RESUMES the interrupted run; the
+  drain at COLLECT does not re-block on pre-answered entries,
+- prompt shows the question as the editor's own prompt text (`useAsPrompt`),
+  one question at a time; the normal prompt returns when the queue empties,
+  and the card is suppressed entirely while a webui client is attached,
+- dock line present and sticky during run at 375px AND 1280px: ONE row, whose
+  height does not grow with the queue, showing the head entry's brief
+  (CSS-truncated), a counter, and a next switcher that cycles with wraparound;
+  the dock does not disappear while the queue is non-empty,
 - clicking/tapping the dock line opens the answer dialog at both widths;
-  submitting answers the currently-shown question and updates the dock,
+  submitting answers the currently-shown entry (selected by ID, not index) and
+  updates the dock; the dialog closes itself once the queue empties,
 - composer stays unlocked at all times; no duplicate notification/reply
-  cards — exactly one question card surface (dock) plus one plain log row,
+  cards — exactly one question surface (dock) plus one plain log row,
 - question and answer journaled via existing note/user records (no new
   record kinds); state correct after webui reconnect (`/history` replay
   includes the question snapshot).

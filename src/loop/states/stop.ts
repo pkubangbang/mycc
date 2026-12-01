@@ -29,6 +29,7 @@ import { exitAutoMode } from '../exit-auto.js';
 import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { checkPreventStop } from './stop-prevent-stop.js';
+import { getSteeringManager } from '../steering-manager.js';
 
 export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatData): Promise<HandlerResult> {
   const { triologue, ctx } = env;
@@ -44,9 +45,10 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
   // markPromptBoundary() could fire.
   //
   // NOT called on the STOP→COLLECT paths (interactive-mode teammate mail /
-  // steering / holding / timeout, and the switch's COLLECT arms): those are
-  // turn CONTINUATIONS (the agent keeps working on the same task), so turn.*
-  // events, hook dedup, and totalTurns all persist.
+  // steering, and the switch's COLLECT arms): those are turn CONTINUATIONS
+  // (the agent keeps working on the same task), so turn.* events, hook dedup,
+  // and totalTurns all persist. 'holding' and 'timeout' END the turn (nothing
+  // for the lead to do — see the switch below).
   const markTurnBoundary = (): void => {
     env.sequence.markPromptBoundary();
     env.hookExecutor.resetTurn();
@@ -252,7 +254,8 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
     //
     //   (a) WAKE on teammate events — when a teammate sends mail, queues a
     //       question ('holding'), or the user queues a steering note, the lead
-    //       must respond promptly rather than sit deaf at the prompt.
+    //       must notice promptly rather than sit deaf at the prompt. Mail and
+    //       steering are actionable (COLLECT); 'holding' is not (PROMPT).
     //
     //   (b) NEVER let a still-working teammate's periodic mail (~30s heartbeats
     //       / progress mails) drive an infinite STOP→COLLECT→LLM→STOP cycle that
@@ -266,11 +269,8 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
     //     No STOP→COLLECT cycle can form: STOP never consumes a teammate event.
     //
     //   • INTERACTIVE mode — a genuinely bounded wait. Accept the full teammate-
-    //     event set; a mail/steering/holding re-enters COLLECT so the lead acts.
-    //     The 60s bound (not the reasons list) guarantees the prompt is never
-    //     deferred indefinitely, and ESC is checked FIRST each tick by
-    //     awaitTeammates (independent of `reasons`), so 停止 always breaks the
-    //     wait within ~1s even in the middle of a teammate conversation.
+    //     event set; mail/steering re-enter COLLECT so the lead acts, while
+    //     'holding' hands the turn back to PROMPT (see the switch below).
     //
     // The user-interrupt (ESC / 停止) is deliberately NOT expressed as a reason
     // in the allow-list: it is a preemptive signal handled by awaitTeammates's
@@ -289,11 +289,32 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
       // Teammate events that need the lead to ACT — continue the turn.
       // 'failed' is a CRASH: collect so the lead can inspect, re-spawn or
       // reassign instead of ending the turn as if it finished.
-      case 'holding':
       case 'mail':
       case 'steering':
       case 'failed':
         return AgentState.COLLECT;
+      case 'holding':
+        // A teammate is blocked on a question for a human. The lead has no
+        // way to answer it, so COLLECT would spend a round on "still waiting"
+        // and land back here: hand control back instead. PROMPT projects the
+        // queue as the terminal Stage-B card and the webui dock, which ARE the
+        // answer surface.
+        //
+        // New mail, a queued steering note, or a failed teammate wins the tie:
+        // awaitTeammates reports 'holding' BEFORE 'failed'/'mail'/'steering'
+        // (team.ts), so any of those arriving while a teammate holds would
+        // otherwise sit unread behind the prompt. COLLECT consumes them; the
+        // question stays queued and the next STOP sees 'holding' alone, so this
+        // stays bounded at one extra round.
+        if (
+          ctx.mail.hasNewMails() ||
+          getSteeringManager().isNonEmpty() ||
+          ctx.team.listTeammates().some((t) => t.status === 'failed')
+        ) {
+          return AgentState.COLLECT;
+        }
+        markTurnBoundary();
+        return AgentState.PROMPT;
       case 'timeout': {
         // The timeout IS the end of the wait — not a reason to keep working.
         // Returning COLLECT here re-ran the whole STOP→await(60s)→COLLECT cycle

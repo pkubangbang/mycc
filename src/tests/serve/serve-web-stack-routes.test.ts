@@ -263,22 +263,24 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     expect(await second.text()).toBe('');
   });
 
-  it('restores pending asks from /history and invalidates the ETag when they change', async () => {
+  it('restores pending questions from /history and invalidates the ETag when they change', async () => {
     const before = (await fetch(`${baseUrl}/history`)).headers.get('etag');
     expect(before).toBeTruthy();
 
-    getQuestionCenter().registerAsk({
-      asker: 'bash-judge',
-      query: 'Commit? [y/N]',
-      options: { onEsc: 'n' }
-    });
+    getQuestionCenter().enqueue({ sender: 'tm1', reqId: 1, query: 'Which branch?' });
 
     const after = await fetch(`${baseUrl}/history`, { headers: { 'If-None-Match': before! } });
     expect(after.status).toBe(200);
     expect(after.headers.get('etag')).not.toBe(before);
-    const body = (await after.json()) as { askBuffer: Array<{ asker: string; query: string }> };
-    expect(body.askBuffer).toHaveLength(1);
-    expect(body.askBuffer[0]).toMatchObject({ asker: 'bash-judge', query: 'Commit? [y/N]' });
+    const body = (await after.json()) as {
+      questionBuffer: Array<{ sender: string; query: string }>;
+      askBuffer?: unknown;
+    };
+    expect(body.questionBuffer).toHaveLength(1);
+    expect(body.questionBuffer[0]).toMatchObject({ sender: 'tm1', query: 'Which branch?' });
+    // Lead-side asks are blocking cards, never queue entries: /history must not
+    // carry an ask buffer for the dock to render.
+    expect(body.askBuffer).toBeUndefined();
   });
 
   it('the ETag CHANGES when the transcript grows (maxSeqOfRecords is the seq input)', async () => {

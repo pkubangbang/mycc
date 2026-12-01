@@ -113,11 +113,9 @@ export interface ChatMessage {
    *  steeringRevision. */
   questionRevision?: number;
   /** QuestionDock: the full pending-question queue carried by a
-   *  'question-state' broadcast. */
+   *  'question-state' broadcast. Teammate questions only — a lead-side ask is
+   *  a blocking card (see docs/question-dock-prototype.md §3.4). */
   questions?: PendingQuestion[];
-  /** QuestionDock: pending ask entries (lead-side asks) carried by the same
-   *  'question-state' snapshot — ids share the question namespace. */
-  asks?: PendingAsk[];
   /**
    * STRUCTURED crossroad card — attached to the ONE crossroad note (see
    * src/loop/crossroad-card.ts). Carries the drafted directions, which one was
@@ -175,38 +173,6 @@ export interface PendingQuestion {
   reqId: number;
   query: string;
   options?: { onEsc?: string; onEnter?: string };
-}
-
-/** A pending lead-side ask (bash-judge / git_commit / DOSQ…), replica of the
- * server's interaction-center ask entry. Ids SHARE the PendingQuestion
- * namespace — the answer goes out as the same `question-answer` frame, so
- * the server routes by id alone. */
-export interface PendingAsk {
-  id: number;
-  /** Who is asking ('lead' entries may omit). */
-  asker: string;
-  query: string;
-  options?: { onEsc?: string; onEnter?: string };
-  /** Rendering kind — mirrors AskKind in src/loop/question-center.ts.
-   *  `notice`'s correct answer is the EMPTY string, so its OK button must
-   *  never be blocked by a non-empty rule. Absent means `input`. */
-  kind?: AskKind;
-  /** Buttons for confirm/choice/notice; absent for input. */
-  choices?: AskChoice[];
-  /** Prefill for a free-text answer. */
-  initialContent?: string;
-  /** True when an EMPTY answer is a complete answer (notice / '' onEnter). */
-  allowEmpty?: boolean;
-}
-
-/** How the answer surface renders an ask (mirrors AskKind server-side). */
-export type AskKind = 'input' | 'confirm' | 'choice' | 'notice';
-
-/** One selectable answer on a confirm/choice/notice ask. */
-export interface AskChoice {
-  label: string;
-  value: string;
-  isDefault?: boolean;
 }
 
 /**
@@ -306,9 +272,6 @@ export interface ChatState {
    *  of this array. */
   questionQueue: PendingQuestion[];
   questionRevision: number;
-  /** QuestionDock: pending ask entries (lead-side bash-judge etc.),
-   *  adopted with the questions in the same snapshot. */
-  askQueue: PendingAsk[];
   /** Steering notes the agent left queued when it reached PROMPT — the notes
    *  it never consumed. Surfaced as a temporary "继续…" card inside the chat log
    *  (SteeringReviewCard) so the user can send them as a fresh query or discard

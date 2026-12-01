@@ -481,7 +481,10 @@ Answer: ${answer}
    * accepted `reasons` fires, so callers (STOP, AWAIT, the `tm_await` tool)
    * can pick the next state machine node deterministically:
    *   - 'all done'  — target teammate(s) reached idle/shutdown (finished)
-   *   - 'holding'   — a teammate is blocked on a question for the lead
+   *   - 'holding'   — a teammate is blocked on a question for a human. Not an
+   *                   action item: the answer surfaces (terminal Stage-B card,
+   *                   webui dock) both live at PROMPT, so STOP hands the turn
+   *                   back rather than continuing it.
    *   - 'mail'      — new mail arrived in the lead's mailbox (teammate OR peer)
    *   - 'steering'  — a WebUI steering note was queued by the user
    *   - 'esc'       — the user pressed ESC (neglected mode)

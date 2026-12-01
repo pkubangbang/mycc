@@ -82,6 +82,10 @@ export async function handleWait(env: MachineEnv, _turn: TurnVars, _chat: ChatDa
     }
 
     // holding / mail / steering → COLLECT to process the event.
+    // 'holding' is correct HERE even though STOP hands holding back to PROMPT:
+    // AWAIT's COLLECT drain has a human attached to the terminal, and in auto
+    // mode a teammate question is settled at intake (source:'auto'), so a
+    // holding event in AWAIT is already answerable, never a bare queue entry.
     ctx.core.brief('info', 'await', `event received (${reason}) — waking up`);
     return AgentState.COLLECT;
   }

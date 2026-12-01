@@ -430,7 +430,7 @@ export type TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown' | 'fail
  * boolean, so callers (STOP, AWAIT, the `tm_await` tool) can pick the next
  * state machine node deterministically:
  *   - 'all done'  — target teammate(s) reached idle/shutdown (finished)
- *   - 'holding'   — a teammate is blocked on a question for the lead
+ *   - 'holding'   — a teammate is blocked on a question for a human
  *   - 'mail'      — new mail arrived in the lead's mailbox (teammate OR peer)
  *   - 'steering'  — a WebUI steering note was queued by the user
  *   - 'esc'       — the user pressed ESC (neglected mode)

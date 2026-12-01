@@ -1,73 +1,68 @@
-import { describe, expect, it, vi, beforeEach } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import type { WebSocket } from 'ws';
 import { ClientRegistry } from '../../serve/serve-clients.js';
 import { onWsClose, type WsEventHost } from '../../serve/serve-ws-events.js';
 import type { DisconnectTimer } from '../../serve/serve-disconnect-timer.js';
-import { getQuestionCenter, resetQuestionCenter } from '../../loop/question-center.js';
 
-describe('serve WS disconnect — pending dock asks', () => {
-  beforeEach(() => {
-    resetQuestionCenter();
-  });
+/**
+ * A lead-side ask is a BLOCKING card (docs/question-dock-prototype.md §3.4),
+ * not a dock entry, so the last browser leaving cannot leave it unanswered: no
+ * one can click it, and in persistent serve mode the reconnect timer never
+ * expires. The close handler must therefore cancel the ask cards.
+ */
+function makeHost(clients: ClientRegistry, timer: DisconnectTimer, abortAskCards: () => void): WsEventHost {
+  return {
+    clients,
+    disconnectTimer: timer,
+    isRunning: () => true,
+    abortAskCards,
+    replayConnectionState: () => undefined,
+    recordInboundFrame: () => undefined,
+    clearPendingDiagFrame: () => undefined,
+    dispatch: () => undefined
+  };
+}
 
-  it('settles asks with onEsc when the last browser disconnects', async () => {
+describe('serve WS disconnect — lead-side ask cards', () => {
+  it('cancels ask cards when the last browser disconnects', () => {
     const clients = new ClientRegistry();
     const timer = { start: vi.fn(), cancel: vi.fn() } as unknown as DisconnectTimer;
-    const host: WsEventHost = {
-      clients,
-      disconnectTimer: timer,
-      isRunning: () => true,
-      replayConnectionState: () => undefined,
-      recordInboundFrame: () => undefined,
-      clearPendingDiagFrame: () => undefined,
-      dispatch: () => undefined
-    };
+    const abortAskCards = vi.fn();
     const ws = {} as WebSocket;
     clients.add(ws);
 
-    const { promise } = getQuestionCenter().registerAsk({
-      asker: 'bash-judge',
-      query: 'Commit? [y/N]',
-      options: { onEsc: 'n' }
-    });
+    onWsClose(makeHost(clients, timer, abortAskCards), ws);
 
-    onWsClose(host, ws);
-
-    await expect(promise).resolves.toBe('n');
-    expect(getQuestionCenter().peekAsks()).toHaveLength(0);
+    expect(abortAskCards).toHaveBeenCalledOnce();
     expect(timer.start).toHaveBeenCalledOnce();
   });
 
-  it('does not flush asks while another browser remains connected', async () => {
+  it('leaves ask cards alone while another browser remains connected', () => {
     const clients = new ClientRegistry();
     const timer = { start: vi.fn(), cancel: vi.fn() } as unknown as DisconnectTimer;
-    const host: WsEventHost = {
-      clients,
-      disconnectTimer: timer,
-      isRunning: () => true,
-      replayConnectionState: () => undefined,
-      recordInboundFrame: () => undefined,
-      clearPendingDiagFrame: () => undefined,
-      dispatch: () => undefined
-    };
+    const abortAskCards = vi.fn();
     const first = {} as WebSocket;
     const second = {} as WebSocket;
     clients.add(first);
     clients.add(second);
 
-    const { promise } = getQuestionCenter().registerAsk({ asker: 'lead', query: 'Continue?' });
-    let settled = false;
-    void promise.then(() => {
-      settled = true;
-    });
+    onWsClose(makeHost(clients, timer, abortAskCards), first);
 
-    onWsClose(host, first);
-    await Promise.resolve();
-    expect(settled).toBe(false);
+    expect(abortAskCards).not.toHaveBeenCalled();
     expect(timer.start).not.toHaveBeenCalled();
+  });
 
-    onWsClose(host, second);
-    await expect(promise).resolves.toBe('');
-    expect(timer.start).toHaveBeenCalledOnce();
+  it('does nothing during shutdown (a stop() close must not re-arm the timer)', () => {
+    const clients = new ClientRegistry();
+    const timer = { start: vi.fn(), cancel: vi.fn() } as unknown as DisconnectTimer;
+    const abortAskCards = vi.fn();
+    const ws = {} as WebSocket;
+    clients.add(ws);
+    const host = { ...makeHost(clients, timer, abortAskCards), isRunning: () => false };
+
+    onWsClose(host, ws);
+
+    expect(abortAskCards).not.toHaveBeenCalled();
+    expect(timer.start).not.toHaveBeenCalled();
   });
 });

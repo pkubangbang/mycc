@@ -1,15 +1,20 @@
 /**
- * QuestionDock's entry list is a projection of the server-owned pending-ask
- * and pending-question props. Pin that projection as reactive: the dock remains
- * mounted while the queue changes, so a one-time map would strand later asks
- * behind stale cards.
+ * QuestionDock is the webui surface for pending TEAMMATE QUESTIONS only
+ * (docs/question-dock-prototype.md §3.4, decision A). A lead-side ask is a
+ * blocking card in the chat log and must never reach this dock.
  *
  * Pinned contracts:
- *  - entries are derived with `computed(...)`, never assigned once;
- *  - BOTH queues project into the same surface (teammate questions must have a
- *    webui answer path — render-nowhere was the P0 "invisible ask" defect);
- *  - a `notice` ask renders buttons and is submit-able with an empty answer
- *    (its correct answer is ''), so its submit is not gated on non-empty text.
+ *  - the ONLY prop is `questions`; there is no ask queue to project (a leak
+ *    of one here is pinned NEGATIVELY);
+ *  - entries are derived with `computed(...)`, never assigned once — the dock
+ *    stays mounted while the queue changes;
+ *  - the surface is ONE dock line plus a modal answer dialog: a queue of N
+ *    questions must not render N cards above the composer;
+ *  - the selection is tracked by entry ID, never by index (an index points at a
+ *    different entry once the queue shrinks, submitting an answer to the wrong
+ *    question);
+ *  - an empty answer is submit-able exactly where the question allows it
+ *    (`onEnter === ''`), never as a blanket rule.
  *
  * This is a source-level contract test, matching the approach used by the
  * neighboring web layout tests; the repository does not install a Vue SFC
@@ -21,28 +26,63 @@ import { resolve } from 'node:path';
 
 const source = readFileSync(resolve(__dirname, '../../web/src/components/QuestionDock.vue'), 'utf8');
 
-describe('QuestionDock entry projection', () => {
+describe('QuestionDock scope — teammate questions only', () => {
+  it('takes exactly one capability prop: the question queue', () => {
+    expect(source).toMatch(/defineProps<\{\s*questions:\s*PendingQuestion\[\]\s*\}>/);
+    // Decision A, pinned negatively: no ask prop, no ask projection.
+    expect(source).not.toMatch(/PendingAsk/);
+    expect(source).not.toMatch(/props\.asks/);
+    expect(source).not.toMatch(/askQueue/);
+  });
+
   it('derives entries reactively from the current props', () => {
     expect(source).toMatch(/import\s*\{[^}]*computed[^}]*\}\s*from\s*'vue'/);
-    expect(source).toMatch(/const\s+entries\s*=\s*computed<DockEntry\[\]>/);
-    expect(source).not.toMatch(/const\s+entries\s*:\s*DockEntry\[\]\s*=/);
+    expect(source).toMatch(/const\s+entries\s*=\s*computed<[^>]*>/);
+    expect(source).not.toMatch(/const\s+entries\s*:\s*\w+\[\]\s*=/);
   });
+});
 
-  it('projects BOTH the ask queue and the teammate question queue', () => {
-    expect(source).toMatch(/props\.asks\.map\(/);
-    expect(source).toMatch(/props\.questions/);
-  });
-
-  it('renders from the reactive projection', () => {
+describe('QuestionDock surface shape', () => {
+  it('renders one dock line for the whole queue instead of one card per entry', () => {
+    // The line exists while anything is pending…
     expect(source).toMatch(/v-if="entries\.length\s*>\s*0"/);
-    expect(source).toMatch(/v-for="entry in entries"/);
+    // …and it is a single strip, not a v-for over every entry.
+    expect(source).toMatch(/class="dock-strip"/);
+    expect(source).not.toMatch(/v-for="entry in entries"/);
   });
 
-  it('renders a notice ask as a button, and lets an empty answer submit', () => {
-    // Button kinds render choices and submit an explicit value with no text.
-    expect(source).toMatch(/entry\.askKind\s*!==\s*'input'/);
-    expect(source).toMatch(/submitValue\(entry\.id,\s*c\.value\)/);
+  it('shows the queue counter and a next-question switcher on the line', () => {
+    expect(source).toMatch(/currentIndex\s*\+\s*1\s*\}\}\/\{\{\s*entries\.length/);
+    expect(source).toMatch(/class="dock-next"/);
+    expect(source).toMatch(/v-if="entries\.length\s*>\s*1"/);
+  });
+
+  it('puts the full question and its answer box in a modal dialog', () => {
+    expect(source).toMatch(/import\s+ModalShell\s+from\s+'\.\/common\/ModalShell\.vue'/);
+    expect(source).toMatch(/<ModalShell/);
+    expect(source).toMatch(/dialogOpen/);
+    // The dialog body renders exactly ONE entry (`current`), never the list.
+    expect(source).toMatch(/v-if="current"/);
+    expect(source).toMatch(/class="q-answer"/);
+  });
+
+  it('tracks the active entry by id so a shrinking queue cannot mis-target an answer', () => {
+    expect(source).toMatch(/const\s+activeId\s*=\s*ref<number \| null>/);
+    expect(source).toMatch(/activeId\.value\s*=\s*list\[0\]!\.id/);
+    // Guard: never select by positional binding.
+    expect(source).not.toMatch(/activeIndex/);
+  });
+});
+
+describe('QuestionDock answer semantics', () => {
+  it('allows an empty answer only where the question declares one', () => {
+    expect(source).toMatch(/options\?\.onEnter === ''/);
     // A free-text submit is gated on text ONLY when the entry forbids empty.
-    expect(source).toMatch(/allowEmpty/);
+    expect(source).toMatch(/!allowEmpty\.value\s*&&\s*!text\.trim\(\)/);
+  });
+
+  it('submits through the server-owned question-answer frame, with no optimistic removal', () => {
+    expect(source).toMatch(/chatApi\.sendQuestionAnswer\(/);
+    expect(source).not.toMatch(/questionQueue\.value\s*=/);
   });
 });
