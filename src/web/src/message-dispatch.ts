@@ -168,8 +168,12 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
   // A prompt message signals "work done, waiting for user input".
   if (msg.type === 'prompt') {
     state.setPhase('prompt');
-    // Retry button appears when the prompt is a Retry? [Y/n] question
-    state.showRetry = /retry/i.test(msg.content);
+    // Retry button appears when the prompt is a Retry? [Y/n] question.
+    // ANCHORED to the question form (^retry\?): /retry/i on ANY prompt whose
+    // prose happens to contain the word "retry" (e.g. agent output "…so we
+    // retry next turn" echoed back) showed a phantom Retry button whose
+    // click sent a stray 'y' answering whatever prompt was on screen.
+    state.showRetry = /^retry\?/i.test(msg.content);
     if (msg.content) insert(msg);
     // Surface the "继续…" review card from the steering notes STILL QUEUED in
     // the server's snapshot at PROMPT — i.e. notes the agent never consumed.

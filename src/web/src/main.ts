@@ -130,6 +130,9 @@ let sessionId: string | null = null;
 // `--serve` restart that reuses the session: queue revisions renumbered, so
 // fetchConfig performs the wholesale reset (see the fetchConfig guard).
 let bootToken: string | null = null;
+// sendRetry's own 15s submitted-expiry timer (ChatInput's justSubmitted latch
+// only arms for sendInput; see sendRetry for why retry needs its own).
+let retrySubmitTimer: ReturnType<typeof setTimeout> | null = null;
 // The ETag the server last sent for /history. Sent back as If-None-Match on
 // the next fetch so an unchanged history returns 304 (0 bytes) and the
 // hydrated-from-cache copy stays on screen. Null until the first successful
@@ -1210,7 +1213,18 @@ export const chatApi = {
     store.showRetry = false;
     store.inputText = '';
     // Optimistic: the retry answer is a fresh input → submitted phase.
+    // ARM THE 15s EXPIRY HERE. Retry does NOT go through ChatInput.send()
+    // (the arming point for sendInput), so without this timer a lost
+    // `running:on` left `submitted` — stage chips stuck at PARSING forever.
+    // Same safety net as ChatInput's justSubmitted latch, one expiry, the
+    // identical idle fallback. A phase move by any server frame wins first:
+    // the timer only fires while phase is STILL 'submitted'.
     store.setPhase('submitted');
+    if (retrySubmitTimer) clearTimeout(retrySubmitTimer);
+    retrySubmitTimer = setTimeout(() => {
+      retrySubmitTimer = null;
+      if (store.phase === 'submitted') store.setPhase('idle');
+    }, 15000);
     wsSend({ type: 'input', text: answer });
   },
   /** Respond to an interactive card. Called by CardItem.vue.

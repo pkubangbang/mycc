@@ -115,7 +115,14 @@ export function useAttachmentQueue(opts: AttachmentQueueOptions) {
   /**
    * Process a single File: size guard → FileReader → base64 → queue.
    * Shared by drag/drop, the file picker, and clipboard paste.
+   *
+   * The read is ASYNC: the queue can be mutated (removeFile / clearFiles /
+   * a successful send) while the read is in flight. An epoch counter guards
+   * the onload commit — a snapshot taken against a queue the user has since
+   * changed would resurrect a removed file ("ghost file after 全部移除").
    */
+  let queueEpoch = 0;
+
   function processFile(file: File): void {
     const maxMb = opts.getMaxMb();
     const maxBytes = maxMb * 1024 * 1024;
@@ -124,8 +131,10 @@ export function useAttachmentQueue(opts: AttachmentQueueOptions) {
       flashError(`「${file.name}」(${formatBytes(file.size)})超过 ${maxMb}MB 上传限制，已跳过`);
       return;
     }
+    const readEpoch = queueEpoch;
     const reader = new FileReader();
     reader.onload = () => {
+      if (readEpoch !== queueEpoch) return; // queue mutated mid-read: drop the stale read
       const dataUrl = reader.result as string;
       const base64 = dataUrl.split(',')[1] || '';
       const info: FileInfo = {
@@ -134,6 +143,16 @@ export function useAttachmentQueue(opts: AttachmentQueueOptions) {
         mimeType: file.type || 'application/octet-stream'
       };
       commit([...files.value, info]);
+    };
+    // A failed/aborted read previously vanished silently — no chip, no
+    // banner, and the user had no way to know the file never queued.
+    reader.onerror = () => {
+      if (readEpoch !== queueEpoch) return;
+      flashError(`「${file.name}」读取失败，已跳过`);
+    };
+    reader.onabort = () => {
+      if (readEpoch !== queueEpoch) return;
+      flashError(`「${file.name}」读取被中断，已跳过`);
     };
     reader.readAsDataURL(file);
   }
@@ -163,6 +182,7 @@ export function useAttachmentQueue(opts: AttachmentQueueOptions) {
 
   /** Drop one pending file by index. */
   function removeFile(index: number): void {
+    queueEpoch++; // invalidate in-flight reads — their queued commit would resurrect a removed file
     const next = [...files.value];
     next.splice(index, 1);
     commit(next);
@@ -173,6 +193,7 @@ export function useAttachmentQueue(opts: AttachmentQueueOptions) {
 
   /** Clear the queue (used after a successful send). */
   function clearFiles(): void {
+    queueEpoch++; // invalidate in-flight reads — a cleared queue must stay clear
     commit([]);
   }
 
