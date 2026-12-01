@@ -30,7 +30,8 @@ import {
   isPidAlive,
   getProcessStartTime,
   didPidStartAfter,
-  isOriginalHolderAlive
+  isOriginalHolderAlive,
+  isDetachedMyccLaunch
 } from '../../utils/process-liveness.js';
 import { readProcessCommandLine } from '../../../scripts/mycc-compose/lib/peers-lifecycle.js';
 
@@ -227,3 +228,33 @@ describe('didPidStartAfter / isOriginalHolderAlive — the recycled-pid decision
     expect(isOriginalHolderAlive(process.pid, 0)).toBe(true);
   });
 });
+
+describe('isDetachedMyccLaunch — dead parent is NOT orphan evidence for daemons', () => {
+  // Regression: a news-collector daemon (lead.ts --daemon) whose parent (the
+  // one-shot Go wrapper) had already exited BY DESIGN was misclassified as an
+  // orphan and force-killed. The wrapper/Coordinator is a one-shot launcher,
+  // so every daemon Lead legitimately has a dead ParentProcessId — the verdict
+  // must key on the process's own command line, not parent liveness.
+  it('recognizes a daemon Lead command line regardless of parent state', () => {
+    expect(
+      isDetachedMyccLaunch('"C:\\Program Files\\nodejs\\node.exe" --import file:///D:/dev/mycc/node_modules/tsx/dist/esm/index.mjs D:\\dev\\mycc\\src\\lead.ts --daemon news-collector --skip-healthcheck')
+    ).toBe(true);
+  });
+
+  it('recognizes the one-shot Go wrapper', () => {
+    expect(isDetachedMyccLaunch('D:\\dev\\mycc\\bin\\mycc-daemon.exe node.exe loader.mjs lead.ts --daemon')).toBe(true);
+  });
+
+  it('accepts forward-slash and case variants (cross-platform quoting)', () => {
+    expect(isDetachedMyccLaunch('node d:/dev/mycc/src/lead.ts --daemon news-collector')).toBe(true);
+  });
+
+  it('does NOT flag a plain (attached) lead or unrelated processes', () => {
+    expect(isDetachedMyccLaunch('node D:\\dev\\mycc\\src\\lead.ts --serve 3173')).toBe(false);
+    expect(isDetachedMyccLaunch('node C:\\Users\\admin\\npm/node_modules/@pkubangbang/mycc/bin/mycc.js skills build')).toBe(false);
+    expect(isDetachedMyccLaunch('')).toBe(false);
+    expect(isDetachedMyccLaunch(null)).toBe(false);
+    expect(isDetachedMyccLaunch(undefined)).toBe(false);
+  });
+});
+

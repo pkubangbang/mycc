@@ -161,6 +161,9 @@ export const peersTool: ToolDefinition = {
         peerPid !== null
           ? `\n    pid: ${peerPid} (kill via ${process.platform === 'win32' ? `taskkill /PID ${peerPid}` : `kill ${peerPid}`})`
           : '';
+      const parentNote = id.daemon
+        ? `\n    note: launched detached (--daemon) — parent exit is expected, not an orphan`
+        : '';
       // Surface recent briefs so the lead can monitor peer progress.
       const briefs = ctx.peer.getBriefs(id.sessionId);
       const briefLine =
@@ -173,7 +176,7 @@ export const peersTool: ToolDefinition = {
               .join('\n')}`
           : '';
       rows.push(
-        `- session=${chalk.bold(id.sessionId)}${nameTag}${tag}\n    workDir: ${id.workDir}\n    status: ${state}\n    started: ${started}${roleTag}${daemonTag}${pidTag}${briefLine}`
+        `- session=${chalk.bold(id.sessionId)}${nameTag}${tag}\n    workDir: ${id.workDir}\n    status: ${state}\n    started: ${started}${roleTag}${daemonTag}${pidTag}${parentNote}${briefLine}`
       );
     }
 

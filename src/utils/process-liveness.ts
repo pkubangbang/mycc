@@ -217,3 +217,34 @@ export function heartbeatMtimeMs(heartbeatFile: string): number {
     return 0;
   }
 }
+
+/**
+ * True when a command line belongs to a mycc daemon Lead launched through the
+ * deliberate detach chain (Coordinator → one-shot Go wrapper → Lead, or the
+ * direct spawnTsx fallback): the wrapper/Coordinator is a ONE-SHOT launcher
+ * (src/utils/daemon-launch.ts, src/native/daemon-wrapper/main.go) that exits
+ * milliseconds after CreateProcessW, by design. On Windows the OS then leaves
+ * the Lead's ParentProcessId pointing at a dead pid.
+ *
+ * INVARIANT: a DEAD PARENT IS NOT ORPHAN EVIDENCE for these processes. Any
+ * "orphan" verdict must exclude mycc daemon Leads first — key on the process's
+ * own command line (lead.ts + --daemon) via this predicate, never on parent
+ * liveness alone. Treating a parent-dead daemon Lead as an orphan caused a
+ * legitimate news-collector daemon to be force-killed in production.
+ *
+ * Recognized signatures (substring match, path-separator agnostic):
+ *   - `<...>lead.ts --daemon ...`            — the daemon Lead itself
+ *   - `<...>mycc-daemon.exe ...`             — the one-shot Go wrapper
+ *   - `<...>lead.ts -d ...`                  — short-form --daemon, if used
+ */
+export function isDetachedMyccLaunch(commandline: string | null | undefined): boolean {
+  if (!commandline) return false;
+  // Normalize backslashes/forward slashes and case so "<path>lead.ts --daemon"
+  // matches under any quoting style; --daemon can be `--daemon` or `-d`.
+  const norm = commandline.replace(/\//g, '\\').toLowerCase();
+  if (norm.includes('mycc-daemon.exe')) return true;
+  if (norm.includes('lead.ts')) {
+    return /(^|\s)--daemon(\s|$)/.test(norm) || /(^|\s)-d(\s|$)/.test(norm);
+  }
+  return false;
+}
