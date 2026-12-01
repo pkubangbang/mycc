@@ -25,7 +25,7 @@
  *
  * Capability props only — this component never sees `ChatState`.
  */
-import { computed } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { FileInfo } from '../../types';
 import { clampComposerHeight } from '../../composer-height';
 
@@ -94,6 +94,17 @@ const bandHeight = computed(() => clampComposerHeight(props.height));
 // the one it asked for: the band's real floor is its intrinsic content height,
 // which can exceed COMPOSER_MIN_H. Exposing the same computed it binds keeps
 // that a single source of truth.
+// Focus target for the textarea — owned here because this is the only writer
+// and the shell never needs to force focus.
+const textareaEl = ref<HTMLTextAreaElement | null>(null);
+
+// Page load: the input box takes focus by default so typing works without
+// clicking first (the textarea is never disabled, so nothing can have stolen
+// focus at mount time).
+onMounted(() => {
+  textareaEl.value?.focus();
+});
+
 defineExpose({ bandHeight: () => bandHeight.value });
 
 // ── Mode-label visibility (NORMAL / PLAN under 发送) ──
@@ -127,6 +138,7 @@ defineExpose({ bandHeight: () => bandHeight.value });
              browser zoom (fractional px rounding on both operands). -->
         <div class="input-field">
           <textarea
+            ref="textareaEl"
             :value="props.text"
             class="composer-box__textarea"
             :placeholder="props.placeholder"
