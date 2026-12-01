@@ -352,11 +352,15 @@ function jumpToPrevAwait(fromIndex: number): void {
   const el = scrollContainer.value;
   if (!el) return;
   // A new jump invalidates the previous jump's pending clear: cancel it on
-  // entry (same contract as tweenScroll's jumpCancelTween cancellation).
+  // entry (same contract as tweenScroll's jumpCancelTween cancellation). The
+  // marker must be cleared too: if this jump bails before calling finish()
+  // (no target found), the previous jump already lost its timer — an orphaned
+  // prevAwaitTargetKey would leave a stuck is-prev-await-target highlight.
   if (finishTimer) {
     clearTimeout(finishTimer);
     finishTimer = null;
   }
+  prevAwaitTargetKey.value = null;
 
   const JUMP_STEP_TIMEOUT_MS = 2000;
   const JUMP_MAX_EXPANSIONS = 60; // MAX_VISIBLE / SCROLL_BATCH, with headroom

@@ -301,13 +301,16 @@ function onDragLeave(event: DragEvent): void {
 }
 
 function onDrop(event: DragEvent): void {
-  const rawFiles = event.dataTransfer?.files;
-  if (!rawFiles || rawFiles.length === 0) return;
-  // File drags: suppress the browser's default (open the file / navigate) and
-  // hand the files to the attachment queue.
+  // Suppress the browser's default FIRST: without it a drop that carries no
+  // files (e.g. text/url drag) would navigate this tab. Then always reset the
+  // hover state — even when there are no files to add — so a drag that ends
+  // without dragLeave (dropped on our own drop zone with empty data) cannot
+  // strand `dragOver` true. Only then dispatch files.
   event.preventDefault();
   dragCounter = 0;
   dragOver.value = false;
+  const rawFiles = event.dataTransfer?.files;
+  if (!rawFiles || rawFiles.length === 0) return;
   addFiles(rawFiles);
 }
 

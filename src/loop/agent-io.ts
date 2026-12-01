@@ -358,6 +358,11 @@ class AgentIO {
       if (msg.type === 'neglection') {
         // ESC during ask(): cancel the question if onEsc was provided
         if (this.activeLineEditor) {
+          // Terminal asks ONLY: this branch owns the LineEditor surface, and
+          // the ask-card transport never sets `activeLineEditor` — an ESC
+          // during an ask card routes through abortAskCards()/neglection
+          // instead. So the drain below can never release a waiter while an
+          // ask card owns the answer surface.
           const resolver = this.askResolver;
           const onEscValue = this.askOnEsc;
           this.askResolver = null;
