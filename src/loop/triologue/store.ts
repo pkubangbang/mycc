@@ -393,6 +393,78 @@ export class MessageStore {
     return blanked;
   }
 
+  /**
+   * EVICT the stale copies of `topic`, keeping the newest `keepNewest`.
+   * This is the `zero` retention primitive: the stale row stops being carried
+   * at all, instead of being carried as a tombstone. Called by the
+   * COLLECT-owned retention sweep (docs/loop/reminder-retention.md §4).
+   *
+   * WHY A HOLE AND NOT `splice()`: every consumer that can outlive a pass
+   * (wrap-up rollback marks, title anchors, compaction cursors, segment-archive
+   * fingerprints) holds a TRUE-array index. A splice shifts every later index
+   * and silently retargets those anchors; `messages[i] = undefined` keeps the
+   * length and all surviving indices exactly where they were, and the read
+   * paths (getRaw/sliceFrom/sliceRange/lastRole/at) already filter holes.
+   *
+   * NEIGHBOUR GUARD: removing a row can leave two `assistant` messages adjacent,
+   * which strict providers reject and tp-fix "recovers" by injecting fake tool
+   * results. When the nearest live neighbours on BOTH sides are `assistant`,
+   * the row is BLANKED (in place) instead of evicted — eviction is only taken
+   * when it is structurally invisible.
+   *
+   * @returns counts of rows evicted vs blanked by the fallback (0/0 = no-op).
+   */
+  evictNotesByTopic(topic: string, keepNewest: number): { evicted: number; blanked: number } {
+    const candidates: number[] = [];
+    for (let i = 0; i < this.messages.length; i++) {
+      const m = this.messages[i];
+      if (m && typeof m === 'object' && m.role === 'user' && m.meta?.topic === topic) candidates.push(i);
+    }
+    const stale = keepNewest > 0 ? candidates.slice(0, Math.max(0, candidates.length - keepNewest)) : candidates;
+    let evicted = 0;
+    let blanked = 0;
+    for (const idx of stale) {
+      const m = this.messages[idx];
+      if (!m) continue;
+      const before = this.neighbourRole(idx, -1);
+      const after = this.neighbourRole(idx, 1);
+      if (before === 'assistant' && after === 'assistant') {
+        if (this.blankAt(idx, topic)) blanked++;
+        continue;
+      }
+      // Sparse hole, not splice: length and every surviving TRUE index stay
+      // put (wrap-up marks, title anchors, compaction cursors, archive
+      // fingerprints), and all read paths already filter holes. An assignment
+      // (not `delete`) because the array is typed `Message[]`; the hole-filter
+      // paths treat an `undefined` slot exactly like a missing one.
+      this.messages[idx] = undefined as unknown as Message;
+      evicted++;
+    }
+    return { evicted, blanked };
+  }
+
+  /** Role of the nearest live (non-hole) message in `dir` from `index`. */
+  private neighbourRole(index: number, dir: -1 | 1): Role | null {
+    for (let i = index + dir; i >= 0 && i < this.messages.length; i += dir) {
+      const m = this.messages[i];
+      if (m && typeof m === 'object' && m.role) return m.role as Role;
+    }
+    return null;
+  }
+
+  /** In-place tombstone of the row at `index`; true when it actually changed. */
+  private blankAt(index: number, topic: string): boolean {
+    const m = this.messages[index];
+    if (!m) return false;
+    const content = typeof m.content === 'string' ? m.content : '';
+    const prefix =
+      content.startsWith('[') && content.indexOf('] ') > 0 ? content.slice(0, content.indexOf('] ') + 2) : '';
+    const placeholder = `${prefix}(earlier note — retained copy dropped by the ${topic} retention policy)`;
+    if (m.content === placeholder) return false;
+    m.content = placeholder;
+    return true;
+  }
+
   resetTokenCount(): void {
     this.tokens = 0;
   }

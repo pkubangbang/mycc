@@ -33,8 +33,11 @@ import { buildPlanModePrompt, buildNormalModePrompt } from '../../loop/prompts/l
 // ---------------------------------------------------------------------------
 
 const BASELINES = {
-  soloPlan: 6515,
-  teamPlan: 7529,
+  // Re-pinned after the `## Output Behavior` head was added to the PLAN prompts
+  // (plan mode does not go through buildCommonSections), so both plan variants
+  // carry the full section now.
+  soloPlan: 8041,
+  teamPlan: 9056,
   // Re-pinned after the `## Output Behavior` + `## Briefs` sections came back
   // into the system prompt (commit e016c2a3 had exiled them to the root
   // AGENTS.md), and then again after three rebalances:

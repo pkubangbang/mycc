@@ -117,6 +117,7 @@ either number is written. A topic maps to exactly one category.
 | `brief` | `NUDGE` | 5 | `zero` | `collect.ts` `runBriefAndWorktreeNudges` |
 | `worktree` | `NUDGE` | 5 | `zero` | `collect.ts` `runBriefAndWorktreeNudges` |
 | `team` | `NUDGE` | 5 | `zero` | `collect.ts` team-status snapshot (`printTeam()`) |
+| `behavior` | `NUDGE` | 1 | `zero` | `collect.ts` step 6a — `buildOutputBehaviorDigest()`, the tail half of the Output Behavior sandwich (see §3.3) |
 | `steering` | `REMINDER` | — | `keep` | `collect.ts` steering drain |
 | `upload` | `REMINDER` | — | `keep` | `collect.ts` uploads; `prompt.ts` stale uploads |
 | `handover` | `REMINDER` | — | `keep` | `prompt.ts` hand-over captured output |
@@ -141,6 +142,12 @@ independent lifetimes without needing content markers.
 - `team` is self-described "snapshot, informational", re-emitted every round
   while teammates exist. Blanking the previous copy loses nothing and removes a
   stale roster the moment a teammate finishes.
+- `behavior` restates the Output Behavior head every round (`every: 1`) as the
+  last row the provider sees. `zero` — not `once` — because it must be current on
+  EVERY call: a stale copy left in place would put two versions of the same
+  rules in one context. `NUDGE` because a later COLLECT re-emits an equivalent
+  note, and `hint-round` filters `^\[(?:NUDGE|REMINDER|WRAP_UP)\]` so the
+  restatement never pollutes the confusion analyzer. See §3.3.
 - `hook` is `keep` for a **hard, non-negotiable** reason: `hook/sequence.ts:281`
   `hasSkillInConversation()` scans `content` for `'[Hook: <name>]'` /
   `'[Skill: <name>]'` to prevent duplicate injection. **No topic whose content is
@@ -179,34 +186,65 @@ genuine user row can never match. The earlier test-plan item asserting
 |---|---|
 | `keep` | never |
 | `once` | only in the round that appends a new row for that topic; blank all but the newest |
-| `zero` | every COLLECT; blank the previous round's row, so it is visible to exactly one LLM call |
+| `zero` | every COLLECT; the previous round's row is EVICTED, so the new row is visible to exactly one LLM call |
 
-"Zero" needs a definition of *unreplaced*: a `zero` row is blanked at the next
+"Zero" needs a definition of *unreplaced*: a `zero` row is removed at the next
 COLLECT **for that topic**, whether or not a new row was appended. That is what
 makes "visible for exactly one LLM call" true even when the reminder's condition
-has stopped holding (the row is still there, so it still has to be blanked).
+has stopped holding (the row is still there, so it still has to go). In the
+REPLACING round the new row is the newest copy and survives; only the older copy
+is removed.
 
-### 4.1 Eviction mutates `content` IN PLACE; it never replaces the row
+### 3.3 The Output Behavior sandwich
 
-The sweep assigns `m.content = placeholder` on the existing object. It must
-**not** build copies or a new array. The first review found the reason: the
-segment archiver snapshots the boundary message object and later aborts when
+`buildOutputBehaviorSection()` (`prompts/common.ts`) is the HEAD: the full
+speaking rules in the system prompt, byte-identical on every call so the
+prompt-cache prefix stays stable. The `behavior` row is the TAIL:
+`buildOutputBehaviorDigest()` renders the same rules, one headline each, and
+COLLECT emits it at step 6a — after every other producer, immediately before the
+sweep — so it is the LAST conversation row the provider sees before the model
+speaks. Both renderings read one rule list (`OUTPUT_BEHAVIOR_RULES`), so an edit
+reaches both halves and they cannot drift apart; a test asserts every headline
+appears in both.
+
+`every: 1` is what makes it per-turn; `zero` is what makes it cheap — the
+previous copy is evicted instead of leaving one tombstone row per turn. The head
+is also rendered by the plan-mode prompt (`buildPlanBasePrompt`), which does not
+go through `buildCommonSections()`.
+
+### 4.1 `once` blanks IN PLACE; `zero` EVICTS to a sparse hole
+
+Both retention values act on the TRUE array only. Neither replaces a message
+object with a copy, and neither rebuilds the array.
+
+**`once` — `blankNotesByTopic`, in place.** The sweep assigns
+`m.content = placeholder` on the existing object. The segment archiver snapshots
+the boundary message object and later aborts when
 `messageAt(anchorEnd) !== fingerprint.msg` (`segment-archive.ts:107-113`,
-`:182`). Replacing objects changes identity for every blanked row and silently
-turns the next queued archive into "store changed during summarization" — a
-benign-looking feature loss. The old read-time fold could return copies precisely
-because it never touched the store; a write-side sweep cannot.
+`:182`), so replacing objects turns the next queued archive into "store changed
+during summarization" — a benign-looking feature loss.
+
+**`zero` — `evictNotesByTopic`, a hole.** The stale row is removed from the
+carried context with `delete this.messages[i]`, never `splice`: a splice shifts
+every later TRUE index and silently retargets wrap-up marks, title anchors,
+compaction cursors and archive anchors, while a hole keeps length and every
+surviving index exactly where they were. Every read path already filters holes
+(`getRaw`, `sliceFrom`, `sliceRange`, `lastRole`, the `getFullMessages` loop), so
+the provider never sees one.
+
+**Neighbour guard.** Removing a row can make two `assistant` rows adjacent, which
+strict providers reject and `tp-fix` "recovers" by injecting fake tool results.
+When the nearest live neighbours on BOTH sides of the row are `assistant`, the
+row is blanked instead of evicted — eviction is only taken when it is
+structurally invisible.
 
 The placeholder keeps the `[CATEGORY] ` prefix so `hint-round.ts:418`'s analyzer
 filter still matches; elided content must not reach the analyzer.
 
-What in-place content mutation preserves (all CONFIRMED by review):
-length, TRUE-array indices and role sequence — so compaction cursors,
-`truncateTo`'s pure `length =` cut (`store.ts:326`), rollback marks and
-`getRaw()`'s hole filter are unaffected; no `assistant → assistant` transition,
-so no TP bridging is needed. Serve history dedupes by `seq`, not by text
-(`serve-clients.ts:165`), and `recap-note` hashes the call id (`briefNote.ts:51`),
-so neither is disturbed.
+What both forms preserve: role sequence, and no `assistant → assistant`
+transition, so no TP bridging is needed. Serve history dedupes by `seq`, not by
+text (`serve-clients.ts:165`), and `recap-note` hashes the call id
+(`briefNote.ts:51`), so neither is disturbed.
 
 **The sweep targets `store.messages` only.** Never run it against
 `getFullMessages()`: `toProviderMessage` returns the *same object* when no extra
@@ -310,8 +348,16 @@ behaviourally identical either way; it never feeds compaction
 Sweep:
 - `keep` leaves every row intact — one case per `keep` topic category.
 - `once` leaves exactly one unblanked row in its appending round.
-- `zero` leaves none at the following COLLECT, and none when no replacement row
+- `zero` leaves no row at the following COLLECT, and none when no replacement row
   is appended.
+- `zero` in a REPLACING round evicts the older copy and keeps the fresh one
+  (the per-turn restatement must survive its own pass).
+- Eviction falls back to a tombstone when the hole would leave
+  `assistant → assistant`.
+- A hole keeps `length` and every surviving TRUE index stable
+  (`triologue.at(i)` unchanged after the sweep).
+- The Output Behavior head and tail render the same headlines, and the head is
+  in the plan-mode prompt too.
 - Two rows of the same category but different topics (`todo` vs `peer`) do not
   evict each other.
 - A row older than the `every` window is never touched.

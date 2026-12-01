@@ -15,6 +15,7 @@ import { isTransientError } from '../../engine/chat-helpers.js';
 import { hintRound } from '../hint-round.js';
 import { skillSuggester } from './collect-skill.js';
 import { listWorktrees } from '../../context/worktree-store.js';
+import { buildOutputBehaviorDigest } from '../prompts/common.js';
 import { getSteeringManager } from '../steering-manager.js';
 import { tryGetServeHub } from '../../serve/serve-registry.js';
 import { isWebUiUp } from '../loop-events.js';
@@ -77,6 +78,13 @@ export const REMINDER_POLICY: Readonly<Record<string, ReminderPolicy>> = {
   brief: { category: 'NUDGE', every: 5, retention: 'zero' },
   worktree: { category: 'NUDGE', every: 5, retention: 'zero' },
   team: { category: 'NUDGE', every: 5, retention: 'zero' },
+  // The per-turn restatement of the Output Behavior head (see
+  // buildOutputBehaviorDigest in prompts/common.ts): the LAST row the provider
+  // sees every round, so the rules are re-armed right before the model speaks
+  // instead of relying on the start-of-context head alone. 'zero' — exactly one
+  // LLM call of life; the previous copy is evicted, so a per-turn reminder
+  // never accumulates one tombstone row per turn.
+  behavior: { category: 'NUDGE', every: 1, retention: 'zero' },
   // --- events: no later COLLECT reproduces the content ---------------------
   steering: { category: 'REMINDER', retention: 'keep' },
   upload: { category: 'REMINDER', retention: 'keep' },
@@ -120,25 +128,49 @@ export function noteTopic(env: MachineEnv, topic: string, message: string, hookN
  * never over `getFullMessages()`, whose provider view aliases the
  * cache-stable project-context rows.
  *
- * `once` is scanned only in a round that REPLACED the note (a fresh copy of a
- * state-triggered producer is authoritative, so older copies go); `zero` is
- * scanned every round, including the round that replaced it, because a `zero`
- * note is allowed to be visible to exactly ONE LLM call. `keep` is never
- * scanned.
+ * The three retention values are handled SEPARATELY, each on its own terms —
+ * there is deliberately no shared "how many survive" scalar, because the
+ * values differ in KIND, not degree:
+ *
+ *   - `keep`   never swept at all.
+ *   - `once`   a state-triggered producer: the newest copy is current, so
+ *              older copies are BLANKED only in a round that REPLACED the note
+ *              (`replaceTopic`). A round that did not replace it is silent.
+ *   - `zero`   visible to exactly ONE LLM call: the previous copy is EVICTED
+ *              (removed from the carried context) on every round, INCLUDING
+ *              the round that replaced it — the row written now is the newest
+ *              copy and is kept, the older one goes. Evicting, not blanking,
+ *              is what keeps a per-turn reminder from leaving a tombstone row
+ *              every turn.
  */
 export function sweepReminders(env: MachineEnv, replaced: ReadonlySet<string>): void {
   let blanked = 0;
+  let evicted = 0;
   for (const [topic, policy] of Object.entries(REMINDER_POLICY)) {
-    const keepNewest = policy.retention === 'zero' ? 0 : policy.retention === 'once' && replaced.has(topic) ? 1 : -1;
-    if (keepNewest < 0) continue;
-    blanked += env.triologue.blankNotesByTopic(topic, keepNewest);
+    switch (policy.retention) {
+      case 'keep':
+        break;
+      case 'once':
+        if (replaced.has(topic)) blanked += env.triologue.blankNotesByTopic(topic, 1);
+        break;
+      case 'zero': {
+        // keepNewest = 1 in the replacing round (the fresh copy is current),
+        // 0 otherwise (the stale copy is all that remains).
+        const result = env.triologue.evictNotesByTopic(topic, replaced.has(topic) ? 1 : 0);
+        evicted += result.evicted;
+        blanked += result.blanked;
+      }
+    }
   }
-  if (blanked > 0) {
+  if (evicted > 0 || blanked > 0) {
     // Reclaimed budget must show up in tokenCount, or compaction keeps
     // tripping on text the provider no longer sees. consumers all read LATER
     // (llm.ts needsCompact), so this genuinely defers this round's compact.
     env.triologue.recomputeTokenCount();
-    agentIO.verbose('collect', `Retention sweep blanked ${blanked} stale reminder row(s)`);
+    const detail = [evicted > 0 ? `evicted ${evicted}` : '', blanked > 0 ? `blanked ${blanked}` : '']
+      .filter(Boolean)
+      .join(', ');
+    agentIO.verbose('collect', `Retention sweep ${detail} stale reminder row(s)`);
   }
 }
 
@@ -551,6 +583,16 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
 
     // 6. Composite keyword extraction for proactive skill discovery.
     await skillSuggester.suggestSkill(env, turn, firstSteerNote);
+
+    // 6a. Output Behavior restatement — the TAIL half of the enforcement
+    //     sandwich. Emitted LAST among producers, so it lands as the final
+    //     conversation row the provider sees on this call: the rules are
+    //     re-armed right before the model speaks instead of relying on the
+    //     start-of-context head alone. `every: 1` + `zero` retention means the
+    //     previous copy is evicted on the next pass and never accumulates.
+    //     Emitted BEFORE the sweep, and via replaceTopic, so the sweep keeps
+    //     the row written here and evicts only the stale one.
+    replaceTopic('behavior', buildOutputBehaviorDigest());
 
     // 6b. Retention sweep — AFTER every producer of this pass has emitted, so
     //     a note written now is the newest copy and survives its own sweep.

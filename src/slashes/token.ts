@@ -35,6 +35,13 @@
  *   is the label.) A reviewer who expects those rules under the system prompt
  *   will read a consistent report as a regression.
  *
+ *   THE TAIL HALF COUNTS UNDER `conversation`. Every COLLECT emits one
+ *   `[NUDGE] Output Behavior (restated …)` row (buildOutputBehaviorDigest, the
+ *   `behavior` topic: every 1, retention zero). That row is a CONVERSATION
+ *   message, so its tokens land in `conversation` — while the full rules they
+ *   restate stay under `system prompt`. One rule source, two delivery slots;
+ *   expect the conversation slice to carry this ~100-token row at all times.
+ *
  *   This command builds the SAME prompt llm.ts builds (same builder, same
  *   workDir, same hasTeam, same plan/normal branch) and passes the same
  *   `loader.getToolsForScope('main')` schema, so its total matches the real

@@ -80,6 +80,7 @@ vi.mock('../../../loop/triologue.js', () => {
     getTokenCount = vi.fn(() => 100);
     getTokenThreshold = vi.fn(() => 50000);
     blankNotesByTopic = vi.fn(() => 0);
+    evictNotesByTopic = vi.fn(() => ({ evicted: 0, blanked: 0 }));
     recomputeTokenCount = vi.fn();
     getLastRole = vi.fn(() => null);
   }

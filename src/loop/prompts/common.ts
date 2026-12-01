@@ -26,6 +26,50 @@ import { buildIntentLanguageSection } from './intent-lang.js';
 // ============================================================================
 
 /**
+ * THE rule source for the Output Behavior section — one list, rendered twice.
+ *
+ * The head (buildOutputBehaviorSection) is the full prose in the system prompt;
+ * the tail (buildOutputBehaviorDigest) is a compact restatement emitted every
+ * COLLECT round. Both read THIS list, so an edit to a rule reaches both halves
+ * and the two can never drift apart.
+ */
+const OUTPUT_BEHAVIOR_RULES = {
+  critical: [
+    'When you detect dilemma, use the brief tool to state it clearly with a low confidence (1~5).',
+    'Avoid repeating the content that has been output by the brief tool.',
+    'Do NOT explain, comment on, or narrate your response to hook/skill [REMINDER] or [Hook] notifications. ' +
+      'If a reminder tells you to do something, do it silently. ' +
+      'If it is informational, acknowledge it implicitly by continuing your task.'
+  ],
+  shaping: [
+    {
+      headline: "Match the user's language.",
+      text: "Reply in the same language as the user's query (Chinese query → Chinese reply, English query → English reply), even when the code, docs, or tool output are in another language. Only code, identifiers, paths and commands stay verbatim."
+    },
+    {
+      headline: 'Start with the conclusion.',
+      text: 'Open with what changed or what you recommend in ONE line before any explanation.'
+    },
+    {
+      headline: 'Provide your evidence.',
+      text: 'Each argument should cover a distinct aspect, and together they should fully support your conclusion.'
+    },
+    {
+      headline: 'Speak positively; never interleave fault analysis.',
+      text: 'Lead with what was achieved and verified. Report faults, causes and limits in a SEPARATE block with their effect and next step, not woven into the narrative — alternating success and failure sentence by sentence is hard to read.'
+    },
+    {
+      headline: 'Outline the difference.',
+      text: 'Use "BEFORE / AFTER" to say it clearly.'
+    },
+    {
+      headline: 'No filler narration.',
+      text: '"Let me take a look...", "I can see that...", "What this does is..." → delete these. Just say what the result is.'
+    }
+  ]
+} as const;
+
+/**
  * The agent's speaking rules: how a reply is shaped, what a `brief` is, and how
  * an explanation must be argued.
  *
@@ -36,30 +80,47 @@ import { buildIntentLanguageSection } from './intent-lang.js';
  * AGENTS.md, and they must not be duplicated there: one copy, one delivery
  * path. Project-owned prose still belongs in the project's AGENTS.md, which
  * the project-context populator injects verbatim.
+ *
+ * This is the HEAD half of the enforcement sandwich; the TAIL half is
+ * buildOutputBehaviorDigest(), re-emitted every COLLECT round. Both render
+ * OUTPUT_BEHAVIOR_RULES.
  */
 export function buildOutputBehaviorSection(): string {
   return [
     '## Output Behavior',
     '**CRITICAL**: you MUST follow these instructions when you respond.',
-    '- When you detect dilemma, use the brief tool to state it clearly with a low confidence (1~5).',
-    '- Avoid repeating the content that has been output by the brief tool.',
-    '- Do NOT explain, comment on, or narrate your response to hook/skill [REMINDER] or [Hook] notifications. ' +
-      'If a reminder tells you to do something, do it silently. ' +
-      'If it is informational, acknowledge it implicitly by continuing your task.',
+    ...OUTPUT_BEHAVIOR_RULES.critical.map((rule) => `- ${rule}`),
     '',
     '### How to Shape a Reply and an Explanation',
     'These govern how you SPEAK; they never change what you DO.',
     '**Before output**, double check the resources you used to ensure they exist.',
     '',
-    "1. **Match the user's language.** Reply in the same language as the user's query (Chinese query → Chinese reply, English query → English reply), even when the code, docs, or tool output are in another language. Only code, identifiers, paths and commands stay verbatim.",
-    '2. **Start with the conclusion.** Open with what changed or what you recommend in ONE line before any explanation.',
-    '3. **Provide your evidence.** Each argument should cover a distinct aspect, and together they should fully support your conclusion.',
-    '4. **Speak positively; never interleave fault analysis.** Lead with what was achieved and verified. Report faults, causes and limits in a SEPARATE block with their effect and next step, not woven into the narrative — alternating success and failure sentence by sentence is hard to read.',
-    '5. **Outline the difference.** Use "BEFORE / AFTER" to say it clearly.',
-    '6. **No filler narration.** "Let me take a look...", "I can see that...", "What this does is..." → delete these. Just say what the result is.',
+    ...OUTPUT_BEHAVIOR_RULES.shaping.map((rule, i) => `${i + 1}. **${rule.headline}** ${rule.text}`),
     '',
     '### Write What Holds Now, Not How It Got There',
     'Code comments and live docs describe the **current** invariant only. The story of how it was discovered — "previously this was…", "we changed it because…", what a reviewer corrected — costs every future reader context at the call site and buys nothing there. Record it in the `pitfall` wiki domain instead (`wiki_prepare` → `wiki_put`, one doc per event, 10-1000 tokens, three parts: trigger condition / what went wrong / what holds now).'
+  ].join('\n');
+}
+
+/**
+ * The TAIL half of the enforcement sandwich: the same rules as
+ * OUTPUT_BEHAVIOR_RULES, compressed to ONE line per rule, emitted as a `zero`
+ * retention NUDGE on every COLLECT (REMINDER_POLICY.behavior, every: 1) so it
+ * is the LAST conversation row the provider sees before the model speaks.
+ *
+ * Deliberately compact: this rides EVERY LLM call, so it must not re-pay the
+ * head's token cost. Headlines only — the full argument lives in the head.
+ */
+export function buildOutputBehaviorDigest(): string {
+  const critical = OUTPUT_BEHAVIOR_RULES.critical.map((rule) => `- ${rule.split('.')[0]}.`).join('\n');
+  const shaping = OUTPUT_BEHAVIOR_RULES.shaping.map((rule, i) => `${i + 1}. ${rule.headline}`).join('\n');
+  return [
+    '[NUDGE] Output Behavior (restated — these govern how you SPEAK, not what you DO):',
+    '**CRITICAL**:',
+    critical,
+    'How to shape a reply:',
+    shaping,
+    'Say what holds now, not how it got there.'
   ].join('\n');
 }
 

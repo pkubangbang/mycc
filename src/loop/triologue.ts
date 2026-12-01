@@ -1059,6 +1059,27 @@ export class Triologue {
     return this.store.blankNotesByTopic(topic, keepNewest);
   }
 
+  /**
+   * EVICT the stale copies of a retention topic (the `zero` primitive): the
+   * stale row is removed from the carried context (sparse hole, so every
+   * surviving TRUE index is stable) instead of being carried as a tombstone.
+   * A row whose removal would leave assistant→assistant is blanked instead.
+   * Called by the COLLECT-owned retention sweep.
+   */
+  evictNotesByTopic(topic: string, keepNewest: number): { evicted: number; blanked: number } {
+    return this.store.evictNotesByTopic(topic, keepNewest);
+  }
+
+  /** TRUE-array length, HOLE-INCLUSIVE (evicted rows keep their slot). */
+  get length(): number {
+    return this.store.length;
+  }
+
+  /** TRUE-array single-message read; an evicted hole yields undefined. */
+  at(index: number): Message | undefined {
+    return this.store.at(index);
+  }
+
   /** Re-measure tokenCount from the hole-filtered live snapshot. */
   recomputeTokenCount(): void {
     this.store.recomputeTokenCount();

@@ -14,6 +14,8 @@ import { REMINDER_POLICY, nudgeEvery, sweepReminders, MAX_NUDGE_EVERY } from '..
 import type { MachineEnv } from '../../loop/state-machine.js';
 import type { Message } from '../../types.js';
 import { setSessionContext } from '../../config.js';
+import { buildPlanBasePrompt } from '../../loop/prompts/lead.js';
+import { buildOutputBehaviorSection, buildOutputBehaviorDigest } from '../../loop/prompts/common.js';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -71,31 +73,72 @@ describe('retention sweep', () => {
   });
 
   /**
-   * NOT TEST-COVERED ON PURPOSE — the "survives its own pass" half of `zero`.
-   *
-   * The contract is: a `zero` row emitted in pass N is the one the LLM reads
-   * after pass N, and it is blanked in pass N+1. The sweep expresses that as
-   * `keepNewest = replaced.has(topic) ? 1 : 0`, and `replaced` is filled ONLY
-   * by the caller-local `replaceTopic` closure inside `handleCollect` — never
-   * by `noteTopic`, which is the registry's public emitter.
-   *
-   * That closure is unreachable from a unit test: `envFor()` here is a bare
-   * `{ triologue }` cast to `MachineEnv`, so driving the real COLLECT path
-   * would drag in team/mail/wiki/steering. Adding a `countFreshByTopic`-style
-   * API to the store just to make the pass testable was tried and rejected —
-   * it re-couples the sweep to a second source of truth for "this round".
-   *
-   * The invariant is instead enforced by construction and audited by hand:
-   * every `zero` producer must route through `replaceTopic` (see the `team`
-   * bug: it used `noteTopic` and its snapshot was blanked in the pass that
-   * wrote it, so the roster never reached the model). When adding a `zero`
-   * topic, check its emit site calls `replaceTopic`, not `noteTopic`.
+   * `zero` on the `behavior` topic: exactly ONE LLM call of life. In the round
+   * that REPLACED it the older copy is EVICTED (removed, not tombstoned) and
+   * the fresh row survives its own pass; in a round that did not replace it the
+   * stale copy is evicted. This is the bug this test locks: the old
+   * `keepNewest = 0` branch blanked the fresh row in its own pass, so a
+   * per-turn reminder could never reach the model twice — or at all.
    */
-  it('zero leaves no row at the next COLLECT, whether or not it was replaced', () => {
-    triologue.note('NUDGE', 'brief now', undefined, 'brief');
+  // The "survives its own pass" half of `zero`: `replaced` is filled only by
+  // the caller-local `replaceTopic` closure inside `handleCollect`, so the
+  // tests below drive it by passing the topic in the `replaced` set directly.
+  // The counterpart rule is audited at the emit site: every `zero` producer
+  // must call `replaceTopic`, never `noteTopic` (the `team` bug: it used
+  // `noteTopic` and its snapshot was blanked in the pass that wrote it).
+  it('zero in a replacing round evicts the OLDER copy and keeps the fresh one', () => {
+    triologue.note('NUDGE', 'Output Behavior v1', undefined, 'behavior');
+    const [oldRow] = triologue.getMessagesRaw();
+
+    triologue.note('NUDGE', 'Output Behavior v2', undefined, 'behavior');
+    sweepReminders(envFor(triologue), new Set(['behavior']));
+
+    const rows = triologue.getMessagesRaw();
+    // The old row is gone from the carried context entirely — not blanked.
+    expect(rows.includes(oldRow)).toBe(false);
+    expect(isBlanked(oldRow)).toBe(false);
+    // The fresh copy is untouched and still reachable.
+    expect(contents(rows)).toContain('[NUDGE] Output Behavior v2');
+  });
+
+  it('zero in a non-replacing round evicts the stale copy', () => {
+    triologue.note('NUDGE', 'Output Behavior v1', undefined, 'behavior');
     const [row] = triologue.getMessagesRaw();
     sweepReminders(envFor(triologue), new Set());
-    expect(isBlanked(row)).toBe(true);
+    expect(triologue.getMessagesRaw().includes(row)).toBe(false);
+  });
+
+  it('eviction falls back to a tombstone when the hole would leave assistant→assistant', () => {
+    // assistant / note / assistant: removing the note would put two assistant
+    // rows side by side, which stricter providers reject.
+    triologue.agent('first');
+    const firstAssistant = triologue.getMessagesRaw()[0];
+    triologue.note('NUDGE', 'Output Behavior squeezed', undefined, 'behavior');
+    triologue.agent('second');
+    sweepReminders(envFor(triologue), new Set());
+
+    const rows = triologue.getMessagesRaw();
+    expect(rows.length).toBe(3);
+    expect(rows[0]).toBe(firstAssistant);
+    // The row survived structurally, but its content carries no rule text.
+    expect(isBlanked(rows[1])).toBe(true);
+    expect(contents(rows)).not.toContain('[NUDGE] Output Behavior squeezed');
+  });
+
+  it('a hole keeps length and every surviving TRUE index stable', () => {
+    triologue.note('MAIL', 'mail one', undefined, 'mail');
+    triologue.note('NUDGE', 'Output Behavior v1', undefined, 'behavior');
+    triologue.agent('after the note');
+    const before = triologue.length;
+    const assistantRow = triologue.at(2);
+
+    sweepReminders(envFor(triologue), new Set());
+
+    // Length is unchanged and the trailing row kept its TRUE-array index —
+    // the property wrap-up marks, title anchors and archive fingerprints need.
+    expect(triologue.length).toBe(before);
+    expect(triologue.at(2)).toBe(assistantRow);
+    expect(triologue.getMessagesRaw().length).toBe(before - 1);
   });
 
   it('todo and peer do not evict each other (separate topics, same category)', () => {
@@ -117,13 +160,15 @@ describe('retention sweep', () => {
   });
 
   it('preserves length, object identity and role sequence; keeps the [CATEGORY] prefix', () => {
-    triologue.note('NUDGE', 'old brief', undefined, 'brief');
+    // `once` topic: the stale row is BLANKED in place, so every row object and
+    // the hole-filtered view stay exactly as they were.
+    triologue.note('NUDGE', 'old todo', undefined, 'todo');
     triologue.agent('working');
-    triologue.note('NUDGE', 'new brief', undefined, 'brief');
+    triologue.note('NUDGE', 'new todo', undefined, 'todo');
     const before = triologue.getMessagesRaw().slice();
     const rolesBefore = before.map((m) => m.role);
 
-    sweepReminders(envFor(triologue), new Set());
+    sweepReminders(envFor(triologue), new Set(['todo']));
 
     const after = triologue.getMessagesRaw();
     expect(after.length).toBe(before.length);
@@ -134,17 +179,18 @@ describe('retention sweep', () => {
   });
 
   it('recomputes tokenCount on a blanking round and leaves it alone otherwise', () => {
-    triologue.note('NUDGE', 'x'.repeat(400), undefined, 'brief');
-    triologue.note('NUDGE', 'y'.repeat(400), undefined, 'brief');
+    triologue.note('NUDGE', 'x'.repeat(400), undefined, 'todo');
+    triologue.note('NUDGE', 'y'.repeat(400), undefined, 'todo');
 
     const before = triologue.getTokenCount();
+    // Non-replacing round: `once` is silent, `zero` has nothing stale, `keep`
+    // is untouched — so nothing is reclaimed and tokenCount must not move.
     sweepReminders(envFor(triologue), new Set());
-    const after = triologue.getTokenCount();
-    expect(after).toBeLessThan(before);
+    expect(triologue.getTokenCount()).toBe(before);
 
-    // Second pass blanks nothing (the rows already hold the placeholder).
-    sweepReminders(envFor(triologue), new Set());
-    expect(triologue.getTokenCount()).toBe(after);
+    // Replacing round: the older todo row is blanked, which reclaims budget.
+    sweepReminders(envFor(triologue), new Set(['todo']));
+    expect(triologue.getTokenCount()).toBeLessThan(before);
   });
 });
 
@@ -227,5 +273,38 @@ describe('cadence registry', () => {
 
   it('keeps hook retention at keep (content-probed by hook/sequence.ts)', () => {
     expect(REMINDER_POLICY.hook.retention).toBe('keep');
+  });
+
+  it('registers the Output Behavior restatement as a per-turn zero NUDGE', () => {
+    expect(REMINDER_POLICY.behavior).toEqual({ category: 'NUDGE', every: 1, retention: 'zero' });
+    expect(nudgeEvery('behavior')).toBe(1);
+  });
+});
+
+describe('Output Behavior sandwich', () => {
+  it('renders the same headlines in the head and the tail digest', () => {
+    const head = buildOutputBehaviorSection();
+    const tail = buildOutputBehaviorDigest();
+    // Every shaping rule that the head spells out at length must also appear,
+    // by headline, in the per-turn tail — the lock that keeps the two halves
+    // from drifting apart.
+    const headlines = [
+      "Match the user's language.",
+      'Start with the conclusion.',
+      'Provide your evidence.',
+      'Speak positively; never interleave fault analysis.',
+      'Outline the difference.',
+      'No filler narration.'
+    ];
+    for (const headline of headlines) {
+      expect(head).toContain(`**${headline}**`);
+      expect(tail).toContain(headline);
+    }
+    expect(tail.startsWith('[NUDGE] ')).toBe(true);
+    expect(tail).toContain('Say what holds now, not how it got there.');
+  });
+
+  it('is delivered in plan mode too (the head is not only in buildCommonSections)', () => {
+    expect(buildPlanBasePrompt(process.cwd())).toContain('## Output Behavior');
   });
 });

@@ -18,6 +18,7 @@ import {
   buildLaunchArgsSection,
   buildLeadAgentMemorySection,
   buildPinnedTodoSection,
+  buildOutputBehaviorSection,
   buildVerificationSection
 } from './common.js';
 import { buildIntentLanguageSection } from './intent-lang.js';
@@ -32,7 +33,7 @@ import { buildTeammatePrompt } from './teammate.js';
  * Lead-only — teammates never enter plan mode, so this lives in lead.ts rather
  * than the shared common.ts.
  */
-function buildPlanBasePrompt(workDir: string): string {
+export function buildPlanBasePrompt(workDir: string): string {
   return `You are a planning agent at ${workDir}.
 
 ## Your Mission
@@ -104,6 +105,8 @@ But your FINAL plan must be:
 ${buildLaunchArgsSection()}
 
 ${buildVerificationSection()}
+
+${buildOutputBehaviorSection()}
 
 ${buildIntentLanguageSection()}`;
 }
