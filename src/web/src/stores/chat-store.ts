@@ -142,7 +142,15 @@ export const useChatStore = defineStore('chat', () => {
    *  fetched from /config with the same defaults rule as `persistent`: an
    *  all-null record until the server answers, so the identity card shows
    *  placeholders rather than a value inherited from another instance. */
-  const identity = ref<InstanceIdentity>({ provider: null, model: null, workDir: null, sessionId: null });
+  const identity = ref<InstanceIdentity>({
+    provider: null,
+    model: null,
+    workDir: null,
+    sessionId: null,
+    // No process identified yet: a null token can never equal a real one, so a
+    // first /config answer always counts as a fresh process.
+    bootToken: null
+  });
   /** Per-file upload size cap (MB), fetched from the server's /config
    *  endpoint. Defaults to 50 so the UI is still usable when /config is
    *  unreachable. Moved here from ChatInput.vue so the fetch is app-level

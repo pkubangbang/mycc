@@ -140,7 +140,10 @@ describe('mergeDump — the summary answers "twice?" and "lost?" at a glance', (
       inputText: 'draft',
       pendingFiles: ['a.png'],
       steeringBuffer: [],
-      pendingSteeringReview: []
+      pendingSteeringReview: [],
+      questionQueue: [],
+      questionRevision: -1,
+      steeringRevision: -1
     },
     cursor: { lastRenderedSeq: 12, clearBoundarySeq: 0, historyDirty: false, lastHistoryEtag: 'abc', sessionId: 's1' },
     messages: [
@@ -225,7 +228,10 @@ describe('dumpFilename / serializeDump', () => {
           inputText: '',
           pendingFiles: [],
           steeringBuffer: [],
-          pendingSteeringReview: []
+          pendingSteeringReview: [],
+          questionQueue: [],
+          questionRevision: -1,
+          steeringRevision: -1
         },
         cursor: { lastRenderedSeq: 0, clearBoundarySeq: 0, historyDirty: false, lastHistoryEtag: null, sessionId: null },
         messages: [],
