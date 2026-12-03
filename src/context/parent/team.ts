@@ -122,10 +122,16 @@ Answer: ${answer}
    * Waits for the child to send 'teammate_ready' before returning
    */
   async createTeammate(name: string, role: string, prompt: string): Promise<string> {
-    // Check if teammate already exists
+    // Check if teammate already exists. A crashed ('failed') teammate keeps its
+    // name until its estate is released — reuse goes through tm_remove, which
+    // is the only path that releases issues, eta and the memory row.
     const existing = this.getTeammate(name);
     if (existing && existing.status !== 'shutdown') {
-      return `Error: Teammate '${name}' already exists with status ${existing.status}`;
+      const hint =
+        existing.status === 'failed'
+          ? ` It crashed; run tm_remove(name="${name}") to release it, then create it again.`
+          : '';
+      return `Error: Teammate '${name}' already exists with status ${existing.status}.${hint}`;
     }
 
     // The teammate's WORKDIR is always the lead's workdir, so the two share
@@ -155,10 +161,6 @@ Answer: ${answer}
     // Store in memory
     MemoryStore.createTeammate(name, role, prompt);
 
-    // Clear stale unread mail from a previous incarnation of this teammate
-    const mailbox = new MailBox(name);
-    mailbox.clearUnread();
-
     // Spawn child process using tsx.
     // Spawn with the LEAD's workdir as cwd so the teammate's relative `.mycc/`
     // store resolves to the same project store the lead uses (shared
@@ -175,12 +177,21 @@ Answer: ${answer}
     this.statuses.set(name, 'working');
 
     // Handle IPC messages from child
+    // Identity guard: a child that has been replaced or rolled back must not
+    // speak for the teammate name any more. `processes.set` runs before this
+    // registration, and a soft removal keeps the entry until the child exits,
+    // so the graceful path still passes. handleChildMessage receives only the
+    // NAME, so this is the only place the handle is still in scope.
     child.on('message', (msg: IpcMessage) => {
+      if (this.processes.get(name) !== child) return;
       void this.handleChildMessage(name, msg);
     });
 
     // Handle process exit
     child.on('exit', (code) => {
+      // Ignore a child that was replaced or rolled back: the name now belongs
+      // to a different process, or to nobody.
+      if (this.processes.get(name) !== child) return;
       // A non-zero exit is a CRASH, not a clean shutdown — report it as such
       // so `tm_await` cannot answer "all done" for a teammate that died.
       const crashed = code !== 0 && code !== null;
@@ -188,6 +199,8 @@ Answer: ${answer}
       this.statuses.set(name, status);
       MemoryStore.updateTeammateStatus(name, status);
       this.processes.delete(name);
+      // A queued question from a dead child can never be answered.
+      this.dropPendingQuestionsFrom((s) => s === name, `teammate ${name} exited`);
       // Route the exit notice into the teammate's own drawer (not the main
       // chat log) by using the @name/tool label convention. The `exit` tool
       // tag doubles as a sentinel: the WebUI treats a teammate whose LAST
@@ -203,10 +216,12 @@ Answer: ${answer}
 
     // Handle errors
     child.on('error', (err) => {
+      if (this.processes.get(name) !== child) return;
       this.context.core.brief('error', name, `Process error: ${err.message}`);
       this.statuses.set(name, 'failed');
       MemoryStore.updateTeammateStatus(name, 'failed');
       this.processes.delete(name);
+      this.dropPendingQuestionsFrom((s) => s === name, `teammate ${name} failed`);
     });
 
     // Send spawn config to child via IPC (with pre-assigned triologue path and session ID)
@@ -241,11 +256,15 @@ Answer: ${answer}
 
     if (!ready) {
       // Roll back every registration this spawn created BEFORE reporting
-      // failure, so a failed spawn leaves no phantom teammate behind.
+      // failure, so a failed spawn leaves no phantom teammate behind. The
+      // record is REMOVED rather than given a status: this teammate never
+      // existed, so it must not answer getTeammate/listTeammates. A missing
+      // row also makes the exit handler's own status write a no-op, which is
+      // what stops the killed child from re-registering itself.
       child.kill('SIGTERM');
       this.processes.delete(name);
       this.statuses.delete(name);
-      MemoryStore.updateTeammateStatus(name, 'shutdown');
+      MemoryStore.removeTeammate(name);
       return `Error: Teammate '${name}' failed to initialize within 30s. The child process was killed.`;
     }
 
@@ -331,6 +350,22 @@ Answer: ${answer}
     if (msg.type === 'verbose') {
       const { tool, message, data } = msg as unknown as { tool: string; message: string; data?: unknown };
       this.context.core.verbose(tool, `[${sender}] ${message}`, data);
+      return;
+    }
+
+    // Teammate→teammate mail forwarded by a child. A child has no roster, so
+    // the parent is the only place a ghost recipient can be caught: writing
+    // the mailbox here (or in the child) strands the mail forever in a mailbox
+    // no process will ever read. Fire-and-forget — the bounce, if any, is
+    // itself a mailbox write the sender finds on its next COLLECT.
+    if (msg.type === 'mail_forward') {
+      const { to, from, title, content } = msg as unknown as {
+        to: string;
+        from: string;
+        title: string;
+        content: string;
+      };
+      this.forwardChildMail(sender, to, from, title, content);
       return;
     }
 
@@ -441,6 +476,43 @@ Answer: ${answer}
   }
 
   /**
+   * Deliver teammate→teammate mail forwarded by a child, validating the
+   * recipient against the authoritative roster first.
+   *
+   * A name is routable only while it addresses a live incarnation: present in
+   * the memory store and neither `shutdown` nor `failed`. Anything else (a
+   * never-existed name, a crashed teammate, a spawned-then-shut-down one) gets
+   * no mailbox write — the mail bounces back to the sender instead, naming the
+   * recipient, so a typo or a dead target surfaces to the agent that can fix it.
+   */
+  private forwardChildMail(sender: string, to: string, from: string, title: string, content: string): void {
+    const target = MemoryStore.getTeammate(to);
+    if (target && target.status !== 'shutdown' && target.status !== 'failed') {
+      new MailBox(to).appendMail(from, title, content);
+      return;
+    }
+
+    const reason = target ? `its status is ${target.status}` : 'no such teammate';
+    // Bounce to the sender when it is a live local teammate; otherwise the
+    // message has no local destination and the lead is told instead. (A peer
+    // sender's address is "<uuid>/lead", which is not a local mailbox.)
+    const backSender = MemoryStore.getTeammate(sender);
+    const senderIsLocal = !!backSender && backSender.status !== 'shutdown' && backSender.status !== 'failed';
+    const bounceTitle = `Undeliverable mail to '${to}'`;
+    const body =
+      `Your mail to '${to}' was NOT delivered: ${reason}.\n\n` +
+      `Title: ${title}\n\n${content}\n\n` +
+      `Mail to a teammate exists only while that teammate does — check the name with tm_print, or resend later.`;
+
+    if (senderIsLocal) {
+      new MailBox(sender).appendMail('lead', bounceTitle, body);
+    } else {
+      new MailBox('lead').appendMail('lead', `${bounceTitle} (from ${sender})`, body);
+    }
+    this.context.core.brief('warn', 'mail_to', `${sender} → ${to} bounced: ${reason}`);
+  }
+
+  /**
    * Get teammate info
    */
   getTeammate(name: string): Teammate | undefined {
@@ -516,8 +588,11 @@ Answer: ${answer}
   }): Promise<TeammateWaitReason> {
     const name = opts?.name;
     const maxWaitMs = opts?.timeoutMs ?? 10 * 60 * 1000;
+    // 'failed' is part of the default set: a crash is a teammate event, and
+    // omitting it would report a crashed teammate as 'all done'.
     const accepted: TeammateWaitReason[] = opts?.reasons ?? [
       'all done',
+      'failed',
       'holding',
       'mail',
       'steering',
@@ -635,11 +710,16 @@ Answer: ${answer}
   /**
    * Remove a teammate
    *
-   * The issue board and the process map are released here; the STATUS is
-   * released only when the child actually exits (its 'exit' handler owns
-   * that), so an in-flight IPC response is never dropped against a deleted
-   * entry. `releaseIssuesOwnedBy` keeps a claimed issue from staying
-   * `in_progress` with a dead owner forever.
+   * The issue board, the ETA, the memory row and the mailbox are released
+   * here; the STATUS is released only when the child actually exits (its
+   * 'exit' handler owns that), so an in-flight IPC response is never dropped
+   * against a deleted entry. `releaseIssuesOwnedBy` keeps a claimed issue
+   * from staying `in_progress` with a dead owner forever.
+   *
+   * This is also the only path that frees a name for reuse: a crashed
+   * ('failed') teammate keeps its NAME and its unread mail until removed, so
+   * mail addressed to the crashed incarnation is not silently inherited by
+   * its successor.
    *
    * @param name - Teammate name
    * @param force - If true, kill the process immediately; otherwise send soft shutdown
@@ -665,6 +745,11 @@ Answer: ${answer}
 
     this.teammateEta.delete(name);
     MemoryStore.removeTeammate(name);
+    // Release the mailbox with the name: pending mail for a teammate that no
+    // longer exists must not be inherited by a future incarnation, and a
+    // truncate here cannot race a live sender (a removed teammate is no longer
+    // writing).
+    new MailBox(name).clearUnread();
     // A queued question from a teammate being removed must not reach the user:
     // the answer could never be delivered, and the user would be answering on
     // behalf of a process that is already gone (row context-013).

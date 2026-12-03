@@ -6,8 +6,9 @@
  *     unread-{owner}.jsonl    ← inbox (moved to backlog on collect)
  *     readmail-{owner}.jsonl   ← backlog (append-only)
  *
- * When a teammate re-spawns, stale unread mail from a previous incarnation
- * is cleared by the parent via clearUnread() before the new spawn message.
+ * A name's mailbox is released with the name's estate (teammate removal via
+ * clearUnread()); a spawn never truncates it, so mail written by a still-live
+ * sender cannot be lost to a spawn-time truncate.
  */
 
 import * as fs from 'fs';
@@ -54,7 +55,13 @@ export class MailBox implements MailModule {
   }
 
   /**
-   * Clear all unread mail for this owner (used when re-spawning a teammate).
+   * Clear all unread mail for this owner.
+   *
+   * Called at TEARDOWN, never at spawn: a truncate racing a concurrent
+   * appendFileSync (a still-alive peer or teammate writing) drops that line,
+   * and a spawn-time truncate also throws away what a crashed incarnation
+   * left behind. A fresh owner simply has no file, so teardown is the only
+   * place this is needed.
    */
   clearUnread(): void {
     const p = this.getUnreadPath();

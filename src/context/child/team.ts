@@ -2,7 +2,8 @@
  * team.ts - ChildTeam implementation for child process
  *
  * Child team module with restricted capabilities:
- * - mailTo: writes directly to mailbox files
+ * - mailTo: lead mail writes the mailbox directly; mail to another teammate is
+ *   forwarded to the parent, which validates the recipient against its roster
  * - createTeammate: sends mail to lead requesting creation
  * - printTeam: IPC request to get team status
  * - All other operations: FORBIDDEN
@@ -95,13 +96,24 @@ export class ChildTeam implements TeamModule {
    * so the parent's TeamManager can track the deadline.
    */
   mailTo(name: string, title: string, content: string, from?: string, eta?: number): void {
+    const sender = from ?? this.owner;
+    // A child has no roster (listTeammates throws FORBIDDEN), so it cannot tell
+    // a live teammate name from a ghost. Route the mail through the parent,
+    // which owns the authoritative roster: it writes the mailbox itself and
+    // bounces the mail back to the sender when the recipient is not routable.
+    // Writing the file here would strand mail in a ghost's mailbox forever.
+    if (name !== 'lead') {
+      ipc.sendNotification('mail_forward', { to: name, from: sender, title, content });
+      return;
+    }
+
     const mail = new MailBox(name);
-    mail.appendMail(from ?? this.owner, title, content);
+    mail.appendMail(sender, title, content);
 
     // If this is child→lead with a positive eta, send IPC for budget tracking
     if (name === 'lead' && eta !== undefined && Number.isInteger(eta) && eta > 0) {
       const absoluteEta = Math.floor(Date.now() / 1000) + eta;
-      ipc.sendNotification('eta_update', { eta: absoluteEta, sender: from ?? this.owner });
+      ipc.sendNotification('eta_update', { eta: absoluteEta, sender });
     }
   }
 

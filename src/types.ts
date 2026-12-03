@@ -430,6 +430,9 @@ export type TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown' | 'fail
  * boolean, so callers (STOP, AWAIT, the `tm_await` tool) can pick the next
  * state machine node deterministically:
  *   - 'all done'  — target teammate(s) reached idle/shutdown (finished)
+ *   - 'failed'    — a teammate CRASHED: it stopped without finishing. Checked
+ *                   before 'all done' (both fire when nothing is working) so a
+ *                   crash is never reported as completion.
  *   - 'holding'   — a teammate is blocked on a question for a human
  *   - 'mail'      — new mail arrived in the lead's mailbox (teammate OR peer)
  *   - 'steering'  — a WebUI steering note was queued by the user
@@ -437,15 +440,20 @@ export type TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown' | 'fail
  *   - 'timeout'   — the max-wait safety valve fired
  *
  * Callers restrict which reasons break the wait via the `reasons` option
- * (default: all reasons). This list describes TEAMMATE EVENTS, not user
- * interrupts: 'esc' breaks the wait regardless of the list, because
- * awaitTeammates polls isNeglectedMode() FIRST each tick and returns 'esc'
- * whenever neglected mode is set — the user-interrupt (停止) is a preemptive,
- * out-of-band signal, never a thing the caller can "not accept". STOP passes
- * the full teammate-event set with a short `timeoutMs` (a bounded interactive
- * wait); AWAIT excludes 'all done'/'timeout' (an unbounded wait for new
- * events). In AUTO mode STOP skips its own wait entirely and lets AWAIT own
- * the teammate-event wait.
+ * (default: all reasons, 'failed' included). This list describes TEAMMATE
+ * EVENTS, not user interrupts: 'esc' breaks the wait regardless of the list,
+ * because awaitTeammates polls isNeglectedMode() FIRST each tick and returns
+ * 'esc' whenever neglected mode is set — the user-interrupt (停止) is a
+ * preemptive, out-of-band signal, never a thing the caller can "not accept".
+ * STOP passes the full teammate-event set with a short `timeoutMs` (a bounded
+ * interactive wait); AWAIT excludes 'all done'/'timeout' (an unbounded wait
+ * for new events) but keeps 'failed'. In AUTO mode STOP skips its own wait
+ * entirely and lets AWAIT own the teammate-event wait.
+ *
+ * Asymmetry worth knowing: an UNSCOPED wait (no `name`) keeps blocking for the
+ * full `timeoutMs` while ANY teammate is still working, so one crash is not
+ * reported until the other teammates finish or the timeout fires. Scope the
+ * wait with `name` to hear about that teammate's crash right away.
  */
 export type TeammateWaitReason = 'all done' | 'failed' | 'holding' | 'mail' | 'steering' | 'esc' | 'timeout';
 

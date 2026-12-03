@@ -61,6 +61,8 @@ function reasonToMessage(reason: string): string {
   switch (reason) {
     case 'all done':
       return 'All teammates finished their work.';
+    case 'failed':
+      return 'A teammate crashed (status: failed). Run tm_remove on it to release the name, then decide whether to respawn.';
     case 'holding':
       return 'A teammate has a question waiting for response.';
     case 'mail':
