@@ -56,7 +56,6 @@ vi.mock('ws', async () => {
 
 import { mountWebStack, type WebStackHost } from '../../serve/serve-web-stack.js';
 import { ClientRegistry } from '../../serve/serve-clients.js';
-import { DisconnectTimer } from '../../serve/serve-disconnect-timer.js';
 import { resetPeerWireAcceptor } from '../../serve/peer-wire.js';
 import type { HubHandler } from '../../serve/serve-ws-handler.js';
 import type { WsEventHost } from '../../serve/serve-ws-events.js';
@@ -66,10 +65,6 @@ function makeHost(): WebStackHost {
   const clients = new ClientRegistry();
   const wsEventHost: WsEventHost = {
     clients,
-    disconnectTimer: new DisconnectTimer(
-      { onGenuineDisconnect: () => undefined, onSuspend: () => undefined },
-      () => false
-    ),
     isRunning: () => true,
     replayConnectionState: () => undefined,
     recordInboundFrame: () => undefined,

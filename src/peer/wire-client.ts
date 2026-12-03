@@ -773,7 +773,7 @@ export async function connectPeer(rawUrl: string): Promise<string> {
 
   const daemonNote = peerDaemon
     ? ''
-    : '\nNote: the remote webui is NOT daemon-backed — it auto-shuts-down ~30s after its last human leaves; the wire will drop and this side will keep retrying.';
+    : '\nNote: the remote webui is NOT daemon-backed — it stays up only while its owning mycc process lives, so a restart or exit on that side drops the wire and this side keeps retrying.';
   return `Wire established to ${outcome.sid} at ${endpoint}. You can now mail_to("${outcome.sid}/lead") — the remote instance can reach you the same way. A pinned reminder todo records the peer.${daemonNote}`;
 }
 

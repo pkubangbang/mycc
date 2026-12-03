@@ -21,7 +21,6 @@ import { agentIO } from '../loop/agent-io.js';
 import { PromptAbortError } from '../loop/agent-io.js';
 import { setResultCallback } from '../utils/letter-box.js';
 import { sendToParent } from '../utils/parent-ipc.js';
-import { shouldDaemon } from '../config.js';
 import { getSteeringManager, joinSteeringNotes, type SteeringNote } from '../loop/steering-manager.js';
 import { getQuestionCenter } from '../loop/question-center.js';
 import { setWebUiUp } from '../loop/loop-events.js';
@@ -36,7 +35,6 @@ import {
   projectDisplayRecord,
   readTranscriptRecords
 } from './serve-history.js';
-import { DisconnectTimer } from './serve-disconnect-timer.js';
 import type { ServerDiagnostics } from './serve-diag.js';
 import { handleWsMessage, type HubHandler } from './serve-ws-handler.js';
 import type { WsEventHost } from './serve-ws-events.js';
@@ -152,27 +150,15 @@ export class ServeHub implements HubHandler, ServeHubLike {
    */
   private journaledRecords = 0;
 
-  // ── Disconnect-reconnect (encapsulated in DisconnectTimer) ──
+  // ── Client set ──
   //
-  // Lifecycle contract: the timer's `persist` predicate (shouldDaemon())
-  // guarantees `start()` is a no-op in a daemon, so the timer can NEVER arm
-  // and `onGenuineDisconnect` can NEVER fire in persistent mode. The callback
-  // therefore has exactly ONE reachable branch — gracefulShutdown() — and
-  // does NOT re-check shouldDaemon() to pick restart-vs-shutdown. The "restart
-  // instead of kill when persistent" intent lives entirely in restartServe().
-  private disconnectTimer = new DisconnectTimer(
-    {
-      onGenuineDisconnect: () => {
-        this.gracefulShutdown().catch((err) => {
-          agentIO.verbose('serve', `disconnect shutdown error: ${String(err)}`);
-        });
-      },
-      onSuspend: () => {
-        this.clients.closeAll();
-      }
-    },
-    () => shouldDaemon()
-  );
+  // The Web UI has NO idle/abandonment shutdown: when the last browser goes
+  // away the server stays up and waits (the loop keeps parking in
+  // waitForInput()). Shutdown is an explicit act — the 退出 button, ESC or
+  // Ctrl+C in the terminal — or the parent process dying (signal-handlers.ts
+  // 'disconnect' → gracefulTeardown). The orphan case that a disconnect timer
+  // used to cover is a Coordinator death, which the OS/IPC channel reports
+  // precisely, unlike browser absence.
 
   // ── Auto-mode providers (callbacks to avoid a module-load cycle with agent-io) ──
   private autoStateProvider: (() => boolean) | null = null;
@@ -334,7 +320,10 @@ export class ServeHub implements HubHandler, ServeHubLike {
     return this.lifecycle.stop(skipAbortInput);
   }
 
-  /** Called by: exit button, disconnect timeout, ESC neglection handler. */
+  /**
+   * Called by: exit button, ESC neglection handler, and the parent-process
+   * teardown ('disconnect' in signal-handlers.ts).
+   */
   async gracefulShutdown(): Promise<void> {
     return this.lifecycle.gracefulShutdown();
   }
@@ -391,10 +380,6 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   private notifyParentInactive(): void {
     sendToParent({ type: 'serve_mode', active: false }); // restore stdin filtering
-  }
-
-  private cancelDisconnectTimer(): void {
-    this.disconnectTimer.cancel();
   }
 
   private closeAllClients(): void {
@@ -500,7 +485,6 @@ export class ServeHub implements HubHandler, ServeHubLike {
       publishWebUiDown: () => this.publishWebUiDown(),
       notifyParentInactive: () => this.notifyParentInactive(),
       abortInput: () => this.abortInput(),
-      cancelDisconnectTimer: () => this.cancelDisconnectTimer(),
       closeAllClients: () => this.closeAllClients(),
       clearSteering: () => this.clearSteering(),
       clearQuestions: () => this.clearQuestions(),
@@ -524,14 +508,12 @@ export class ServeHub implements HubHandler, ServeHubLike {
   /**
    * The narrow surface the extracted WS event handlers may touch (see
    * serve-ws-events.ts). A getter rather than a field so it always reflects the
-   * CURRENT state — `inputResolver`, `clients` and `disconnectTimer` all mutate
-   * over a connection's lifetime, and a snapshot would hand the handlers stale
-   * ones.
+   * CURRENT state — `inputResolver` and `clients` both mutate over a
+   * connection's lifetime, and a snapshot would hand the handlers stale ones.
    */
   private get wsEventHost(): WsEventHost {
     return {
       clients: this.clients,
-      disconnectTimer: this.disconnectTimer,
       isRunning: () => this.running,
       replayConnectionState: (ws) => this.replayConnectionState(ws),
       abortAskCards: () => this.abortAskCards(),

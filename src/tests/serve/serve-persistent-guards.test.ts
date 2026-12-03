@@ -19,10 +19,11 @@
  *      terminal session's 退出 button keeps today's behaviour, distinct
  *      from the persistent-mode 重启 button.
  *
- * The disconnect-timer persist predicate is covered separately in
- * serve-disconnect-timer.test.ts (start() short-circuits when persist() is
- * true). The /health + /config endpoint shapes are covered live in
- * serve-health.test.ts (tmux). This file covers the remaining pure logic.
+ * Zero connected browsers no longer stops the server (the disconnect timer is
+ * gone): shutdown is the 退出 button, ESC/Ctrl+C, or the parent process dying
+ * (signal-handlers.ts 'disconnect' → gracefulTeardown). The /health + /config
+ * endpoint shapes are covered live in serve-health.test.ts (tmux). This file
+ * covers the remaining pure logic.
  */
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 

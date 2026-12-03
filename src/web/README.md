@@ -59,7 +59,10 @@ Serve mode can be activated two ways:
 **Deactivation** (all warm — no neglection, no LLM abort):
 - In-UI **退出** button → WS `exit` message → `gracefulShutdown()`.
 - **ESC** in terminal → Coordinator IPC → Lead serve handler → `hub.stop()` (warm exit, terminal input restored).
-- **30s disconnect timeout** — no client reconnected → `gracefulShutdown()`.
+- **Parent exit** → IPC channel closes → Lead `'disconnect'` handler → `gracefulTeardown()` (no Coordinator to serve; a `--daemon` Lead is exempt because its Coordinator leaves by design).
+
+Closing the last browser tab does **not** deactivate serve: the hub keeps
+running with zero clients and the loop keeps waiting for input.
 
 > Serve mode does **not** survive a Lead-process restart. A new Lead starts
 > fresh (ServeHub is closed on process exit).
@@ -357,8 +360,8 @@ conversation continues normally.
 
 ### Reconnect
 If the WS drops, the client waits 1.5s, re-fetches `/history`, then re-opens
-the socket. The server has a 30s disconnect timer — if no client reconnects
-within 30s, it performs a warm graceful shutdown.
+the socket. The server keeps running with no clients for as long as the mycc
+process lives, so a reconnect succeeds whenever the page comes back.
 
 ### Retry
 When the agent hits an error and shows a `Retry? [Y/n]` prompt, the StatusBar
@@ -372,7 +375,7 @@ shows a Retry button (and the prompt bubble detects `/retry/i` to toggle
 ### Backend (src/serve/)
 | File | Role |
 |------|------|
-| `serve-hub.ts` | Express + Vite + WS orchestrator singleton. Owns HTTP server, WS server, input bridge, messageLog, transcriptPath, `/history` endpoint, broadcast, 30s disconnect timer, graceful shutdown. |
+| `serve-hub.ts` | Express + Vite + WS orchestrator singleton. Owns HTTP server, WS server, input bridge, messageLog, transcriptPath, `/history` endpoint, broadcast, graceful shutdown. |
 | `serve-registry.ts` | Accessor + lifecycle registry for the serve stack, and the seam that keeps Express/Vite/WS OFF the plain-boot path. Holds no static import of `serve-hub.ts`: the heavy stack is materialized on demand by `ensureServeHub()` (a dynamic `import()`), which registers a factory via `registerServeHubFactory()`. Access is via `tryGetServeHub()` → `ServeHubLike \| null` (used by all boot-path callers) and `getServeHub()` (throws when the hub was never activated — call only after `ensureServeHub()`). `onServeHubReady(cb)` queues callbacks drained once the factory registers, so serve-unaware callers avoid a static import too. Avoids circular imports. |
 | `activate.ts` | `activateServe(port)` — starts hub, wires output/result callbacks, notifies Coordinator. Shared by `/serve` and `--serve`. |
 | `web-input-provider.ts` | The sole `InputProvider` for the state machine. Routes WS ↔ terminal. Clears `neglectedModeFlag` before each prompt. |
@@ -431,5 +434,5 @@ no race.
 | Enable at startup | `--serve` CLI flag | off |
 | Transcript path | Auto-set from session init | `.mycc/transcripts/lead-{ts}-triologue.jsonl` |
 | History cap | `ServeHub.MAX_LOG_SIZE` | 1000 entries |
-| Disconnect timeout | `ServeHub.RECONNECT_TIMEOUT_MS` | 30 000 ms |
+| Disconnect timeout | — | none (the server stays up with zero clients) |
 | WS reconnect delay | `main.ts` `reconnectTimer` | 1 500 ms |

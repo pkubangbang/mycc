@@ -476,7 +476,7 @@ for the coordinator's lifetime.** `/reload` only forwards `--serve`/`--host`
 **Behavior**:
 - Runs Express + Vite + WebSocket on a single port
 - While active, terminal input is disabled (only ESC and Ctrl+C forwarded)
-- Exit via ESC, in-UI exit button, or 30s disconnect timeout
+- Exit via ESC, in-UI exit button, or the parent process ending (closing the browser does not stop the server)
 
 ---
 

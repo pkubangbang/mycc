@@ -8,14 +8,14 @@
  *
  *   - peer sockets go into the SHARED wire registry (src/peer/wire-registry.ts)
  *     via the G3 injection, NOT into ServeHub's `clients` ClientRegistry;
- *   - the /peer/ws branch must NOT call `clients.add()` nor
- *     `disconnectTimer.cancel()` (onWsConnection does both today,
- *     serve-hub.ts:571-572), and its close path must NOT re-arm the
- *     disconnect timer — REJECTED alternative (would couple webui lifetime
- *     to a tenant): otherwise (a) one live peer wire pins clients.size > 0
- *     forever and the serve stack never auto-shuts-down after the last human
- *     leaves, or (b) a peer hangup becomes the event that tears down the
- *     webui 30s later (round-1 finding G1, CRITICAL).
+ *   - the /peer/ws branch must NOT call `clients.add()` nor touch the webui
+ *     client set (onWsConnection does both today,
+ *     serve-ws-events.ts), and its close path must NOT run the
+ *     "last browser left" reaction — REJECTED alternative (would couple webui
+ *     bookkeeping to a tenant): otherwise (a) one live peer wire pins
+ *     clients.size > 0 forever and swallows the last-client reaction, or
+ *     (b) a peer hangup looks like the last human leaving
+ *     (round-1 finding G1, CRITICAL).
  *
  * Token verification is OPTIONAL (plan §5 Security): the token is a shared
  * secret exchanged out-of-band (env `MYCC_WIRE_TOKEN`, same value on both
@@ -224,9 +224,8 @@ export class PeerWireAcceptor {
   }
 
   /** A new accepted peer socket. Isolated from the webui lifecycle (G1):
-   *  NO clients.add(), NO disconnectTimer.cancel() — the registry write and
-   *  the reminder todo happen on ANNOUNCE (the first identity evidence),
-   *  not on bare connect. */
+   *  NO clients.add() — the registry write and the reminder todo happen on
+   *  ANNOUNCE (the first identity evidence), not on bare connect. */
   private onConnection(ws: WebSocket): void {
     this.liveness.set(ws, { misses: 0 });
     ws.on('message', (data, isBinary) => {
@@ -400,8 +399,8 @@ export class PeerWireAcceptor {
    * leaves the pair entry to the dialer-side reconnect loop: we merely
    * prune the dead socket.
    *
-   * Deliberately does NOT touch the webui disconnect timer (G1): a peer
-   * hangup must never re-arm the 30s webui auto-shutdown.
+   * Deliberately does NOT touch the webui client set (G1): a peer hangup is
+   * a tenant event, never a "last browser left" event.
    */
   private onClose(ws: WebSocket, code: number): void {
     this.liveness.delete(ws);

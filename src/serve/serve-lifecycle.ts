@@ -71,7 +71,6 @@ export interface LifecycleHost {
   notifyParentInactive(): void;
   /** Resolve a blocked waitForInput() with null + drain card resolvers. */
   abortInput(): void;
-  cancelDisconnectTimer(): void;
   closeAllClients(): void;
   /** Terminal steering wipe (skipped mid-recycle). */
   clearSteering(): void;
@@ -184,7 +183,6 @@ export class ServeLifecycleState {
       if (!skipAbortInput) {
         this.host.abortInput();
       }
-      this.host.cancelDisconnectTimer();
       this.host.closeAllClients();
       await this.host.disposeStack();
       this.host.resetMessageLog();
@@ -210,9 +208,8 @@ export class ServeLifecycleState {
     }
   }
 
-  /** Called by: exit button, disconnect timeout, ESC neglection handler. */
+  /** Called by: exit button, ESC neglection handler, parent-process teardown. */
   async gracefulShutdown(): Promise<void> {
-    this.host.cancelDisconnectTimer();
     // stop(skipAbortInput=true): tear down servers + running=false, but defer
     // abortInput() to the tail so the restore message prints BEFORE the
     // fallback `agent >>` prompt (the "ESC quit serve" race).

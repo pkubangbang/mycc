@@ -9,6 +9,7 @@
 import chalk from 'chalk';
 import { agentIO } from './agent-io.js';
 import { tryGetServeHub } from '../serve/serve-registry.js';
+import { shouldDaemon } from '../config.js';
 import type { AgentContext } from '../types.js';
 import type { Cron } from 'croner';
 
@@ -118,6 +119,23 @@ export function registerSignalHandlers(
   // dev-server child and bound HTTP port are released before exit.
   process.on('SIGTERM', async () => {
     await gracefulTeardown('SIGTERM');
+  });
+
+  // ── Parent-death watch ──
+  // The Coordinator owns the terminal and is the only process allowed to
+  // restart or re-point the Lead. If it dies, this Lead is unreachable: a
+  // serve stack would keep its port bound and Vite alive with nobody able to
+  // type into or read from it. The IPC channel closing IS the parent-death
+  // signal (Node emits 'disconnect'), and it is exact — unlike browser
+  // absence, which says nothing about whether the process is still wanted.
+  //
+  // A daemon's Coordinator exits BY DESIGN right after spawning the Lead
+  // (child.unref() → exit 0), so 'disconnect' is normal there: the guard is
+  // what keeps a headless daemon alive.
+  process.on('disconnect', () => {
+    if (shouldDaemon()) return;
+    console.log(chalk.yellow('\nParent process exited — shutting down.'));
+    void gracefulTeardown('parent disconnect');
   });
 
   return gracefulTeardown;

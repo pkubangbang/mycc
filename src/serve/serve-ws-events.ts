@@ -7,29 +7,30 @@
  * more private methods on a 1500-line class.
  *
  * WHY THE HOST SHAPE IS EXPLICIT: each handler touches a different slice of the
- * hub (client registry, disconnect timer, replay state, inbound dispatch). The
- * interface spells out exactly how much of ServeHub a connection's lifecycle may
- * touch — and keeps the cycle rule visible: a close handler must NEVER re-arm the
- * reconnect timer while the stack is stopping.
+ * hub (client registry, replay state, inbound dispatch). The interface spells
+ * out exactly how much of ServeHub a connection's lifecycle may touch.
+ *
+ * A browser leaving NEVER stops the server: the hub keeps running with zero
+ * clients and the loop stays parked in waitForInput(). Shutdown is explicit
+ * (退出 / ESC / Ctrl+C) or comes from the parent process dying — see
+ * signal-handlers.ts.
  */
 
 import type { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 import { agentIO } from '../loop/agent-io.js';
 import type { ClientRegistry } from './serve-clients.js';
-import type { DisconnectTimer } from './serve-disconnect-timer.js';
 
 /** The hub surface a connection's lifecycle is allowed to touch. */
 export interface WsEventHost {
   readonly clients: ClientRegistry;
-  readonly disconnectTimer: DisconnectTimer;
   /** Whether the HTTP/WS stack is up (stop() clears it FIRST). */
   isRunning(): boolean;
   /**
    * Cancel outstanding lead-side ask cards (the blocking card a lead ask
    * awaits), resolving each to null. Called when the LAST browser drops:
-   * nobody can answer it, and in persistent serve mode the reconnect timer
-   * never expires.
+   * with no client left, nothing can answer a card, so leaving it pending
+   * would hang the tool that awaits it forever.
    */
   abortAskCards(): void;
   /**
@@ -61,10 +62,9 @@ export function wsDataToText(data: RawData): string {
   return data.toString('utf8');
 }
 
-/** A browser connected: register it, cancel the reconnect timer, sync its state. */
+/** A browser connected: register it and sync its state. */
 export function onWsConnection(host: WsEventHost, ws: WebSocket): void {
   host.clients.add(ws);
-  host.disconnectTimer.cancel(); // reconnect cancels 30s timer
   host.replayConnectionState(ws);
   ws.on('message', (data) => {
     const text = wsDataToText(data);
@@ -83,22 +83,22 @@ export function onWsConnection(host: WsEventHost, ws: WebSocket): void {
 }
 
 /**
- * A browser disconnected.
+ * A browser disconnected. The server itself is untouched — it waits for the
+ * next browser, however long that takes.
  *
- * The `isRunning()` guard is load-bearing: `stop()` closes every client, and
- * without it each close would re-arm the reconnect timer AFTER stop() already
- * cancelled it, leaving a stray timer running against a stopped server. A close
- * during shutdown is expected — skip the reconnect path entirely.
+ * The `isRunning()` guard is load-bearing: `stop()` closes every client, and a
+ * close during shutdown must not run the last-client reaction against a
+ * stopped stack. The `size === 0` check ignores sockets still parked in the
+ * registry after a suspend (they are reaped by the OS and their close frames
+ * arrive later); the reaction is idempotent, so an extra pass is harmless.
  */
 export function onWsClose(host: WsEventHost, ws: WebSocket): void {
   if (!host.isRunning()) return;
   host.clients.delete(ws);
   if (host.clients.size === 0) {
-    // No browser can answer a lead-side ask card now. Cancel it immediately,
-    // including in persistent serve mode where the reconnect timer never
-    // expires — otherwise the tool awaiting the card hangs forever.
+    // No browser can answer a lead-side ask card now — cancel it so the tool
+    // awaiting the card receives its "no answer" verdict instead of hanging.
     host.abortAskCards();
-    host.disconnectTimer.start();
   }
 }
 

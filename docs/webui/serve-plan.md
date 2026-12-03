@@ -30,15 +30,15 @@ agentIO outputCallback → WebSocket → Browser
    - **WebUI Exit button**: WebSocket sends `{ type: 'exit' }` → same graceful shutdown as ESC. No neglection, no abort. Agent completes current turn naturally.
    - **Ctrl+C**: Existing behavior — kills entire process group. No change needed.
 
-4. **Page close / WebSocket disconnect**: ServeHub starts a 30-second reconnect countdown. During this window, WebInputProvider continues blocking (no abort, no swap). If WebSocket reconnects → countdown cancelled, serve mode continues. If 30s elapse → same graceful shutdown as exit button (warm, no interrupt) → swap back to CLI.
+4. **Page close / WebSocket disconnect**: nothing happens to the server. The hub keeps running with zero clients, WebInputProvider keeps blocking, and the chat record is replayed from the transcript + message log when a browser comes back. Shutdown is explicit (退出 / ESC / Ctrl+C) or comes from the parent process ending (the Lead's `'disconnect'` handler → `gracefulTeardown()`).
 
-5. **No `/serve off` command**: Only `/serve [port]` to start. Exit is only through the three ways above.
+5. **No `/serve off` command**: Only `/serve [port]` to start. Exit is only through the ways above.
 
-6. **Browser reopen within 30s**: ServeHub maintains a server-side message log. On reconnect, the full history is replayed to the new browser session, restoring the chat record visually.
+6. **Browser reopen at any time**: ServeHub maintains a server-side message log. On reconnect, the full history is replayed to the new browser session, restoring the chat record visually.
 
-### Graceful Shutdown Flow (shared by ESC, Exit button, timeout)
+### Graceful Shutdown Flow (shared by ESC, Exit button, parent exit)
 
-All three exit paths perform the same steps:
+All exit paths perform the same steps:
 1. Do NOT set neglectedMode (no interrupt to current operation)
 2. Do NOT abort LLM
 3. `hub.stop()` — close Express + Vite + WS (internally calls `abortInput()` to wake blocked `waitForInput()`)
@@ -86,7 +86,7 @@ No wrapper needed. `WebInputProvider` itself handles switching by checking `hub.
 
 **New file**: `src/serve/serve-hub.ts`
 
-The orchestrator. Manages Express, Vite (middleware mode), WebSocket, input resolution, message log, and disconnect timer.
+The orchestrator. Manages Express, Vite (middleware mode), WebSocket, input resolution, and message log.
 
 ```typescript
 import express from 'express';
@@ -308,12 +308,13 @@ private onWsConnection(ws: WebSocket): void {
 
 ### WS close handler:
 
-- If this was the last client → `startDisconnectTimer()` (30s)
-- On WS connect → `cancelDisconnectTimer()` if timer exists
+- A browser leaving only removes it from the client set; with no client left the
+  pending ask cards are cancelled and the server keeps running.
+- On WS connect → the client is registered and the transient state is replayed.
 
 ### `gracefulShutdown()` (warm — no neglection, no LLM abort):
 
-Called by: Exit button (`{ type: 'exit' }` WS message), disconnect timeout (30s). ESC uses the same logic but via the agentIO neglection handler (see Step 6c).
+Called by: Exit button (`{ type: 'exit' }` WS message) and the parent-process `'disconnect'` teardown. ESC uses the same logic but via the agentIO neglection handler (see Step 6c).
 
 ```typescript
 private async gracefulShutdown(): Promise<void> {

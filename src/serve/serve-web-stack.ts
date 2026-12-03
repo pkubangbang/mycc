@@ -5,7 +5,7 @@
  * SCOPE: this module owns *building and tearing down* the HTTP stack and the
  * `/health`, `/dump`, `/history`, `/config` routes. It is deliberately
  * STATELESS about lifecycle: it never sets `running`, never publishes the
- * WebUI up/down seam, never touches the disconnect timer or the input bridge.
+ * WebUI up/down seam, never touches the client set or the input bridge.
  * The caller (ServeLifecycleState via ServeHub) drives it.
  *
  * Why extracted: these ~380 lines are pure wiring. Interleaved with the
@@ -354,8 +354,8 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
     chatServer.on('connection', (ws: WebSocket) => onWsConnection(host.wsEventHost(), ws));
     // Remote peer wire on /peer/ws (docs/peers/remote-peer-protocol.md).
     // Dedicated WebSocketServer with its OWN maxPayload; the acceptor NEVER
-    // touches clients or the disconnect timer (G1: peer wires must not sustain
-    // the webui lifetime).
+    // touches the webui client set (G1: peer wires are tenants, never a
+    // webui lifetime claim).
     try {
       getPeerWireAcceptor().createServer();
     } catch {
