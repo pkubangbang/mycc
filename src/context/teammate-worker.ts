@@ -44,8 +44,8 @@ let shutdownRequested = false;
 let triologuePath = '';
 let pendingModeChange: 'plan' | 'normal' | null = null;
 
-// Working directory — set from spawn message (defaults to process.cwd())
-let WORKDIR = process.cwd();
+// Working directory — always the process cwd (the lead workdir)
+const WORKDIR = process.cwd();
 
 // Budget/deadline tracking
 let budgetSent = false;
@@ -965,15 +965,12 @@ async function handleSpawn(msg: {
   prompt: string;
   triologuePath?: string;
   sessionId?: string;
-  cwd?: string;
 }): Promise<void> {
   teammateName = msg.name;
   teammateRole = msg.role;
 
-  // Set working directory from spawn message (e.g., a worktree path) or fall back to process.cwd()
-  if (msg.cwd) {
-    WORKDIR = msg.cwd;
-  }
+  // WORKDIR stays process.cwd() (the lead's workdir): the teammate works in
+  // the same project tree as the lead.
 
   // Set session context before creating any mailboxes (fail-fast)
   if (msg.sessionId) {

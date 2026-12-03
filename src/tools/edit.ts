@@ -70,7 +70,7 @@ export const editTool: ToolDefinition = {
       const resolvedPath = resolvePath(filePath, ctx.core.getWorkDir());
       args.path = resolvedPath; // Update args for requestGrant
 
-      // Check permission (respects plan mode, worktree ownership)
+      // Check permission (respects plan mode and project-directory containment)
       const grant = await ctx.core.requestGrant('edit_file', args);
       if (!grant.approved) {
         return grant.reason || 'Operation not permitted in current mode';

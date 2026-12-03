@@ -56,5 +56,5 @@
 | 51 | TurnVars | 轮次变量 | Per-turn data tier: last user query, nudge counters, extracted keywords. |
 | 52 | Two-Phase Await | 两阶段等待 | Phase 1: wait for working→idle. Phase 2: wait for idle→shutdown. |
 | 53 | Wiki | 知识库 | Persistent knowledge base using LanceDB for vector similarity search. |
-| 54 | Worktree | 工作树 | Git worktree for parallel branch work without switching branches. |
+| 54 | Worktree | 工作树 | A parallel checkout of the same repo on another branch — plain git state, created and removed with `git worktree` via bash; a periodic nudge lists stale ones. |
 | 55 | Wrap-Up | 收尾 | Background LLM call after ESC to produce a quick text-only response. |

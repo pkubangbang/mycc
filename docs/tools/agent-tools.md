@@ -560,7 +560,7 @@ interface ToolDefinition {
 - Spawns a child process using `fork()`
 - Creates mailbox at `.mycc/mail/<name>.jsonl`
 - Stores teammate info in memory (session-scoped)
-- Optional `cwd` parameter (worktree path) assigned at spawn time
+- Shares the lead's working directory (no per-teammate workspace)
 - Returns success message with teammate name
 
 **Example**:
@@ -1196,7 +1196,7 @@ All three are `['main']` (lead only — child processes use NoopPeerModule). Rea
 |------|------|----------|-------------|
 | message | string | yes | The commit message |
 | amend | boolean | no | Set to true to amend the previous commit |
-| cwd | string | no | Working directory for the git commit (e.g., a worktree path) |
+| cwd | string | no | Working directory for the git commit (e.g., a path in another checkout) |
 
 ---
 

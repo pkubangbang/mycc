@@ -36,7 +36,7 @@ const PROJECT_ROOT = getProjectRoot();
  * IPC message types (parent to child)
  */
 type ParentMessage =
-  | { type: 'spawn'; name: string; role: string; prompt: string; sessionId: string; cwd?: string }
+  | { type: 'spawn'; name: string; role: string; prompt: string; sessionId: string }
   | { type: 'message'; from: string; title: string; content: string }
   | { type: 'shutdown' }
   | { type: 'mode_change'; mode: 'plan' | 'normal' }
@@ -121,15 +121,15 @@ Answer: ${answer}
    * Spawn a teammate as a child process
    * Waits for the child to send 'teammate_ready' before returning
    */
-  async createTeammate(name: string, role: string, prompt: string, cwd?: string): Promise<string> {
+  async createTeammate(name: string, role: string, prompt: string): Promise<string> {
     // Check if teammate already exists
     const existing = this.getTeammate(name);
     if (existing && existing.status !== 'shutdown') {
       return `Error: Teammate '${name}' already exists with status ${existing.status}`;
     }
 
-    // Determine working directory: use provided cwd (e.g., a worktree) or lead's workdir
-    const spawnCwd = cwd || this.context.core.getWorkDir();
+    // The teammate's WORKDIR is always the lead's workdir, so the two share
+    // one project tree and one `.mycc/` store.
 
     // Generate triologue path in session directory
     const sessionId = getSessionId(this.sessionFilePath);
@@ -162,10 +162,8 @@ Answer: ${answer}
     // Spawn child process using tsx.
     // Spawn with the LEAD's workdir as cwd so the teammate's relative `.mycc/`
     // store resolves to the same project store the lead uses (shared
-    // session/mail/issues/mindmap). The `cwd` param above is NOT the process
-    // cwd — it's the teammate's sandboxed WORKDIR, sent via IPC and enforced
-    // by the grant system (writes confined to WORKDIR; reads outside it stay
-    // allowed).
+    // session/mail/issues/mindmap). The teammate's WORKDIR (sent via IPC) is
+    // the same path, so both agents work in one project tree.
     const child = spawnTsx({
       script: path.join(PROJECT_ROOT, 'src', 'context', 'teammate-worker.ts'),
       cwd: this.context.core.getWorkDir(),
@@ -218,8 +216,7 @@ Answer: ${answer}
       role,
       prompt,
       triologuePath,
-      sessionId,
-      cwd: spawnCwd
+      sessionId
     });
 
     // Wait for 'teammate_ready' notification with 30s timeout

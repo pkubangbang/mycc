@@ -15,11 +15,6 @@ vi.mock('../../context/grant/bash-judge.js', () => ({
   judgeBash: vi.fn()
 }));
 
-// Mock worktree-store so listWorktrees returns a controlled set.
-vi.mock('../../context/worktree-store.js', () => ({
-  listWorktrees: vi.fn()
-}));
-
 // Mock config for plan-mode-writable dirs.
 vi.mock('../../config.js', () => ({
   getPlanModeWritableDirs: vi.fn(() => ['.mycc/longtext', '.mycc/imgcache'])
@@ -27,7 +22,6 @@ vi.mock('../../config.js', () => ({
 
 import { evaluateGrant } from '../../context/grant/grant-evaluator.js';
 import { judgeBash } from '../../context/grant/bash-judge.js';
-import { listWorktrees } from '../../context/worktree-store.js';
 import type { GrantRequest } from '../../context/grant/types.js';
 
 // A minimal Core-shaped object with the methods evaluateGrant touches.
@@ -43,18 +37,11 @@ function makeCore(workDir: string, mode: 'plan' | 'normal' = 'normal', allowedFi
 
 describe('evaluateGrant', () => {
   let tempDir: string;
-  let worktreePath: string;
   const mockJudgeBash = vi.mocked(judgeBash);
-  const mockListWorktrees = vi.mocked(listWorktrees);
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-grant-test-'));
-    worktreePath = path.join(tempDir, '.worktrees', 'dev-agent');
-    fs.mkdirSync(worktreePath, { recursive: true });
-
     mockJudgeBash.mockReset();
-    mockListWorktrees.mockReset();
-    mockListWorktrees.mockResolvedValue([{ name: 'dev-agent', path: worktreePath, branch: 'feature/dev' }]);
   });
 
   afterEach(() => {
@@ -78,7 +65,7 @@ describe('evaluateGrant', () => {
       expect(result.reason).toContain('Plan mode');
     });
 
-    it('should reject bash commands in plan mode even for owned worktree', async () => {
+    it('should reject bash commands in plan mode for a child too', async () => {
       mockJudgeBash.mockResolvedValue({
         decision: 'block',
         reason: 'Cannot BUILD in plan mode. Verb "BUILD" modifies state.'
@@ -129,15 +116,14 @@ describe('evaluateGrant', () => {
     });
   });
 
-  describe('Worktree Ownership - File Operations', () => {
-    it('should auto-grant for files in owned worktree', async () => {
+  describe('Child in normal mode - project containment', () => {
+    it('should approve files inside the project directory', async () => {
       const core = makeCore(tempDir, 'normal');
-      const filePath = path.join(worktreePath, 'src', 'new-file.ts');
       const result = await evaluateGrant(
         'dev-agent',
         {
           tool: 'write_file',
-          path: filePath
+          path: path.join(tempDir, 'src', 'new-file.ts')
         },
         core
       );
@@ -146,7 +132,7 @@ describe('evaluateGrant', () => {
       expect(result.reason).toBeUndefined();
     });
 
-    it('should reject files outside owned worktree and project root', async () => {
+    it('should reject files outside the project directory', async () => {
       const core = makeCore(tempDir, 'normal');
       const filePath = path.join(os.tmpdir(), 'unrelated-dir', 'main-branch-file.ts');
       const result = await evaluateGrant(
@@ -159,19 +145,16 @@ describe('evaluateGrant', () => {
       );
 
       expect(result.approved).toBe(false);
-      expect(result.reason).toContain('outside your worktree');
+      expect(result.reason).toContain('outside the project directory');
     });
 
-    it('should allow writes within project root for child without worktree', async () => {
-      // A child with no owned worktree falls back to allowing writes within
-      // the project root (general project work, not worktree-specific).
-      mockListWorktrees.mockResolvedValue([]);
+    it('should approve relative paths resolved against the project workdir', async () => {
       const core = makeCore(tempDir, 'normal');
       const result = await evaluateGrant(
-        'no-worktree-agent',
+        'dev-agent',
         {
           tool: 'write_file',
-          path: path.join(tempDir, 'src', 'file.ts')
+          path: 'src/file.ts'
         },
         core
       );
@@ -179,21 +162,21 @@ describe('evaluateGrant', () => {
       expect(result.approved).toBe(true);
     });
 
-    it('should reject writes outside project root for child without worktree', async () => {
-      mockListWorktrees.mockResolvedValue([]);
+    it('should reject sibling-prefix paths outside the project directory', async () => {
+      // A bare startsWith would accept '<tempDir>-scratch'; whole-segment
+      // comparison must reject it.
       const core = makeCore(tempDir, 'normal');
-      const outside = path.join(os.tmpdir(), 'unrelated-dir', 'file.ts');
       const result = await evaluateGrant(
-        'no-worktree-agent',
+        'dev-agent',
         {
           tool: 'write_file',
-          path: outside
+          path: `${tempDir}-scratch/file.ts`
         },
         core
       );
 
       expect(result.approved).toBe(false);
-      expect(result.reason).toContain('outside your worktree');
+      expect(result.reason).toContain('outside the project directory');
     });
 
     it('should reject file op with no path', async () => {
@@ -303,8 +286,8 @@ describe('evaluateGrant', () => {
     });
   });
 
-  describe('Normal Mode - Auto-grant for owned worktree', () => {
-    it('should auto-grant bash commands for child with owned worktree', async () => {
+  describe('Normal Mode - child bash judging', () => {
+    it('should approve bash commands the judge allows', async () => {
       mockJudgeBash.mockResolvedValue({ decision: 'allow' });
       const core = makeCore(tempDir, 'normal');
       const result = await evaluateGrant(
@@ -320,14 +303,14 @@ describe('evaluateGrant', () => {
       expect(result.approved).toBe(true);
     });
 
-    it('should reject bash commands for child without worktree (non-read-only)', async () => {
+    it('should reject bash commands the judge blocks', async () => {
       mockJudgeBash.mockResolvedValue({
         decision: 'block',
         reason: 'Batch deletion from child process is not allowed.'
       });
       const core = makeCore(tempDir, 'normal');
       const result = await evaluateGrant(
-        'no-worktree-agent',
+        'dev-agent',
         {
           tool: 'bash',
           command: 'rm -rf node_modules',

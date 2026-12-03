@@ -499,7 +499,8 @@ async function runTodoNudge(
 async function runBriefAndWorktreeNudges(
   env: MachineEnv,
   turn: TurnVars,
-  replaceTopic: (topic: string, text: string) => void
+  replaceTopic: (topic: string, text: string) => void,
+  workDir: string
 ): Promise<void> {
   // 5. Brief nudging - remind agent to use brief tool.
   //    `nextBriefNudge` is re-armed to its registry cadence by the brief TOOL
@@ -519,12 +520,12 @@ async function runBriefAndWorktreeNudges(
   //     the reminder and arm the counter to the registry cadence so we don't
   //     nag every turn. If none, leave the counter at 0 (re-checked next pass).
   if (env.nextWtNudge === 0) {
-    const worktrees = await listWorktrees(process.cwd());
+    const worktrees = await listWorktrees(workDir);
     if (worktrees.length > 0) {
       const lines = worktrees.map((w) => `- ${w.name} at ${w.path} (branch: ${w.branch})`);
       replaceTopic(
         'worktree',
-        `Worktrees present. Remove one with bash (git worktree remove <path>) only if you are sure its branch is merged and no teammate is still working in it:\n${lines.join('\n')}`
+        `Worktrees present. Remove one with bash (git worktree remove <path>) only if you are sure its branch is merged and its directory is not in use:\n${lines.join('\n')}`
       );
       env.nextWtNudge = nudgeEvery('worktree')!;
     }
@@ -579,7 +580,7 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
     await runTodoNudge(env, turn, replaceTopic);
 
     // 5. Brief + worktree cleanup nudges.
-    await runBriefAndWorktreeNudges(env, turn, replaceTopic);
+    await runBriefAndWorktreeNudges(env, turn, replaceTopic, env.ctx.core.getWorkDir());
 
     // 6. Composite keyword extraction for proactive skill discovery.
     await skillSuggester.suggestSkill(env, turn, firstSteerNote);

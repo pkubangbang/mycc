@@ -5,13 +5,13 @@
 > - 授权评估器位于 `src/context/grant/grant-evaluator.ts`（非计划中的 `src/context/parent/grant.ts`），整个授权系统在 `src/context/grant/` 目录下（含 `bash-judge.ts`、`dangerous-commands.ts`、`intent-parser.ts`、`types.ts`、`index.ts`）。
 > - Bash 授权使用 `judgeBash` 5 步判定流程（`bash-judge.ts`），非计划中的简单危险命令列表。支持 Intent Lang 解析、`dangerous=i_know`/`batch=i_know` 参数、`ask_user` 交互确认。
 > - 计划模式（plan mode）不是一刀切拒绝：支持 `getAllowedFile()`（`plan_on` 指定的文件）和 plan-mode-writable 目录（如 `.mycc/longtext`、`.mycc/imgcache`）。
-> - 无 worktree 的子进程在 normal 模式下可写入项目根目录（fallback），非计划中的直接拒绝。
+> - 子进程在 normal 模式下可写入项目目录内的任意路径；项目目录之外的路径被拒绝。
 > - `GrantRequest` 类型包含 `intent` 字段（bash 必需），见 `src/context/grant/types.ts`。
 > - `requestGrant` 的 `args` 参数包含 `intent` 字段，见 `ChildCore.requestGrant` 和 `ParentContext.initializeIpcHandlers` 的 `grant_request` handler。
 
 ## Executive Summary
 
-Implement a **mode system** (`plan` / `normal`) combined with a **grant-based permission system** for child processes. In `plan` mode, all code changes are prohibited. In `normal` mode, children must request grants for sensitive operations outside their owned worktree.
+Implement a **mode system** (`plan` / `normal`) combined with a **grant-based permission system** for child processes. In `plan` mode, all code changes are prohibited. In `normal` mode, children must request grants for sensitive operations outside the project directory.
 
 ---
 
@@ -104,7 +104,7 @@ export class ChildCore implements CoreModule {
 Child processes **have zero knowledge of mode**:
 - No mode state stored in ChildCore
 - `requestGrant()` always sends IPC to parent
-- Parent evaluates the request against its mode and worktree ownership
+- Parent evaluates the request against its mode and project-directory containment
 - Child just tries things and gets blocked by parent - pure "blunt" mindset
 
 ### `/mode` Slash Command
@@ -138,9 +138,9 @@ Child Process                          Main Process
      │                                      │
      │     3. Check mode: plan → reject      │
      │                                      │
-     │     4. Check owned worktree:          │
-     │        - In owned wt → Auto-grant    │
-     │        - Outside wt → Reject         │
+     │     4. Check project containment:     │
+     │        - Inside project → Auto-grant │
+     │        - Outside project → Reject    │
      │                                      │
      │  5. grant_response(approved, reason) │
      │◀─────────────────────────────────────│
@@ -216,18 +216,13 @@ export async function evaluateGrant(
     ...
   }
 
-  // 3. Normal 模式文件操作：检查 worktree 所有权（子进程）
+  // 3. Normal 模式文件操作：检查项目目录包含关系（子进程）
   if (isChildProcess) {
-    const worktrees = await listWorktrees(core.getWorkDir());
-    const ownedWt = worktrees.find(wt => wt.name === sender);
-    if (ownedWt) {
-      // 在 owned worktree 内 → 自动授权
-    }
-    // 无 owned worktree → 允许写入项目根目录（fallback）
-    if (resolved.startsWith(core.getWorkDir())) {
+    const resolved = path.resolve(core.getWorkDir(), request.path);
+    if (isPathContained(resolved, core.getWorkDir())) {
       return { approved: true };
     }
-    // 项目根目录外 → 拒绝
+    // 项目目录之外 → 拒绝
   }
 
   // 4. Normal 模式 lead（父进程）：允许

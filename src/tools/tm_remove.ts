@@ -47,21 +47,6 @@ export const tmRemoveTool: ToolDefinition = {
     try {
       ctx.team.removeTeammate(name, force);
 
-      // Close the cleanup todo auto-created in tm_create for this teammate.
-      // The todo note follows the convention `cwd=<path>`. The actual git
-      // worktree directory is left for the lead to remove via bash
-      // (e.g., `git worktree remove .worktrees/<name>`).
-      const todos = ctx.todo.getItems().filter((i) => !i.done && i.note && i.note.startsWith('cwd='));
-      for (const todo of todos) {
-        // Only close todos whose cwd path basename matches the teammate name
-        const cwdVal = todo.note!.substring(4);
-        const lastSeg = cwdVal.replace(/\\/g, '/').split('/').pop();
-        if (lastSeg === name) {
-          ctx.todo.updateTodo(todo.id, todo.hash, todo.name, true, todo.note);
-          ctx.core.brief('info', 'tm_remove', `Closed worktree cleanup todo for '${name}' (${cwdVal})`);
-        }
-      }
-
       return 'OK';
     } catch (error: unknown) {
       const err = error as Error;

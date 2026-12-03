@@ -4,8 +4,8 @@
 
 import type { Core } from '../parent/core.js';
 import { judgeBash } from './bash-judge.js';
-import { listWorktrees } from '../worktree-store.js';
 import { getPlanModeWritableDirs } from '../../config.js';
+import { isSamePath } from '../../utils/path.js';
 import * as path from 'path';
 import type { GrantRequest } from './types.js';
 
@@ -40,7 +40,7 @@ export function isPlanModeWritablePath(resolvedPath: string, workDir: string): b
 export function isPathContained(candidate: string, root: string): boolean {
   const normCandidate = path.resolve(candidate);
   const normRoot = path.resolve(root);
-  if (normCandidate === normRoot) return true;
+  if (isSamePath(normCandidate, normRoot)) return true;
   const rel = path.relative(normRoot, normCandidate);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
@@ -49,7 +49,7 @@ export function isPathContained(candidate: string, root: string): boolean {
  * Evaluate a grant request from a child process or tool
  *
  * For bash: Uses the 6-step judging process
- * For files: Checks mode and worktree ownership
+ * For files: checks mode, then project-directory containment
  */
 export async function evaluateGrant(
   sender: string,
@@ -128,24 +128,14 @@ export async function evaluateGrant(
     };
   }
 
-  // Normal mode for file operations: check worktree ownership (child processes)
+  // Normal mode for file operations (child processes): a child may modify any
+  // path inside the project directory. The authority to change the shared tree
+  // is the project containment check below, not a workspace-location check.
   if (isChildProcess) {
     if (!request.path) {
       return { approved: false, reason: `No path provided for ${request.tool}` };
     }
 
-    const worktrees = await listWorktrees(core.getWorkDir());
-    const ownedWt = worktrees.find((wt) => wt.name === sender);
-
-    if (ownedWt) {
-      const resolved = path.resolve(core.getWorkDir(), request.path);
-      if (isPathContained(resolved, ownedWt.path)) {
-        return { approved: true }; // Auto-grant for owned worktree
-      }
-    }
-
-    // No owned worktree — fall back to allowing writes within the project root.
-    // This supports teammates spawned for general project work (not worktree-specific tasks).
     const resolved = path.resolve(core.getWorkDir(), request.path);
     if (isPathContained(resolved, core.getWorkDir())) {
       return { approved: true };
@@ -153,7 +143,7 @@ export async function evaluateGrant(
 
     return {
       approved: false,
-      reason: `'${request.path}' is outside your worktree. Teammates can only modify files within their assigned worktree.`
+      reason: `'${request.path}' is outside the project directory. Teammates can only modify files within the project.`
     };
   }
 

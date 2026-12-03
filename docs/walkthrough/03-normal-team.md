@@ -113,7 +113,7 @@ If a teammate needs these, it must **request via mail_to to the lead**.
 ### IPC for Write Operations
 When a teammate calls `write_file` or `edit_file`, the operation goes through IPC:
 1. Teammate sends a `sendRequest` to the parent
-2. Parent evaluates the **grant system** (worktree ownership, mode check)
+2. Parent evaluates the **grant system** (mode check, project-directory containment)
 3. Parent executes the operation and sends the result back
 4. Teammate receives the response and continues
 
@@ -507,7 +507,7 @@ This prevents race conditions on knowledge access. If teammates need to share kn
 1. **File-based mail over direct IPC**: Decouples agents — they don't need to be synchronized. Mail persists even if the recipient is busy.
 2. **Two-phase await**: Prevents race conditions — the lead waits for work to complete before waiting for shutdown.
 3. **Auto-claim**: Eliminates the need for explicit task assignment — idle teammates pick up work automatically.
-4. **Child scope restrictions**: Teammates can't spawn their own teammates (prevents runaway processes). Write operations go through IPC (enforces worktree ownership).
+4. **Child scope restrictions**: Teammates can't spawn their own teammates (prevents runaway processes). Write operations go through IPC (the parent enforces plan mode and project-directory containment).
 5. **Confusion index with help request**: Teammates self-detect when they're stuck and escalate to the lead.
 
 ---

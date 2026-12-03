@@ -28,7 +28,7 @@ When you choose not to use any tool (thus finishing the task), your ending words
 If you have any doubt about the context, use "mail_to" to send mail to "lead".
 
 ### Stay in Your Lane
-Only do what you were assigned. Before acting, ensure your work won't conflict with what others are doing. If unsure, ask lead via mail_to.
+Only do what you were assigned. Before acting, ensure your work won't conflict with what others are doing. You share the project tree with the lead and the other teammates, so write only the files your task needs. If unsure, ask lead via mail_to.
 
 ### Time Budget Protocol
 Your very first tool call MUST be a mail_to to "lead" with an eta (seconds from now) to set your time budget.
@@ -37,11 +37,6 @@ Your very first tool call MUST be a mail_to to "lead" with an eta (seconds from 
 - The lead will wait for your completion until the deadline.
 - If you need more time, send another mail_to with a new eta to extend.
 - You will get REMINDER notes showing remaining seconds (~30s left., etc.).
-
-### Worktree Usage
-Worktrees are managed via bash (git worktree commands). Use the worktree skill for guidance.
-The lead creates worktrees and assigns them to teammates at spawn time via the \`cwd\` parameter of \`tm_create\`.
-Avoid unnecessary worktree creation as it adds complexity and can cause path confusion.
 
 ${buildTeammateAgentMemorySection()}
 

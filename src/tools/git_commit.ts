@@ -3,27 +3,25 @@
  *
  * Scope: ['main', 'child'] - Available to all agents
  *
- * This tool enforces the "ask before commit" rule by:
- * 1. Checking if teammate is in a worktree (only worktree owners can commit)
- * 2. Asking user for permission via ctx.core.question()
- * 3. Only executing git commit if user grants permission
- * 4. Rejecting if user denies
+ * This tool enforces the "ask before commit" rule:
+ * 1. Asking user for permission via ctx.core.question()
+ * 2. Only executing git commit if user grants permission
+ * 3. Rejecting if user denies
  *
- * For teammates NOT in a worktree, the tool sends mail to lead instead of committing.
+ * The rule is the same for the lead and every teammate: commit authority is the
+ * user's answer (or an allow-listed branch), never the agent's location.
  *
  * Parameters:
  * - message: The commit message (required)
  * - amend: Whether to amend the previous commit (optional, default false)
- * - cwd: Working directory for the git commit (optional, e.g. a worktree path
- *   like ".worktrees/feat"). If omitted, uses the agent's current working
+ * - cwd: Working directory for the git commit (optional, e.g. a path in
+ *   another checkout). If omitted, uses the agent's current working
  *   directory.
  */
 
 import type { ToolDefinition, AgentContext } from '../types.js';
 import type { Core } from '../context/parent/core.js';
 import { agentIO } from '../loop/agent-io.js';
-import { MailBox } from '../context/shared/mail.js';
-import { findWorktreeByName } from '../context/worktree-store.js';
 import { parseAutoCommitEntry } from '../loop/auto-state.js';
 import path from 'path';
 import { spawn } from 'child_process';
@@ -72,7 +70,7 @@ export const gitCommitTool: ToolDefinition = {
       cwd: {
         type: 'string',
         description:
-          'Working directory for the commit, e.g. a worktree path like ".worktrees/feat". Defaults to the agent\'s current working directory.'
+          "Working directory for the commit, e.g. a path in another checkout. Defaults to the agent's current working directory."
       }
     },
     required: ['message']
@@ -89,53 +87,20 @@ export const gitCommitTool: ToolDefinition = {
     }
 
     // Determine the working directory for git operations.
-    // Default to the agent's workDir; allow override via `cwd` (e.g., a worktree).
+    // Default to the agent's workDir; allow override via `cwd` (e.g., another checkout).
+    if (cwdArg !== undefined && typeof cwdArg !== 'string') {
+      return 'Error: The "cwd" parameter must be a string path';
+    }
     let commitCwd = cwdArg || ctx.core.getWorkDir();
 
     // Resolve relative cwd against the agent workDir so the lead can pass
-    // ".worktrees/feat" and have it resolve against the project root.
+    // "other-checkout" and have it resolve against the project root.
     if (!path.isAbsolute(commitCwd)) {
       commitCwd = path.resolve(ctx.core.getWorkDir(), commitCwd);
     }
 
-    // Check if this is a child process (teammate) without a worktree
-    // Teammates can only commit if they are in a dedicated worktree
-    if (!agentIO.isMainProcess()) {
-      const agentName = ctx.core.getName();
-
-      // Query git worktrees and check if this agent owns one (by name convention)
-      const ownedWorktree = await findWorktreeByName(agentName, ctx.core.getWorkDir());
-
-      // Check if we're committing inside a worktree owned by this agent
-      const isInOwnedWorktree =
-        ownedWorktree && (commitCwd === ownedWorktree.path || commitCwd.startsWith(ownedWorktree.path + path.sep));
-
-      if (!isInOwnedWorktree) {
-        // Not in a worktree - send mail to lead instead of committing
-        const mail = new MailBox('lead');
-        mail.appendMail(
-          agentName,
-          'Git Commit Request',
-          [
-            `I would like to make a git commit:`,
-            ``,
-            `**Message:** ${message}`,
-            amend ? `**Amend:** true` : '',
-            ``,
-            `Since I'm not in a dedicated worktree, I cannot commit directly.`,
-            `Please review and commit on my behalf if appropriate.`,
-            ``,
-            `To commit for me, you can use:`,
-            amend ? `\`git commit --amend -m "${message}"\`` : `\`git commit -m "${message}"\``
-          ]
-            .filter(Boolean)
-            .join('\n')
-        );
-
-        ctx.core.brief('info', 'git_commit', `Commit request sent to lead via mail`);
-        return `Not in a dedicated worktree. Commit request has been sent to the lead via mail.\n\nThe lead will review and commit on your behalf. Check your mail for responses.`;
-      }
-    }
+    // Every agent (lead or teammate) reaches the same permission gate below:
+    // a teammate's question() travels to the user through the question dock.
 
     // Check if there are staged changes before asking for permission
     try {
@@ -172,8 +137,7 @@ export const gitCommitTool: ToolDefinition = {
     // so skipping it is exactly the pre-`/auto-commit` behavior.
     //
     // PLAN MODE ALWAYS WINS: the grant is a capability, never a mode override.
-    // Placed AFTER the child/worktree gate (a teammate in its own worktree can
-    // never inherit the lead's grant) and AFTER the staged-changes check.
+    // Placed AFTER the staged-changes check.
     const core = ctx.core as Core;
     const autoMode = ctx.core.getAuto();
     let autoApproved = false;
@@ -245,9 +209,10 @@ export const gitCommitTool: ToolDefinition = {
       if (denied) {
         // Auto mode: question() returns the onEsc default ('n') without user
         // input, so "denied" here is an auto-rejection, not a real user "No".
-        // source === 'auto' is false for child processes, so teammates (which
-        // route via mail above) are unaffected — this only triggers for the
-        // lead in auto mode.
+        // This branch is reachable for the lead only if question() answered
+        // from the lead's auto state: in auto mode the parent settles a
+        // teammate's question at intake with the same onEsc default, so a
+        // teammate's commit is auto-denied the same way.
         if (source === 'auto') {
           ctx.core.brief('info', 'git_commit', 'Commit auto-rejected (auto mode is on)');
           return (

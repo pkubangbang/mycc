@@ -398,11 +398,11 @@ export interface BgTask {
 // ============================================================================
 
 /**
- * Worktree - git worktree for parallel work
+ * WorkTree - a git worktree found under `.worktrees/`
  *
- * Worktrees are queried live from `git worktree list --porcelain` — there is
- * no JSON persistence. The `name` field is derived from `path.basename(path)`
- * and by convention equals the teammate name assigned to the worktree.
+ * Queried live from `git worktree list --porcelain` — there is no JSON
+ * persistence and no agent identity attached. The `name` field is derived from
+ * `path.basename(path)` and only labels the entry for the cleanup nudge.
  */
 export interface WorkTree {
   name: string; // path basename; conventionally the teammate name
@@ -556,7 +556,7 @@ export interface CoreModule {
   ): Promise<PictureResult>;
   /**
    * Request grant for sensitive operations (write_file, edit_file, bash)
-   * Parent's Core checks mode and worktree ownership internally.
+   * Parent's Core checks mode and project-directory containment internally.
    * Child's Core sends IPC to parent for evaluation.
    * @param tool - The tool requesting grant
    * @param args - Tool arguments (path for file ops, command and intent for bash)
@@ -637,8 +637,8 @@ export interface CoreModule {
    * `off --all` clears). Tools must consult THIS list rather than re-reading
    * the flag, which only ever holds the original launch value.
    *
-   * Teammates (child processes) see an empty list: the grant is lead-only and
-   * a teammate in its own worktree can never inherit the lead's authorization.
+   * Teammates (child processes) see an empty list: the grant is lead-only, so
+   * a teammate's commit always falls through to the confirmation prompt.
    */
   getAutoCommitBranches(): string[];
   /**
@@ -1180,7 +1180,7 @@ export interface IpcHandlerRegistration {
  * Team module interface
  */
 export interface TeamModule {
-  createTeammate(name: string, role: string, prompt: string, cwd?: string): Promise<string>;
+  createTeammate(name: string, role: string, prompt: string): Promise<string>;
   getTeammate(name: string): Teammate | undefined;
   listTeammates(): { name: string; role: string; status: TeammateStatus }[];
   awaitTeammates(opts?: {

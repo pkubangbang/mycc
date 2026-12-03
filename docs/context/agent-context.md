@@ -58,7 +58,7 @@ AgentContext 接口包含 9 个模块（`src/types.ts` 中 `AgentContext`）。�
 | wiki | `WikiModule` | `WikiManager` | `ChildWiki`（IPC转发） | `parent/wiki.ts`, `child/wiki.ts` |
 | peer | `PeerModule` | `PeerManager` | `NoopPeerModule`（no-op） | `peer/peer.ts` |
 
-**注意：** 没有独立的 `wt`（worktree）模块。Worktree 查询通过 `src/context/worktree-store.ts` 的工具函数实现（`listWorktrees()`, `findWorktreeByName()`, `findWorktreeByPath()`），直接执行 `git worktree list --porcelain`，无 JSON 持久化。teammate→worktree 映射通过约定推导（worktree 目录名 = teammate 名）。
+**注意：** 没有独立的 `wt`（worktree）模块。Worktree 查询通过 `src/context/worktree-store.ts` 的 `listWorktrees()` 实现，直接执行 `git worktree list --porcelain`，无 JSON 持久化。worktree 是纯 git 状态：不分配给任何 agent，也不参与授权判断；唯一消费者是 COLLECT 的清理 nudge。
 
 ## IPC 处理器
 
@@ -124,7 +124,7 @@ peer：跨实例 peer discovery 与通信
 `readPictureCached(imagePath, prompt?, cacheToken?, signal?)` 带多焦点缓存的图像读取，返回 `PictureResult`（累积的 focus/description 对 + 缓存令牌）。缓存持久化到 `.mycc/imgcache/`，仅主进程操作缓存文件，子进程通过 IPC 委托。
 
 ### requestGrant：权限请求
-请求敏感操作（`write_file`、`edit_file`、`bash`）的权限。主进程的 Core 内部检查模式和 worktree 所有权；子进程的 Core 通过 IPC 发送到主进程评估。
+请求敏感操作（`write_file`、`edit_file`、`bash`）的权限。主进程的 Core 内部检查模式和项目目录包含关系；子进程的 Core 通过 IPC 发送到主进程评估。
 
 ### requestExternalPathAccess：外部路径访问
 请求访问工作区（cwd）之外的文件/目录。用户可选择授予文件夹访问、递归访问、仅文件访问或拒绝。授权是会话级别的。
@@ -173,7 +173,7 @@ peer：跨实例 peer discovery 与通信
 团队模块维护了一个团队成员列表（`src/context/parent/team.ts`）。列表的元素是 `Teammate`，包括名称、角色、工作状态（`working | idle | holding | shutdown`）、初始prompt。team 基于多进程（fork）而非多线程。
 
 ### createTeammate
-创建一个新的 agent（子进程），与已有的团队协作。需要提供成员名称、角色、初始prompt，可选提供 `cwd`（worktree 路径）。会为新的agent赋予独立的 ChildContext。
+创建一个新的 agent（子进程），与已有的团队协作。需要提供成员名称、角色、初始prompt。子进程与 lead 共用同一工作目录，会为新的 agent 赋予独立的 ChildContext。
 
 ### getTeammate
 获取某个成员的数据。需要提供成员名称。

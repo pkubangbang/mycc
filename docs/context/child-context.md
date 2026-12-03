@@ -88,16 +88,16 @@ src/context/
 ├── grant/                  # 授权系统（子进程通过 IPC 转发到主进程）
 │   ├── bash-judge.ts      # Bash 命令授权判定
 │   ├── dangerous-commands.ts # 危险命令拦截
-│   ├── grant-evaluator.ts # 授权评估（含 worktree 所有权检查）
+│   ├── grant-evaluator.ts # 授权评估（模式 + 项目目录包含关系）
 │   ├── intent-parser.ts   # Intent Lang 解析
 │   ├── types.ts           # 授权类型定义
 │   └── index.ts           # 导出 evaluateGrant
 ├── memory-store.ts        # 内存存储（状态持久化）
-├── worktree-store.ts      # git worktree 查询（`git worktree list`，非持久化）
+├── worktree-store.ts      # git worktree 查询（`git worktree list`，非持久化；仅供清理 nudge）
 └── teammate-worker.ts     # 子进程入口点
 ```
 
-> **注**：worktree 不作为独立模块（无 `WorktreeManager`/`ChildWt`）。worktree 查询由 `worktree-store.ts` 提供（`listWorktrees`/`findWorktreeByName`/`findWorktreeByPath`），授权系统在 `grant/grant-evaluator.ts` 中检查 worktree 所有权。子进程的 worktree 沙箱由 spawn 消息中的 `cwd` 字段 + 授权系统共同实现。
+> **注**：worktree 不作为独立模块（无 `WorktreeManager`/`ChildWt`）。worktree 是纯 git 状态：`worktree-store.ts` 只提供 `listWorktrees()`（`git worktree list --porcelain`），唯一消费者是 COLLECT 的清理 nudge；它不分配给任何 agent，也不参与授权。子进程与 lead 共用同一工作目录，文件授权只做项目目录包含判断。
 
 ### 关键设计
 
@@ -182,7 +182,7 @@ class ChildTeam implements TeamModule {
   // 允许的操作
   mailTo(name, title, content, from?, eta?): void;  // 直接写邮箱文件；child→lead 且 eta>0 时发送 IPC 'eta_update'
   broadcast(title, content): void;                   // 发送广播请求邮件给 lead（lead 决定是否广播）
-  createTeammate(name, role, prompt, cwd?): Promise<string>; // 发送创建请求邮件给 lead（lead 决定）
+  createTeammate(name, role, prompt): Promise<string>; // 发送创建请求邮件给 lead（lead 决定）
   printTeam(): Promise<string>;                      // IPC team_print 获取状态
   handlePendingQuestions(): Promise<void>;           // no-op（仅 lead 处理用户提问）
 
@@ -346,7 +346,7 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 
 | 消息类型 | 说明 | 格式 |
 |---------|------|------|
-| `spawn` | 初始化队友 | `{ type: 'spawn', name, role, prompt, triologuePath, sessionId, cwd? }` |
+| `spawn` | 初始化队友 | `{ type: 'spawn', name, role, prompt, triologuePath, sessionId }` |
 | `message` | 邮件消息 | `{ type: 'message', from, title, content }` |
 | `shutdown` | 终止进程（软关闭，子进程协作退出） | `{ type: 'shutdown' }` |
 | `mode_change` | 模式变更通知 | `{ type: 'mode_change', mode: 'plan' \| 'normal' }` |
@@ -500,9 +500,8 @@ You have 3 ways to communicate with others:
 ### Time Budget Protocol
 Your very first tool call MUST be a mail_to to "lead" with an eta (seconds from now) to set your time budget.
 ...
-### Worktree Usage
-Worktrees are managed via bash (git worktree commands). Use the worktree skill for guidance.
-The lead creates worktrees and assigns them to teammates at spawn time via the \`cwd\` parameter of \`tm_create\`.
+### Stay in Your Lane
+Only do what you were assigned. Before acting, ensure your work won't conflict with what others are doing. You share the project tree with the lead and the other teammates, so write only the files your task needs. If unsure, ask lead via mail_to.
 ...
 `;
 }
@@ -559,7 +558,7 @@ export function buildNormalModePrompt(
 | `src/context/shared/format-issue.ts` | Issue 格式化工具 |
 | `src/context/shared/bg.ts` | BackgroundTasks 模块（共享） |
 | `src/context/grant/` | 授权系统（bash-judge、grant-evaluator、intent-parser 等） |
-| `src/context/worktree-store.ts` | git worktree 查询（listWorktrees/findWorktreeByName/findWorktreeByPath） |
+| `src/context/worktree-store.ts` | git worktree 查询（`listWorktrees`；仅供 COLLECT 清理 nudge） |
 | `src/context/memory-store.ts` | 内存存储（teammate/issue 状态持久化） |
 | `src/context/teammate-worker.ts` | 子进程入口点（状态机、自动认领、邮件轮询） |
 | `src/peer/peer.ts` | PeerManager / NoopPeerModule |

@@ -19,17 +19,12 @@ import { agentIO } from '../../loop/agent-io.js';
 import type { AgentContext } from '../../types.js';
 import { AUTO_ADD_SUFFIX } from '../../loop/auto-state.js';
 import { askResult, createMockContext, createTempDir, removeTempDir, runTool, testSignal } from './test-utils.js';
-// Mock agentIO: exec (git status check) + isMainProcess (teammate gate)
+// Mock agentIO: exec (git status check) + isMainProcess (lead vs teammate)
 vi.mock('../../loop/agent-io.js', () => ({
   agentIO: {
     exec: vi.fn(),
     isMainProcess: vi.fn(() => true)
   }
-}));
-
-// Mock findWorktreeByName so the teammate branch never shells out to git.
-vi.mock('../../context/worktree-store.js', () => ({
-  findWorktreeByName: vi.fn(async () => null)
 }));
 
 // Mock the config seed ONLY: git_commit reads the LIVE allow-list from
@@ -47,7 +42,7 @@ describe('gitCommitTool', () => {
     tempDir = createTempDir();
     ctx = createMockContext(tempDir);
     vi.clearAllMocks();
-    // Default: main process (skip the teammate mail-to-lead branch)
+    // Default: main process
     vi.mocked(agentIO.isMainProcess).mockReturnValue(true);
     // Default: staged changes exist so the handler reaches the confirmation
     // prompt instead of returning "No staged changes".
@@ -191,22 +186,15 @@ describe('gitCommitTool', () => {
     });
   });
 
-  describe('teammate (non-main) without owned worktree', () => {
-    it('should send commit request to lead via mail instead of prompting the user', async () => {
+  describe('teammate (non-main) commit', () => {
+    it('asks the user through the same question gate as the lead', async () => {
       vi.mocked(agentIO.isMainProcess).mockReturnValue(false);
-      // findWorktreeByName is mocked to return null (no owned worktree).
-      // The teammate branch constructs a MailBox and calls appendMail, which
-      // requires a live session context. Rather than mock the entire session
-      // layer (out of scope for the [y/N] fix), we assert only that the user
-      // is NOT prompted — the teammate path delegates to the lead.
-      try {
-        await runTool(gitCommitTool, ctx, { message: 'teammate commit' }, testSignal);
-      } catch {
-        // appendMail throws "Session context not initialized" in the test
-        // harness; that is expected and fine — the point is the handler did
-        // not reach the user prompt.
-      }
-      expect(ctx.core.question).not.toHaveBeenCalled();
+      vi.mocked(ctx.core.question).mockResolvedValue(askResult('n'));
+
+      const result = await runTool(gitCommitTool, ctx, { message: 'teammate commit' }, testSignal);
+
+      expect(ctx.core.question).toHaveBeenCalledTimes(1);
+      expect(result).toBe('Commit cancelled by user');
     });
   });
 

@@ -1,10 +1,11 @@
 /**
  * worktree-store.ts - Query git worktrees via `git worktree list --porcelain`
  *
- * Worktrees are NOT persisted to a JSON file. They are always queried live
- * from git, which is the single source of truth. The teammate→worktree
- * mapping is derived by convention: the worktree directory name equals the
- * teammate name (enforced in tm_create.ts).
+ * Worktrees are plain git state: they are never persisted, never assigned to
+ * an agent, and never used to decide authorization. They are queried live from
+ * git, which is the single source of truth. The only consumer is the COLLECT
+ * cleanup nudge, which lists worktrees under `.worktrees/` so the agent can
+ * remove the ones it no longer needs.
  */
 
 import { exec } from 'child_process';
@@ -73,8 +74,7 @@ function execGitWorktreeList(workDir: string): Promise<string> {
  * mycc convention for parallel branch work. User-created worktrees outside
  * `.worktrees/` are ignored.
  *
- * The `name` field is derived from `path.basename(worktree.path)`, which by
- * convention equals the teammate name.
+ * The `name` field is derived from `path.basename(worktree.path)`.
  *
  * @param workDir - The project working directory (defaults to process.cwd())
  * @returns Array of worktree records (empty if none or git unavailable)
@@ -88,14 +88,17 @@ export async function listWorktrees(workDir?: string): Promise<WorkTree[]> {
   const result: WorkTree[] = [];
 
   for (const wt of gitWorktrees) {
-    // Skip the main worktree (project root)
-    if (wt.path === cwd) continue;
+    // Whole-segment comparison: porcelain emits forward slashes even on
+    // Windows while a cwd may carry backslashes, so normalize both sides
+    // before comparing.
+    if (path.resolve(wt.path) === path.resolve(cwd)) continue;
 
-    // Skip worktrees outside .worktrees directory (user-created, not tracked)
-    if (!wt.path.includes('.worktrees')) continue;
+    // Skip worktrees outside a `.worktrees` directory segment (user-created,
+    // not tracked). A bare substring test would also match `my-worktrees-old`.
+    if (!/[/\\]\.worktrees[/\\]/.test(wt.path)) continue;
 
     const name = path.basename(wt.path);
-    const branch = wt.branch ? path.basename(wt.branch) : 'detached';
+    const branch = wt.branch ? wt.branch.replace(/^refs\/heads\//, '') : 'detached';
 
     result.push({
       name,
@@ -105,32 +108,4 @@ export async function listWorktrees(workDir?: string): Promise<WorkTree[]> {
   }
 
   return result;
-}
-
-/**
- * Find a worktree by its name (directory basename, conventionally the
- * teammate name).
- *
- * @param name - The worktree name to search for
- * @param workDir - The project working directory (defaults to process.cwd())
- * @returns The matching worktree, or undefined if not found
- */
-export async function findWorktreeByName(name: string, workDir?: string): Promise<WorkTree | undefined> {
-  const worktrees = await listWorktrees(workDir);
-  return worktrees.find((wt) => wt.name === name);
-}
-
-/**
- * Find a worktree by its path.
- *
- * Matches when the worktree path exactly equals `targetPath`, or when
- * `targetPath` is inside the worktree directory (prefix match with separator).
- *
- * @param targetPath - The path to search for (absolute or relative)
- * @param workDir - The project working directory (defaults to process.cwd())
- * @returns The matching worktree, or undefined if not found
- */
-export async function findWorktreeByPath(targetPath: string, workDir?: string): Promise<WorkTree | undefined> {
-  const worktrees = await listWorktrees(workDir);
-  return worktrees.find((wt) => targetPath === wt.path || targetPath.startsWith(wt.path + path.sep));
 }
