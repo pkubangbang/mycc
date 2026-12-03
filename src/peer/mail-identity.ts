@@ -71,13 +71,34 @@ const EXTERNAL_MIN_SEGMENTS = 3;
  */
 const SEGMENT_RE = /^[^\s/]+$/;
 
-/** Is `address` a well-formed external sender, and if so what are its parts? */
+/**
+ * Is `address` a well-formed external sender, and if so what are its parts?
+ */
 export function parseExternalAddress(address: string): { app: string; segments: string[] } | null {
   if (typeof address !== 'string') return null;
   const segments = address.split('/');
   if (segments.length < EXTERNAL_MIN_SEGMENTS) return null;
   if (!segments.every((s) => SEGMENT_RE.test(s))) return null;
   return { app: segments[0], segments };
+}
+
+/**
+ * Parse a peer recipient "<session-id>/lead" — the ONE peer grammar.
+ *
+ * `mail_to` used to compute this itself (a local UUID_RE plus a slash scan run
+ * twice), so the router and the validator could disagree about what a peer is.
+ * Callers that need the peer session-id call this; anything non-null here is
+ * routable as a peer.
+ */
+export function parsePeerAddress(address: string): { sessionId: string } | null {
+  if (typeof address !== 'string') return null;
+  const name = address.trim();
+  const slashIdx = name.indexOf('/');
+  if (slashIdx <= 0) return null;
+  const sessionId = name.slice(0, slashIdx);
+  const agent = name.slice(slashIdx + 1);
+  if (agent !== 'lead' || !UUID_RE.test(sessionId)) return null;
+  return { sessionId };
 }
 
 /**
@@ -170,6 +191,25 @@ export function replyHint(address: string, title: string): string | null {
   }
   const peerNote = info.kind === 'peer' ? ' — for a peer this session-id IS the name argument.' : '';
   return `↳ Reply with mail_to(name="${address}", title="${title}: <re>", content="…")${peerNote}`;
+}
+
+/**
+ * Format ONE collected mail as its own triologue note body.
+ *
+ * One note per mail is the triologue rule (a merged note makes one message
+ * stand for several facts, so compaction can drop half of them). The mail is
+ * numbered so a reply recipe stays bound to its own header once several notes
+ * are in the transcript, and the recipe line is emitted only for a routable
+ * sender.
+ */
+export function formatMailNote(
+  mail: { from: string; title: string; content: string },
+  index?: number,
+  total?: number
+): string {
+  const counter = index !== undefined && total !== undefined ? ` ${index}/${total}` : '';
+  const hint = replyHint(mail.from, mail.title);
+  return `Mail${counter} from ${mail.from}${describeSender(mail.from)}: ${mail.title}\n${mail.content}${hint ? `\n${hint}` : ''}`;
 }
 
 /**

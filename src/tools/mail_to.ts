@@ -10,7 +10,10 @@
 
 import chalk from 'chalk';
 import type { ToolDefinition, AgentContext } from '../types.js';
-import { explainNonRoutable, parseExternalAddress } from '../peer/mail-identity.js';
+import { explainNonRoutable, parsePeerAddress } from '../peer/mail-identity.js';
+
+/** Upper bound for a lead budget: one day. A larger eta parks the turn far too long. */
+const MAX_ETA_SECONDS = 86_400;
 
 export const mailToTool: ToolDefinition = {
   name: 'mail_to',
@@ -48,26 +51,8 @@ export const mailToTool: ToolDefinition = {
     const title = args.title as string;
     const content = args.content as string;
     const eta = args.eta as number | undefined;
-
-    // An external app address ("<app>/<group>/<id>") is a SENDER format only.
-    // If it shows up as a recipient, name the reason instead of the generic
-    // "unrecognized recipient" text — the two-part error is about peer routes.
-    if (typeof name === 'string') {
-      const ext = parseExternalAddress(name.trim());
-      if (ext) {
-        ctx.core.brief(
-          'error',
-          'mail_to',
-          `External sender '${name}' is non-routable (app "${ext.app}") — mail cannot be sent back.`
-        );
-        return (
-          `Error: '${name}' is an EXTERNAL sender address, not a recipient. It is a ${ext.segments.length}-part ` +
-          `"<app>/<group>/<id>" address pushed by an external application; such senders have no mailbox mycc can ` +
-          `write to, so their mail is one-way and cannot be answered with mail_to. ` +
-          `Routable names are "lead", a live teammate name (no "/"), or a peer "<session-id>/lead".`
-        );
-      }
-    }
+    /** True when `name` was assumed (child sender omitted it) — see the eta block. */
+    let nameDefaulted = false;
 
     const senderName = ctx.core.getName();
     const isChildSender = senderName !== 'lead';
@@ -90,6 +75,7 @@ export const mailToTool: ToolDefinition = {
       // (brief-noted), rather than rejecting the mail.
       if (isChildSender) {
         name = 'lead';
+        nameDefaulted = true;
         ctx.core.brief('warn', 'mail_to', 'name parameter missing — defaulted to "lead" for child sender');
       } else {
         missing.push('name');
@@ -129,10 +115,6 @@ export const mailToTool: ToolDefinition = {
       );
     }
 
-    // UUID format: 8 hex - 4 hex - 4 hex - 4 hex - 12 hex (case-insensitive).
-    // Shared by the peer-routing block and the fail-fast recipient validation.
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
     // -------------------------------------------------------------------------
     // Fail-fast recipient validation (replaces the former soft bare-session-id
     // warning). mail_to is fire-and-forget, so a recipient that doesn't resolve
@@ -155,126 +137,108 @@ export const mailToTool: ToolDefinition = {
     //   - "<app>/<group>/<id>" — an EXTERNAL sender format: refused above.
     //   - anything else     — refused by the non-routable guard above.
     // -------------------------------------------------------------------------
-    if (name !== 'lead') {
-      const slashIdx = name.indexOf('/');
-      if (slashIdx > 0) {
-        const peerSid = name.slice(0, slashIdx);
-        const peerAgent = name.slice(slashIdx + 1);
-        if (peerAgent === 'lead' && UUID_RE.test(peerSid)) {
-          // Valid peer form — fail fast if the peer is NOT online/fresh.
-          // sendPeerMail() below re-checks as a backup, but surfacing it here
-          // gives a clearer, earlier rejection.
-          if (!ctx.peer.isFresh(peerSid)) {
-            ctx.core.brief(
-              'error',
-              'mail_to',
-              `Peer ${peerSid} is offline/stale or not registered — mail rejected (fail-fast).`
-            );
-            return (
-              `Error: peer ${peerSid} is offline/stale or not registered. ` +
-              `The remote mycc instance may have exited, or its heartbeat is older than the freshness window. ` +
-              `Verify the peer is running with myccdp enabled, then resend. Valid recipient forms: ` +
-              `"lead", "<session-id>/lead" (online peer), or a live teammate name.`
-            );
-          }
-          // Peer is fresh — fall through to the sendPeerMail call below.
-        } else {
-          // Slash-bearing name that is NOT a valid <uuid>/lead peer route.
-          ctx.core.brief(
-            'error',
-            'mail_to',
-            `Unrecognized recipient '${name}': not a valid "<session-id>/lead" peer route, and teammate names cannot contain "/".`
-          );
+    const peer = parsePeerAddress(name);
+    // The 'lead' sentinel is compared case-INSENSITIVELY: "Lead" is the same
+    // recipient, and letting it fall through to the roster check reported it as
+    // "teammate 'Lead' does not exist".
+    const isLeadRecipient = name.toLowerCase() === 'lead';
+
+    if (!isLeadRecipient) {
+      if (peer) {
+        if (isChildSender) {
+          // A child wires NoopPeerModule (child-context.ts): it has no peers
+          // tool and no wire, so "verify the peer is running" is advice it
+          // cannot act on. Name the real remedy instead.
+          ctx.core.brief('error', 'mail_to', `Peer mail is lead-only; ${senderName} cannot reach ${peer.sessionId}.`);
           return (
-            `Error: unrecognized recipient '${name}'. A slash-bearing name must be a valid peer route ` +
-            `"<session-id>/lead" with the session-id as a UUID and an ONLINE peer. ` +
-            `For cross-instance peer mail use "<session-id>/lead" (verify the peer is online via the peers tool first). ` +
-            `For local mail use "lead" or a live teammate name (no "/").`
+            `Error: peer mail is lead-only. "${senderName}" runs in a child process with no peer wire, so it cannot ` +
+            `reach ${peer.sessionId}/lead. Ask the lead to forward this message with mail_to.`
+          );
+        } else if (!ctx.peer.isFresh(peer.sessionId)) {
+          ctx.core.brief('error', 'mail_to', `Peer ${peer.sessionId} is offline/stale — mail rejected (fail-fast).`);
+          return (
+            `Error: peer ${peer.sessionId} is offline/stale or not registered. ` +
+            `The remote mycc instance may have exited, or its heartbeat is older than the freshness window. ` +
+            `Verify the peer is running, then resend. Valid recipient forms: ` +
+            `"lead", "<session-id>/lead" (online peer), or a live teammate name.`
           );
         }
       } else {
-        // Bare teammate name (no "/") — validate against the live roster.
-        // Only the lead/parent can enumerate teammates; a child's
-        // listTeammates() throws FORBIDDEN, so we skip validation there
-        // (the child writes mailbox files directly and has no roster).
-        let roster: string[] | null = null;
-        try {
-          roster = ctx.team.listTeammates().map((t) => t.name);
-        } catch {
-          // Child context — cannot validate. Leave roster null (skip check).
-        }
-        if (roster !== null && !roster.includes(name)) {
-          ctx.core.brief(
-            'error',
-            'mail_to',
-            `Teammate '${name}' does not exist in the current roster — mail rejected (fail-fast).`
-          );
+        if (name.includes('/')) {
+          ctx.core.brief('error', 'mail_to', `Unrecognized recipient '${name}': not a "<session-id>/lead" peer route.`);
           return (
-            `Error: teammate '${name}' does not exist. Use tm_create to spawn a teammate first, ` +
-            `or check the name with the tm_print tool. Valid recipient forms: ` +
-            `"lead", "<session-id>/lead" (online peer), or a live teammate name.`
+            `Error: unrecognized recipient '${name}'. A slash-bearing name must be a valid peer route ` +
+            `"<session-id>/lead" with the session-id as a UUID and an ONLINE peer. ` +
+            `For local mail use "lead" or a live teammate name (no "/").`
           );
+        }
+        // Bare teammate name — validated against the live roster, and only by
+        // the lead: a child has no roster (listTeammates throws) and this tool
+        // must not turn that into a silent skip for a lead-side failure.
+        if (!isChildSender) {
+          // Only a teammate that is still addressable may receive mail: a
+          // removed or crashed name keeps a mailbox file nothing will read,
+          // and a future incarnation would inherit it.
+          const reason = ctx.team
+            .listTeammates()
+            .some((t) => t.name === name && t.status !== 'shutdown' && t.status !== 'failed')
+            ? null
+            : `teammate '${name}' is not a live recipient (unknown name, or its status is shutdown/failed). ` +
+              `Use tm_create to spawn a teammate or check the name with tm_print. ` +
+              `Valid recipient forms: "lead", "<session-id>/lead" (online peer), or a live teammate name.`;
+          if (reason) {
+            ctx.core.brief('error', 'mail_to', `Teammate '${name}' is not a live recipient — mail rejected.`);
+            return `Error: ${reason}`;
+          }
         }
       }
     }
 
-    // Cross-instance peer routing: if `name` matches the identity pattern
-    // <session-id>/<agent-name> (agent-name is currently only "lead"), route
-    // the message through ctx.peer to the remote peer's mailbox instead of
-    // local teammate IPC. This makes mail_to work across mycc instances.
-    // The session-id part must be a valid UUID (8-4-4-4-12 hex format), and
-    // the agent-name part must be "lead". Validating the UUID format (not just
-    // "contains a dash") prevents misrouting teammate names that happen to
-    // contain a dash + "/lead" (e.g. "review-peer-1/lead") to the peer path.
-    // (The fail-fast block above already confirmed the peer is fresh.)
-    const peerSlashIdx = name.indexOf('/');
-    if (peerSlashIdx > 0) {
-      const peerSid = name.slice(0, peerSlashIdx);
-      const peerAgent = name.slice(peerSlashIdx + 1);
-      if (peerAgent === 'lead' && UUID_RE.test(peerSid)) {
-        const ok = ctx.peer.sendPeerMail(peerSid, title, content);
-        if (ok) {
-          ctx.core.brief('info', 'mail_to', `(peer→${name}) ${title}\n${chalk.gray(content)}`);
-          // Channel-completeness check (fix #2): peer mail is channel-INDEPENDENT
-          // and just succeeded, but a peer with NO channel pointing back to this
-          // sender has no channel-driven path to deliver its REPLY — the reply
-          // arrives via the peer's channel poll / firstQuery machinery, which
-          // only runs for a channel file pair. Without one, the sender could
-          // wait forever for a verdict that can never arrive (observed in the
-          // PR #19 peer-restart episode: channel files stayed keyed to dead
-          // session-ids, so the live peers never polled them). The mail is still
-          // sent — this is a non-blocking advisory appended to the OK result.
-          if (!ctx.peer.hasChannelWith(peerSid)) {
-            ctx.core.brief(
-              'info',
-              'mail_to',
-              `No channel between this instance and ${peerSid} — replies may not be delivered.`
-            );
-            return (
-              `OK. Peer mail sent to ${name}. WARNING: no channel exists between this instance and ${peerSid}, ` +
-              `so the peer has no channel-driven path to deliver a REPLY back — consider establishing a channel ` +
-              `with the mail receiver (see the mediator skill), otherwise the peer's response may never arrive.`
-            );
-          }
-          return `OK. Peer mail sent to ${name}.`;
-        }
-        // Defensive: isFresh passed above but sendPeerMail returned false
-        // (e.g. the peer went stale between the check and the send).
-        ctx.core.brief(
-          'error',
-          'mail_to',
-          `Peer ${peerSid} delivery failed (sendPeerMail=false) — mail not delivered.`
-        );
+    // Cross-instance peer routing: a name matching "<session-id>/lead" goes
+    // through ctx.peer to the remote mailbox. parsePeerAddress owns the grammar
+    // (see mail-identity.ts), so the validator above and this send cannot
+    // disagree about what a peer address is. The validation block already
+    // confirmed freshness and refused peer mail from a child sender.
+    if (peer) {
+      const peerSid = peer.sessionId;
+      const ok = ctx.peer.sendPeerMail(peerSid, title, content);
+      if (!ok) {
+        // isFresh passed at validation but the write was rejected (the peer
+        // may have exited in between). Say so instead of reporting OK.
+        ctx.core.brief('error', 'mail_to', `Peer ${peerSid} delivery failed — mail not delivered.`);
         return (
-          `Error: peer ${peerSid} delivery failed. The peer was fresh at validation but the mailbox write was rejected ` +
-          `(the remote instance may have just exited). Verify the peer is running and resend.`
+          `Error: peer ${peerSid} delivery failed. The peer was fresh at validation but the mailbox write was ` +
+          `rejected (the remote instance may have just exited). Verify the peer is running and resend.`
         );
       }
+      ctx.core.brief('info', 'mail_to', `(peer→${name}) ${title}\n${chalk.gray(content)}`);
+      // A peer with NO channel back to this sender has no channel-driven path
+      // to deliver its REPLY: replies arrive via the peer's channel poll /
+      // firstQuery machinery, which only runs for a channel file pair. The mail
+      // IS sent — this is a non-blocking advisory carried by the OK result.
+      if (!ctx.peer.hasChannelWith(peerSid)) {
+        ctx.core.brief(
+          'info',
+          'mail_to',
+          `No channel between this instance and ${peerSid} — replies may not be delivered.`
+        );
+        return (
+          `OK (advisory). Peer mail sent to ${name}. ` +
+          `WARNING: no channel exists between this instance and ${peerSid}, so the peer has no channel-driven ` +
+          `path to deliver a REPLY back — consider establishing a channel with the mail receiver ` +
+          `(see the mediator skill), otherwise the peer's response may never arrive.`
+        );
+      }
+      return `OK. Peer mail sent to ${name}.`;
     }
 
     // Conditional enforcement: child→lead requires eta (seconds from now)
     if (isTeammateToLead) {
-      if (eta === undefined) {
+      // A child that omitted `name` had it assumed to be 'lead'. The assumption
+      // carries through to the budget too: rejecting the mail here would drop
+      // the very report the default was added to save.
+      const effectiveEta = nameDefaulted ? (eta ?? 0) : eta;
+      if (effectiveEta === undefined) {
         ctx.core.brief(
           'error',
           'mail_to',
@@ -288,20 +252,31 @@ export const mailToTool: ToolDefinition = {
           'Set to 0 for non-budget messages (progress updates, lead responses).'
         );
       }
-      if (typeof eta !== 'number' || !Number.isInteger(eta) || eta < 0) {
-        ctx.core.brief('error', 'mail_to', `eta must be a non-negative integer (seconds from now), got: ${eta}`);
+      if (typeof effectiveEta !== 'number' || !Number.isInteger(effectiveEta) || effectiveEta < 0) {
+        ctx.core.brief(
+          'error',
+          'mail_to',
+          `eta must be a non-negative integer (seconds from now), got: ${effectiveEta}`
+        );
         return (
           'Error: eta must be a non-negative integer (seconds from now). ' +
           'Example: eta=120 for about 2 minutes, eta=0 for non-budget messages.'
         );
       }
+      if (effectiveEta > MAX_ETA_SECONDS) {
+        ctx.core.brief('error', 'mail_to', `eta=${effectiveEta}s exceeds the ${MAX_ETA_SECONDS}s cap.`);
+        return (
+          `Error: eta must not exceed ${MAX_ETA_SECONDS} seconds (one day). ` +
+          `A larger budget parks the lead's wait far past any useful horizon — send a shorter eta and extend later.`
+        );
+      }
 
       // ctx.team.mailTo handles IPC (eta_update) in ChildTeam implementation
       ctx.core.brief('info', 'mail_to', `(...to ${name}) ${title}\n${chalk.gray(content)}`);
-      ctx.team.mailTo(name, title, content, undefined, eta);
+      ctx.team.mailTo(name, title, content, undefined, effectiveEta);
 
-      if (eta > 0) {
-        return `OK. Budget sent to lead: ~${eta}s from now. The lead will wait until the deadline. Extend by sending mail_to with a new eta.`;
+      if (effectiveEta > 0) {
+        return `OK. Budget sent to lead: ~${effectiveEta}s from now. The lead will wait until the deadline. Extend by sending mail_to with a new eta.`;
       }
       return 'OK';
     }

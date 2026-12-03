@@ -764,7 +764,16 @@ export interface MailModule {
   hasNewMails(): boolean;
   appendMail(from: string, title: string, content: string, issueId?: number): void;
   collectMails(): Mail[];
+  /** Read-only peek at the unread file (consume nothing). */
   listMails(): Mail[];
+  /**
+   * Read-only peek used while the turn will NOT answer mail (neglected/ESC):
+   * same content as listMails(), but callers use it to render without moving
+   * the batch to the backlog, so the next COLLECT still sees it as unread.
+   */
+  peekMails(): Mail[];
+  /** Delivered-mail backlog (newest last), for /mail. */
+  listReadMails(limit?: number): Mail[];
   clearUnread(): void;
 }
 

@@ -34,7 +34,23 @@ export const mailCommand: SlashCommand = {
       }
     }
 
-    // 2. Read mails — scan triologue for [MAIL] notes (last 10)
+    // 2. Delivered backlog — read readmail-<owner>.jsonl directly. The
+    //    triologue scan below only sees notes still in context (a deferred or
+    //    blanked note, or one that fell off the end, is invisible there), so it
+    //    is labelled as what it is rather than as "recent mail".
+    const backlog = context.ctx.mail.listReadMails(10);
+
+    console.log(chalk.cyan.bold('=== Delivered Mail (backlog, newest last)'));
+    if (backlog.length === 0) {
+      console.log(chalk.gray('  (none)'));
+    } else {
+      console.log(chalk.gray(`  (last ${backlog.length})\n`));
+      for (const mail of backlog) {
+        console.log(chalk.white.bold(`  ${mail.timestamp.toLocaleString()} from ${mail.from}: ${mail.title}`));
+      }
+    }
+
+    // 3. Mail notes still in the triologue (last 10)
     const triologue: { getMessagesRaw(): Array<{ role: string; content?: string }> } = context.triologue as unknown as {
       getMessagesRaw(): Array<{ role: string; content?: string }>;
     };
@@ -42,7 +58,7 @@ export const mailCommand: SlashCommand = {
 
     const mailNotes = messages.filter((m) => m.role === 'user' && m.content?.startsWith('[MAIL]')).slice(-10);
 
-    console.log(chalk.cyan.bold('=== Recent Read Mails'));
+    console.log(chalk.cyan.bold('=== Mail Notes In Context (last 10)'));
     if (mailNotes.length === 0) {
       console.log(chalk.gray('  (none)'));
     } else {

@@ -284,13 +284,13 @@ describe('handleCollect — ESC during hint generation', () => {
   });
 
   it('should inject URGENT note (not MAIL) when collecting mail in neglected mode', async () => {
-    // Enter neglected mode + a pending mail
+    // Enter neglected mode + a pending mail.
+    // Neglected mode PEEKS: the batch must stay unread so the next turn sees it
+    // as new mail, and the note is a preview that says so.
     agentIO.setNeglectedMode(true);
-    const ctx = createMockContext({
-      mail: {
-        collectMails: vi.fn(() => [{ from: 'dev1', title: 'hi', content: 'working on it' }]) as never
-      }
-    });
+    const peekMails = vi.fn(() => [{ from: 'dev1', title: 'hi', content: 'working on it' }]) as never;
+    const collectMails = vi.fn(() => [{ from: 'dev1', title: 'hi', content: 'working on it' }]) as never;
+    const ctx = createMockContext({ mail: { peekMails, collectMails } });
     const env = createMockMachineEnv({ triologue });
     env.ctx = ctx;
 
@@ -306,5 +306,9 @@ describe('handleCollect — ESC during hint generation', () => {
     expect(urgentCalls.length).toBeGreaterThanOrEqual(1);
     const mailCalls = vi.mocked(triologue.note).mock.calls.filter((c) => c[0] === 'MAIL');
     expect(mailCalls).toHaveLength(1);
+    // The preview names the mail as still unread, and nothing was consumed.
+    expect(String(mailCalls[0][1])).toContain('STILL UNREAD');
+    expect(collectMails).not.toHaveBeenCalled();
+    expect(peekMails).toHaveBeenCalled();
   });
 });

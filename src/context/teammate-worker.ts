@@ -30,7 +30,7 @@ import { composeTurnWatchdog, type TurnWatchdog } from './turn-watchdog.js';
 import { JsonlTranscriptWriter, asAppendablePiece } from '../loop/triologue/transcript.js';
 import { ipc, sendStatus } from './child/ipc-helpers.js';
 import { parseIntent, isReadOnlyVerb } from '../context/grant/intent-parser.js';
-import { describeSender, replyHint } from '../peer/mail-identity.js';
+import { formatMailNote } from '../peer/mail-identity.js';
 
 const POLL_INTERVAL = 5000; // 5 seconds
 const CONFUSION_THRESHOLD = 10; // Same as main process
@@ -351,19 +351,11 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
       //    it is the "<session-id>/lead" identity), so spell out the reply call.
       const mails = ctx.mail.collectMails();
       if (mails.length > 0) {
-        const mailContent = mails
-          .map((mail) => {
-            // Sender classification is shared with the lead's COLLECT
-            // (src/peer/mail-identity.ts): a peer is "<uuid>/lead", and an
-            // EXTERNAL sender ("<app>/<group>/<id>", e.g. myview/REDBOX/56232)
-            // gets an explicit NO-REPLY line rather than a reply recipe it
-            // could never satisfy.
-            return `Mail from ${mail.from}${describeSender(mail.from)}: ${mail.title}\n${mail.content}\n${
-              replyHint(mail.from, mail.title) ?? ''
-            }`;
-          })
-          .join('\n\n---\n\n');
-        triologue.note('MAIL', mailContent);
+        // One note PER MAIL, numbered — the formatter is shared with the lead's
+        // COLLECT so a child and the lead render a mail identically.
+        mails.forEach((mail, i) => {
+          triologue.note('MAIL', formatMailNote(mail, i + 1, mails.length));
+        });
       }
 
       // 2. Check for pending mode change notifications

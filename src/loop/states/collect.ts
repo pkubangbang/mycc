@@ -24,7 +24,7 @@ import { resolveHeadlessFirstQuery } from '../../session/index.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { loopEvents } from '../loop-events.js';
-import { describeSender, replyHint } from '../../peer/mail-identity.js';
+import { formatMailNote } from '../../peer/mail-identity.js';
 import type { NoteCategory } from '../../types.js';
 
 /**
@@ -280,18 +280,15 @@ async function collectMailsAndInput(
   //    mailbox mycc can write to, so a reply instruction would send the agent
   //    down a dead end (mail_to refuses such addresses). See
   //    src/peer/mail-identity.ts for the classification.
-  const mails = ctx.mail.collectMails();
+  //
+  //    In neglected mode (ESC) the turn will NOT answer mail, so PEEK instead
+  //    of consuming: a consumed batch moves to the backlog, hasNewMails() goes
+  //    false, and nothing re-rouses for it — the mail would be surfaced once,
+  //    on a turn that was already told to stop.
+  const neglected = agentIO.isNeglectedMode();
+  const mails = neglected ? ctx.mail.peekMails() : ctx.mail.collectMails();
   if (mails.length > 0) {
-    const parts: string[] = [];
-    for (const mail of mails) {
-      parts.push(
-        `Mail from ${mail.from}${describeSender(mail.from)}: ${mail.title}\n${mail.content}\n${
-          replyHint(mail.from, mail.title) ?? ''
-        }`
-      );
-    }
-    const mailContent = parts.join('\n\n---\n\n');
-    if (agentIO.isNeglectedMode()) {
+    if (neglected) {
       // The ESC directive and the mail payload are UNRELATED concerns: keep
       // them as two attributed notes. Welding them made the mail wear the
       // [URGENT] category and buried its sender/reply routing under an
@@ -302,9 +299,24 @@ async function collectMailsAndInput(
         'esc',
         'urgent'
       );
-      triologue.note('MAIL', mailContent, undefined, 'mail');
+      // Say that it is still queued: the note below is a preview, and the batch
+      // stays unread so the next turn sees it as new mail.
+      triologue.note(
+        'MAIL',
+        `${mails.length} mail message(s) arrived and are STILL UNREAD (this turn is stopping):\n\n${mails
+          .map((m, i) => formatMailNote(m, i + 1, mails.length))
+          .join('\n\n')}`,
+        undefined,
+        'mail'
+      );
     } else {
-      triologue.note('MAIL', mailContent, undefined, 'mail');
+      // One note PER MAIL: a merged note makes a single triologue message stand
+      // for several facts, so compaction can drop half of them and the TP repair
+      // cannot tell which half. The numbering keeps each reply recipe bound to
+      // its own header.
+      mails.forEach((mail, i) => {
+        triologue.note('MAIL', formatMailNote(mail, i + 1, mails.length), undefined, 'mail');
+      });
     }
   }
 
@@ -379,8 +391,11 @@ async function collectMailsAndInput(
   //     (A marker left by a user who ESC-ed out of a fresh --auto session
   //     and typed interactively is resolved by the PROMPT bookmark capture
   //     in prompt.ts — see the HEADLESS_FIRST_QUERY_MARKER branch there.)
+  // The headless first-query marker is claimed from the WHOLE batch, not just
+  // the first mail: several mails can arrive on the first wake of an --auto /
+  // --daemon session, and the claim is one-shot — anything left out is lost.
   const firstEvent =
-    mails.length > 0 ? `Mail from ${mails[0].from}: ${mails[0].title}\n${mails[0].content}` : firstSteerNote;
+    mails.length > 0 ? mails.map((m, i) => formatMailNote(m, i + 1, mails.length)).join('\n\n') : firstSteerNote;
   if (firstEvent) {
     resolveHeadlessFirstQuery(env.sessionFilePath, firstEvent);
   }

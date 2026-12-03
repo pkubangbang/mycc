@@ -10,6 +10,7 @@
  */
 
 import chalk from 'chalk';
+import * as path from 'path';
 import { Cron } from 'croner';
 import { shouldDaemon, getDaemonSkill } from '../config.js';
 import { isOriginalHolderAlive } from '../utils/process-liveness.js';
@@ -41,6 +42,22 @@ interface SkillLookup {
  * that STARTED after the entry was registered cannot be the registrant. When
  * start-time evidence is unavailable it falls back CONSERVATIVELY to "alive".
  */
+/**
+ * Normalise a work directory for daemon dedup comparison: resolve the path,
+ * drop a trailing separator, and case-fold on Windows (where `D:\dev\mycc`
+ * and `d:\dev\mycc` are the same directory).
+ */
+function normalizeWorkDir(dir: string): string {
+  let out = dir;
+  try {
+    out = path.resolve(dir);
+  } catch {
+    /* keep the raw value */
+  }
+  if (out.length > 1 && (out.endsWith('/') || out.endsWith('\\'))) out = out.slice(0, -1);
+  return process.platform === 'win32' ? out.toLowerCase() : out;
+}
+
 function isEntryPidAlive(ctx: AgentContext, entry: IdentityEntry): boolean {
   const pid = ctx.peer.getPid(entry.sessionId) ?? entry.pid;
   if (typeof pid !== 'number') return true; // no pid → preserve legacy behavior
@@ -80,11 +97,14 @@ export function initDaemonMode(ctx: AgentContext, loader: SkillLookup, triologue
   // identity.json is populated, then we check for OTHER instances (not self).
   if (daemonSkill) {
     const identities = ctx.peer.listIdentities();
-    const selfWorkDir = process.cwd();
+    // Compare RESOLVED paths: a trailing separator, a symlinked cwd or a
+    // case difference (Windows) makes two identical daemons both believe they
+    // are unique, so dedup silently passes.
+    const selfWorkDir = normalizeWorkDir(process.cwd());
     const selfSessionId = ctx.peer.getSelfSessionId();
     for (const entry of identities) {
       if (entry.sessionId === selfSessionId) continue; // skip self
-      if (entry.role === daemonSkill && entry.workDir === selfWorkDir) {
+      if (entry.role === daemonSkill && normalizeWorkDir(entry.workDir) === selfWorkDir) {
         // A fresh heartbeat alone is NOT proof of a live daemon: after
         // `mycc-compose down`, a stopped peer's identity entry survives (its
         // own unregister() never runs under a SIGTERM/TerminateProcess), and

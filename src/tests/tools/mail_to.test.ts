@@ -85,7 +85,7 @@ describe('mailToTool — cross-instance peer routing', () => {
     expect(ctx.peer.sendPeerMail).toHaveBeenCalledWith(PEER_SID, 'sync-check', 'are you ready?');
     expect(ctx.peer.hasChannelWith).toHaveBeenCalledWith(PEER_SID);
     // Mail WAS sent — the result still starts with OK, but carries a warning.
-    expect(result).toContain('OK. Peer mail sent');
+    expect(result).toContain('OK (advisory). Peer mail sent');
     expect(result).toContain('WARNING');
     expect(result).toContain('no channel');
     expect(result).toContain(PEER_SID);
