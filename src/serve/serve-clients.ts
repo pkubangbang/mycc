@@ -3,8 +3,8 @@
  *
  * Encapsulates the connected-client set and ALL WebSocket send loops that were
  * previously scattered across ServeHub methods (broadcast, broadcastCard,
- * broadcastAuto, setAgentRunning, pushSteer's steer-echo, stop's close loop,
- * onDisconnectTimeout's clear). Centralising fan-out here means the broadcast
+ * broadcastAuto, setAgentRunning, pushSteer's steer-echo, and the stop close loop).
+ * Centralising fan-out here means the broadcast
  * boundary (ANSI stripping, message-log push, OPEN-state guard) has one
  * implementation, and the new `broadcastExcept` (multi-browser user-bubble
  * sync) lives next to its sibling.
@@ -41,6 +41,20 @@ export class ClientRegistry {
 
   get size(): number {
     return this.clients.size;
+  }
+
+  /**
+   * Drop sockets that are no longer OPEN (CLOSING/CLOSED, or a zombie left by
+   * a suspend/half-open TCP path whose close frame never arrived). Called
+   * before a last-client decision so a phantom cannot keep the registry
+   * non-empty and suppress the reaction.
+   */
+  pruneClosed(): void {
+    for (const ws of this.clients) {
+      if (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) {
+        this.clients.delete(ws);
+      }
+    }
   }
 
   /**

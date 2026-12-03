@@ -1,6 +1,6 @@
 # Implementation Plan: `/serve` — Web Chat UI for mycc
 
-> **Status**: Implemented. The `/serve` web UI ships as `src/serve/` (12 TypeScript modules) + `src/web/` (Vue 3 SFCs). The architecture below describes the shipped design. Key additions beyond the original plan: interactive card bridge (replacing `ask()` serve path), steering queue, file upload queue, auto-mode signaling, disconnect timer with suspend/hibernate detection, `rejectInput()` for peer-channel wake, transcript + user-log durable history, `/history` and `/config` HTTP endpoints, `--host` flag support, `noServer` WebSocket mode (URL-routed upgrades), and teammate drawer UI. See `docs/webui/serve-bugfix-plan.md` for the follow-up card system design.
+> **Status**: Implemented. The `/serve` web UI ships as `src/serve/` (12 TypeScript modules) + `src/web/` (Vue 3 SFCs). The architecture below describes the shipped design. Key additions beyond the original plan: interactive card bridge (replacing `ask()` serve path), steering queue, file upload queue, auto-mode signaling, `rejectInput()` for peer-channel wake, transcript + user-log durable history, `/history` and `/config` HTTP endpoints, `--host` flag support, `noServer` WebSocket mode (URL-routed upgrades), and teammate drawer UI. See `docs/webui/serve-bugfix-plan.md` for the follow-up card system design.
 >
 > **Current module split** (the original plan below drew a single `serve-hub.ts`): `serve-hub.ts` (orchestrator) plus `serve-clients.ts`, `serve-ws-handler.ts`, `serve-history.ts`, `serve-disconnect-timer.ts`, `serve-utils.ts`, `serve-errors.ts`, `serve-types.ts`, `activate.ts`, `serve-registry.ts`, `web-input-provider.ts`, and `peer-wire.ts`.
 
@@ -32,7 +32,7 @@ agentIO outputCallback → WebSocket → Browser
 
 4. **Page close / WebSocket disconnect**: nothing happens to the server. The hub keeps running with zero clients, WebInputProvider keeps blocking, and the chat record is replayed from the transcript + message log when a browser comes back. Shutdown is explicit (退出 / ESC / Ctrl+C) or comes from the parent process ending (the Lead's `'disconnect'` handler → `gracefulTeardown()`).
 
-5. **No `/serve off` command**: Only `/serve [port]` to start. Exit is only through the ways above.
+5. **No `/serve off` command**: Only `/serve [port] [--host]` to start (`--host` reuses the launch `--host` value). Exit is only through the ways above.
 
 6. **Browser reopen at any time**: ServeHub maintains a server-side message log. On reconnect, the full history is replayed to the new browser session, restoring the chat record visually.
 
@@ -111,9 +111,6 @@ export class ServeHub {
   private messageLog: Array<{ type: string; content: string; timestamp: number }> = [];
   private static readonly MAX_LOG_SIZE = 1000;
   
-  // Disconnect-reconnect
-  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private static readonly RECONNECT_TIMEOUT_MS = 30_000;
   
   // Mode state
   private running = false;
@@ -141,13 +138,9 @@ export class ServeHub {
   private onWsClose(ws: WebSocket): void
   private onWsError(ws: WebSocket, err: Error): void
 
-  // ── Disconnect-reconnect ──
-  private startDisconnectTimer(): void
-  private cancelDisconnectTimer(): void
-  private onDisconnectTimeout(): void
 
   // ── Graceful shutdown ──
-  // Called by: exit button, disconnect timeout, ESC
+  // Called by: exit button, ESC, parent-process teardown
   private async gracefulShutdown(): Promise<void>
 }
 ```
@@ -198,10 +191,7 @@ async stop(): Promise<void> {
   // 2. Wake blocked waitForInput() with null (before server cleanup)
   this.abortInput();
   
-  // 3. Cancel any pending disconnect timer
-  this.cancelDisconnectTimer();
-  
-  // 4. Close all WebSocket connections
+  // 3. Close all WebSocket connections
   for (const ws of this.clients) {
     ws.close();
   }
@@ -282,7 +272,6 @@ broadcast(type: string, content: string): void {
 ```typescript
 private onWsConnection(ws: WebSocket): void {
   this.clients.add(ws);
-  this.cancelDisconnectTimer(); // reconnect cancels 30s timer
   
   // Replay message history to new client
   for (const msg of this.messageLog) {
@@ -318,7 +307,6 @@ Called by: Exit button (`{ type: 'exit' }` WS message) and the parent-process `'
 
 ```typescript
 private async gracefulShutdown(): Promise<void> {
-  this.cancelDisconnectTimer();
   await this.stop(); // stop() sets running=false + abortInput() internally
   // No provider swap needed — WebInputProvider checks hub.isRunning()
   // clean up output hooks
@@ -578,7 +566,7 @@ import { activateServe } from '../serve/activate.js';
 
 export const serveCommand: SlashCommand = {
   name: 'serve',
-  description: 'Start web chat UI. Usage: /serve [port]',
+  description: 'Start web chat UI. Usage: /serve [port] [--host]',
   handler: async (context) => {
     const portArg = context.args[1];
     const port = parseInt(portArg) || 3173;

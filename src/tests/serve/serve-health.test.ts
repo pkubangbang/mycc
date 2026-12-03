@@ -12,11 +12,10 @@
  *     load so it renders 重启 vs 退出. Must carry: maxUploadMb, persistent.
  *
  * The `persistent` flag reflects `shouldDaemon()` (the --daemon CLI flag).
- * This test boots WITHOUT --daemon, so `persistent` is `false` — the
- * non-persistent contract (a non-daemon serve keeps the 30 s disconnect
- * self-close and renders 退出, not 重启). The persistent path (persistent
- * === true) is exercised by a daemon boot; the live tmux harness here is
- * kept daemon-less so it also asserts the non-persistent shape end-to-end.
+ * This test boots WITHOUT --daemon, so `persistent` is `false` and the Web UI
+ * renders 退出 rather than 重启. Zero connected browsers no longer closes the
+ * server, so there is no 30 s self-close to assert either way; this harness
+ * stays daemon-less to assert the non-persistent shape end-to-end.
  *
  * This is a live tmux-driven test (per the project's testing preference for
  * serve), NOT a mock-heavy unit test: no config.js / vite stubs. The real

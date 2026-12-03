@@ -39,12 +39,27 @@ export function registerSignalHandlers(
   daemonCronJob: Cron | null
 ): (trigger: string) => Promise<void> {
   /**
-   * Graceful teardown shared by SIGTERM and the tombstone reaction (§6.7).
-   * Ordered, each step best-effort, verbose-logged so "which step is stuck" is
-   * diagnosable under -v. Runs the SAME path whether the stop arrived as an OS
-   * signal or as a tombstone the peer noticed on its own beat.
+   * Graceful teardown shared by SIGTERM, the parent-death watch and the
+   * tombstone reaction (§6.7).
+   *
+   * RE-ENTRANT AS A SINGLE PASS: the triggers overlap in practice — on Ctrl+C
+   * the Coordinator sends SIGTERM and then exits, which closes the IPC channel
+   * and fires 'disconnect' while the SIGTERM pass is still awaiting ServeHub
+   * teardown. A second concurrent pass would reach `process.exit(0)` while the
+   * first still has `disposeStack()` in flight, orphaning the Vite child and
+   * the bound port — the exact leak this teardown exists to prevent. So the
+   * first pass OWNS the shutdown: it records its promise, and every later
+   * caller just awaits that same promise and never starts a second pass.
    */
+  let teardown: Promise<void> | null = null;
+
   async function gracefulTeardown(trigger: string): Promise<void> {
+    if (teardown) return teardown;
+    teardown = runTeardown(trigger);
+    return teardown;
+  }
+
+  async function runTeardown(trigger: string): Promise<void> {
     if (daemonCronJob) {
       agentIO.verbose('signal', `${trigger}: stopping daemon cron job`);
       daemonCronJob.stop();
@@ -134,8 +149,11 @@ export function registerSignalHandlers(
   // what keeps a headless daemon alive.
   process.on('disconnect', () => {
     if (shouldDaemon()) return;
-    console.log(chalk.yellow('\nParent process exited — shutting down.'));
+    // Start the teardown BEFORE the log: a console.log whose reader (the dead
+    // Coordinator) is gone can throw synchronously, and uncaughtException is
+    // deliberately non-fatal here — the shutdown must not hinge on stdout.
     void gracefulTeardown('parent disconnect');
+    console.log(chalk.yellow('\nParent process exited — shutting down.'));
   });
 
   return gracefulTeardown;

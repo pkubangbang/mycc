@@ -16,7 +16,7 @@
  * signal-handlers.ts.
  */
 
-import type { WebSocket } from 'ws';
+import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 import { agentIO } from '../loop/agent-io.js';
 import type { ClientRegistry } from './serve-clients.js';
@@ -88,13 +88,19 @@ export function onWsConnection(host: WsEventHost, ws: WebSocket): void {
  *
  * The `isRunning()` guard is load-bearing: `stop()` closes every client, and a
  * close during shutdown must not run the last-client reaction against a
- * stopped stack. The `size === 0` check ignores sockets still parked in the
- * registry after a suspend (they are reaped by the OS and their close frames
- * arrive later); the reaction is idempotent, so an extra pass is harmless.
+ * stopped stack.
+ *
+ * DEAD-SOCKET PRUNE before the zero-check: a suspend/hibernate or a half-open
+ * TCP path can leave a socket in the registry whose close frame never arrives
+ * (there is no ping/pong keepalive). Without the prune, such a phantom keeps
+ * `clients.size > 0`, so the last-client reaction never fires and the loop can
+ * park on an ask card no browser is able to see. The reaction is idempotent, so
+ * pruning on every close is safe.
  */
 export function onWsClose(host: WsEventHost, ws: WebSocket): void {
   if (!host.isRunning()) return;
   host.clients.delete(ws);
+  host.clients.pruneClosed();
   if (host.clients.size === 0) {
     // No browser can answer a lead-side ask card now — cancel it so the tool
     // awaiting the card receives its "no answer" verdict instead of hanging.

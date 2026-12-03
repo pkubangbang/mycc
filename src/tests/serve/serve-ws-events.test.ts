@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import type { WebSocket } from 'ws';
+import { WebSocket } from 'ws';
 import { ClientRegistry } from '../../serve/serve-clients.js';
 import { onWsClose, type WsEventHost } from '../../serve/serve-ws-events.js';
 
@@ -25,7 +25,7 @@ describe('serve WS disconnect — lead-side ask cards', () => {
   it('cancels ask cards when the last browser disconnects', () => {
     const clients = new ClientRegistry();
     const abortAskCards = vi.fn();
-    const ws = {} as WebSocket;
+    const ws = { readyState: WebSocket.OPEN } as WebSocket;
     clients.add(ws);
 
     onWsClose(makeHost(clients, abortAskCards), ws);
@@ -37,8 +37,8 @@ describe('serve WS disconnect — lead-side ask cards', () => {
   it('leaves ask cards alone while another browser remains connected', () => {
     const clients = new ClientRegistry();
     const abortAskCards = vi.fn();
-    const first = {} as WebSocket;
-    const second = {} as WebSocket;
+    const first = { readyState: WebSocket.OPEN } as WebSocket;
+    const second = { readyState: WebSocket.OPEN } as WebSocket;
     clients.add(first);
     clients.add(second);
 
@@ -51,7 +51,7 @@ describe('serve WS disconnect — lead-side ask cards', () => {
   it('does nothing during shutdown (a stop() close must not run the last-client reaction)', () => {
     const clients = new ClientRegistry();
     const abortAskCards = vi.fn();
-    const ws = {} as WebSocket;
+    const ws = { readyState: WebSocket.OPEN } as WebSocket;
     clients.add(ws);
     const host = { ...makeHost(clients, abortAskCards), isRunning: () => false };
 

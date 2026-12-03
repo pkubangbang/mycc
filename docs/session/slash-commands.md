@@ -469,9 +469,15 @@ for the coordinator's lifetime.** `/reload` only forwards `--serve`/`--host`
 
 **Usage**:
 ```
-/serve            - Start web UI on default port (3173)
-/serve [port]     - Start web UI on the specified port
+/serve            - Start web UI on default port (3173), loopback bind
+/serve [port]     - Start web UI on the specified port, loopback bind
+/serve [port] --host - Bind to this process's launch --host value
 ```
+
+`--host` never takes an address: the bind comes from the launch flag
+(`mycc --host 0.0.0.0`), so the prompt cannot widen the unauthenticated Web UI
+surface. Without a launch `--host`, the flag adds nothing (bind stays
+loopback-only).
 
 **Behavior**:
 - Runs Express + Vite + WebSocket on a single port

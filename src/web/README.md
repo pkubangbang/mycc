@@ -48,7 +48,7 @@ Serve mode can be activated two ways:
 | Way | Code path | When |
 |-----|-----------|------|
 | CLI flag | `mycc --serve [--port N]` | `agent-repl.ts` calls `activateServe(getServePort())` before the REPL loop |
-| Slash command | `/serve [port]` | `src/slashes/serve.ts` → `activateServe(port)` mid-session |
+| Slash command | `/serve [port] [--host]` | `src/slashes/serve.ts` → `activateServe(port, host)` mid-session; `--host` reuses the launch `--host` value and never accepts a typed address |
 
 `activateServe(port)` (`src/serve/activate.ts`):
 1. `hub.start(port)` — boots Express + Vite + WS.
@@ -399,7 +399,7 @@ shows a Retry button (and the prompt bubble detects `/retry/i` to toggle
 | File | Hook |
 |------|------|
 | `src/loop/agent-repl.ts` | Calls `tryGetServeHub()?.setTranscriptPath(triologuePath)` after session init (null on a plain boot — the serve stack is not loaded); calls `activateServe()` for `--serve`. |
-| `src/slashes/serve.ts` | `/serve [port]` slash command → `activateServe`. |
+| `src/slashes/serve.ts` | `/serve [port] [--host]` slash command → `activateServe`; `--host` reuses the launch `--host` bind |
 | `src/config.ts` | `shouldServe()`, `getServePort()` (default 3173). |
 | `src/index.ts` | Coordinator: handles `serve_mode` IPC, filters stdin during serve. |
 | `src/utils/letter-box.ts` | `setResultCallback` — the `result` bubble source. |
@@ -409,10 +409,14 @@ shows a Retry button (and the prompt bubble detects `/retry/i` to toggle
 ## 8. Lifecycle & Disconnect Handling
 
 ```
-Client connects         → cancelDisconnectTimer()
-Client disconnects       → startDisconnectTimer() (30s)
-  └ client reconnects   → cancelDisconnectTimer()
-  └ 30s elapses          → onDisconnectTimeout() → gracefulShutdown()
+Client connects         → registered + transient state replayed
+Client disconnects       → removed from the client set; if none remain,
+                          pending ask cards are cancelled (nobody can answer)
+                          The SERVER KEEPS RUNNING with zero clients.
+Shutdown is explicit:
+  ├ 退出 button          → { type: 'exit' } → gracefulShutdown()
+  ├ ESC / Ctrl+C         → Coordinator IPC / signal → stop()
+  └ parent process ends  → Lead 'disconnect' → gracefulTeardown()
                               └ stop() → abortInput() + close all servers
                               └ agentIO.setOutputCallback(null)
                               └ setResultCallback(null)
@@ -432,6 +436,7 @@ no race.
 |---------|--------|---------|
 | Port | `--port N` CLI flag or `/serve N` | `3173` |
 | Enable at startup | `--serve` CLI flag | off |
+| Bind host | `--host` CLI flag (also reused by `/serve --host`) | loopback only |
 | Transcript path | Auto-set from session init | `.mycc/transcripts/lead-{ts}-triologue.jsonl` |
 | History cap | `ServeHub.MAX_LOG_SIZE` | 1000 entries |
 | Disconnect timeout | — | none (the server stays up with zero clients) |

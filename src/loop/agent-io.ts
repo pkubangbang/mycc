@@ -90,6 +90,7 @@ const COMMAND_SUBCOMMANDS: Record<string, string[]> = {
   plan: ['on', 'off'],
   skills: ['build'],
   mindmap: ['compile', 'get', 'patch', 'validate'],
+  serve: ['[port]', '--host (launch value)'],
   domain: ['add']
 };
 
