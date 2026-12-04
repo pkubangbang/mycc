@@ -58,6 +58,16 @@ export class TeamManager implements TeamModule {
   private context: AgentContext;
   private processes: Map<string, ChildProcess> = new Map();
   private statuses: Map<string, TeammateStatus> = new Map();
+  /**
+   * Children whose termination THIS side asked for (tm_remove / dismissTeam /
+   * the spawn rollback). The `exit` handler reads it to tell an intentional
+   * stop from a crash: without it, a kill the lead itself issued would be
+   * reported as "Teammate crashed", because the handle this manager holds is
+   * the tsx WRAPPER — which may report a non-zero code when the worker dies
+   * under it, and reports `code === null` when killed before its handlers are
+   * installed.
+   */
+  private deliberateKill: WeakSet<ChildProcess> = new WeakSet();
   private ipcRegistry: IpcRegistry;
   private sessionFilePath: string;
   /**
@@ -188,13 +198,27 @@ Answer: ${answer}
     });
 
     // Handle process exit
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       // Ignore a child that was replaced or rolled back: the name now belongs
       // to a different process, or to nobody.
       if (this.processes.get(name) !== child) return;
-      // A non-zero exit is a CRASH, not a clean shutdown — report it as such
-      // so `tm_await` cannot answer "all done" for a teammate that died.
-      const crashed = code !== 0 && code !== null;
+      // A CLEAN exit is `code === 0` and nothing else. Everything else stopped
+      // the teammate without it finishing, so `tm_await` must never answer
+      // "all done" for it:
+      //   - non-zero code        — the worker crashed,
+      //   - `code === null`      — the OS killed it (SIGKILL / OOM killer /
+      //                            SIGSEGV); Node reports the code as null and
+      //                            the cause in `signal`,
+      //   - a non-zero code WITH a signal — the tsx wrapper propagating the
+      //                            death of the worker it re-execs (the handle
+      //                            this parent holds is the WRAPPER, not the
+      //                            worker).
+      // `deliberateKill` is the one exception: a kill THIS side asked for
+      // (tm_remove / dismissTeam / the spawn rollback) is an intentional stop,
+      // never a crash, whatever code the wrapper reports.
+      const intentional = this.deliberateKill.has(child);
+      this.deliberateKill.delete(child);
+      const crashed = !intentional && (code !== 0 || signal !== null);
       const status: TeammateStatus = crashed ? 'failed' : 'shutdown';
       this.statuses.set(name, status);
       MemoryStore.updateTeammateStatus(name, status);
@@ -207,10 +231,11 @@ Answer: ${answer}
       // message has toolTag==='exit' as "retired" (已完成). This lets the
       // TeammateCard collapse to a thin trigger once every teammate is done.
       // (Re-activation appends a newer non-exit message, clearing the state.)
+      const how = signal ? `signal ${signal}` : `code ${code}`;
       if (crashed) {
-        this.context.core.brief('error', `@${name}/exit`, `Teammate crashed (exit code ${code})`);
+        this.context.core.brief('error', `@${name}/exit`, `Teammate crashed (${how})`);
       } else {
-        this.context.core.brief('info', `@${name}/exit`, `Process exited (code ${code})`);
+        this.context.core.brief('info', `@${name}/exit`, `Process exited (${how})`);
       }
     });
 
@@ -261,6 +286,7 @@ Answer: ${answer}
       // existed, so it must not answer getTeammate/listTeammates. A missing
       // row also makes the exit handler's own status write a no-op, which is
       // what stops the killed child from re-registering itself.
+      this.deliberateKill.add(child);
       child.kill('SIGTERM');
       this.processes.delete(name);
       this.statuses.delete(name);
@@ -729,9 +755,11 @@ Answer: ${answer}
     if (child) {
       if (force) {
         // Force kill the process
+        this.deliberateKill.add(child);
         child.kill('SIGTERM');
       } else if (child.connected) {
         // Soft shutdown: send IPC message (do NOT disconnect - child exits cooperatively)
+        this.deliberateKill.add(child);
         child.send({ type: 'shutdown' } as ParentMessage);
       }
     }
@@ -766,9 +794,11 @@ Answer: ${answer}
     for (const [, child] of this.processes) {
       if (force) {
         // Force kill the process
+        this.deliberateKill.add(child);
         child.kill('SIGTERM');
       } else if (child.connected) {
         // Soft shutdown: send IPC message (do NOT disconnect - child exits cooperatively)
+        this.deliberateKill.add(child);
         child.send({ type: 'shutdown' } as ParentMessage);
       }
     }

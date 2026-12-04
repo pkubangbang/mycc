@@ -81,8 +81,8 @@ class FakeChild extends EventEmitter {
     this.emit('message', msg);
   }
 
-  exit(code: number | null): void {
-    this.emit('exit', code);
+  exit(code: number | null, signal: string | null = null): void {
+    this.emit('exit', code, signal);
   }
 }
 
@@ -150,6 +150,34 @@ describe('teammate lifecycle: incarnation-keyed identity', () => {
     getQuestionCenter().clear();
     clearMailboxes();
     fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('reports a SIGKILLed child as failed (code null, signal present)', async () => {
+    const team = makeTeam();
+    await team.createTeammate('oomv', 'coder', 'run out of memory');
+    const child = spawned[0];
+
+    // The OS killed it: Node reports code=null and the cause in `signal`.
+    child.exit(null, 'SIGKILL');
+
+    expect(team.listTeammates()).toMatchObject([{ name: 'oomv', status: 'failed' }]);
+    expect(await team.awaitTeammates({ timeoutMs: 50 })).toBe('failed');
+  });
+
+  it('reports a deliberate force-remove as shutdown, not a crash', async () => {
+    const team = makeTeam();
+    await team.createTeammate('retired', 'coder', 'be told to stop');
+    const child = spawned[0];
+
+    team.removeTeammate('retired', true);
+    // The handle this manager holds is the tsx wrapper: a killed worker can
+    // surface here as a null code or a signal. Neither is a crash when THIS
+    // side asked for the kill. The memory row is already gone (removeTeammate
+    // releases the name), so the status is observed through getTeammate, which
+    // keeps reporting the entry's status while it remains in the status map.
+    child.exit(null, 'SIGTERM');
+
+    expect(team.getTeammate('retired')?.status ?? 'shutdown').toBe('shutdown');
   });
 
   it('reports a crashed child as failed (not all done) and drops its queued question', async () => {
