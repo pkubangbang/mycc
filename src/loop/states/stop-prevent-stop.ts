@@ -18,10 +18,12 @@
  * SYSTEM note saying what is still missing.
  *
  * ARMING (one batched fork; see the arming site at the top of the body).
- * DECLARED guards — a pinned `preventStop` — hold in EVERY mode. The INFERRED
- * zero-guard check arms only in AUTO mode: there the end of turn parks the loop
- * in AWAIT, while interactive PROMPT blocks on a human about to judge the same
- * report.
+ * Two declarative sources arm the gate:
+ *   - DECLARED guards — a pinned `preventStop` todo — hold in EVERY mode.
+ *   - DECLARED end keyword — with ZERO guards, the gate runs only when the
+ *     model's final message CLOSES with `#requestContinuation`, i.e. the model
+ *     itself declares "not finished" (see docs/loop/end-keyword.md). The system
+ *     audits a declared state; it never infers one on every turn end.
  *
  * ONE BATCHED CALL
  * ----------------
@@ -60,7 +62,7 @@ import { forkChat } from '../../engine/chat-provider.js';
 import { startSpinner, stopSpinner } from '../../engine/chat-helpers.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
 import { isVerifiedEnding } from '../../config.js';
-import { autoState } from '../auto-state.js';
+import { parseEndKeyword } from '../../utils/end-keyword.js';
 
 /**
  * Shape of a single guard verdict returned by the LLM via forkChat.
@@ -192,23 +194,29 @@ export function parsePreventStopResult(raw: string): PreventStopVerdict[] | null
  *   evaluator reason. Injected into the prompt as STATE — never used as a
  *   cap; it lets the 'blocked' valve fire on repetition and the delta
  *   self-audit reference the previous attempt.
+ * @param finalContent the model's final assistant text for this pass. With
+ *   ZERO guards it is the ONLY arming signal: the gate runs when that text
+ *   CLOSES with `#requestContinuation`.
  * @returns `{ held: true, guard, reason }` when a guard holds (the turn must
  *   continue); `{ held: false }` in every other case, including every failure.
  */
 export async function checkPreventStop(
   env: MachineEnv,
-  holdState?: { count: number; lastReason?: string }
+  holdState?: { count: number; lastReason?: string },
+  finalContent?: string
 ): Promise<PreventStopResult> {
   const { triologue, ctx } = env;
   const guards = ctx.todo.getPreventStopTodos();
+  const end = parseEndKeyword(finalContent ?? '');
 
-  // VERIFIED ENDING (zero guards): INFERRED, so it arms only in AUTO mode —
-  // where the end of turn parks the loop in AWAIT instead of reaching a human.
-  // Main scope only: children mail the lead. Deliberately UNCOVERED by tests;
-  // dropping `autoState.getAuto()` silently re-arms it for every interactive
-  // turn end. Rationale + rejected alternatives: wiki "rationale: STOP guard
-  // — declared binds in all modes, inferred only in auto".
-  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main' || !autoState.getAuto())) return NO_HOLD;
+  // VERIFIED ENDING (zero guards): the model DECLARES "not finished" by closing
+  // its message with `#requestContinuation` (docs/loop/end-keyword.md). Without
+  // that declaration the gate does not run — no inference on ordinary turn
+  // ends, in any mode. Main scope only: children mail the lead, which is their
+  // completion channel.
+  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main' || end.name !== 'requestContinuation')) {
+    return NO_HOLD;
+  }
 
   const generalCheck = guards.length === 0;
 

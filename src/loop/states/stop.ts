@@ -31,7 +31,7 @@ import { stopSpinner } from '../../engine/chat-helpers.js';
 import { checkPreventStop } from './stop-prevent-stop.js';
 import { getSteeringManager } from '../steering-manager.js';
 
-export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatData): Promise<HandlerResult> {
+export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData): Promise<HandlerResult> {
   const { triologue, ctx } = env;
 
   // ── Turn boundary (STOP→PROMPT) ──
@@ -121,9 +121,11 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
       return AgentState.PROMPT;
     }
 
-    // STOP GUARD. A pinned todo's `preventStop` is DECLARED → holds in every
-    // mode. The inferred zero-guard (partial) check is auto-only (see
-    // stop-prevent-stop.ts). Placement still matters: in auto, STOP→PROMPT
+    // STOP GUARD. Two declarative sources: a pinned todo's `preventStop`
+    // (DECLARED, holds in every mode) and the model's closing
+    // `#requestContinuation` keyword (DECLARED "not finished", the only arm
+    // for the zero-guard check — see stop-prevent-stop.ts and
+    // docs/loop/end-keyword.md). Placement still matters: in auto, STOP→PROMPT
     // parks the loop, so the gate must fire before the `getAuto()` return
     // below. ESC above always wins.
     //
@@ -131,10 +133,14 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
     // turn.* events, hook dedup and totalTurns all persist. The SYSTEM note is
     // all the LLM sees — the gate never mutates the todo (the agent must
     // release the guard itself).
-    const guardResult = await checkPreventStop(env, {
-      count: turn.verifiedEndingHolds ?? 0,
-      lastReason: turn.verifiedEndingLastReason
-    });
+    const guardResult = await checkPreventStop(
+      env,
+      {
+        count: turn.verifiedEndingHolds ?? 0,
+        lastReason: turn.verifiedEndingLastReason
+      },
+      chat.assistantContent
+    );
     if (guardResult.held && (guardResult.guard || guardResult.partial)) {
       const stall = guardResult.stall === true;
       const isPartialHold = guardResult.partial === true && !guardResult.guard;
@@ -171,7 +177,7 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, _chat: ChatDat
 
       const lines = isPartialHold
         ? [
-            `[PARTIAL RESULT] Your final report shows unfinished work — the turn may not end yet.`,
+            `[PARTIAL RESULT] You ended with #requestContinuation — the turn may not end yet.`,
             `Evaluator's grounds: ${guardResult.reason ?? 'the request is not fully addressed'}`,
             'Continue and complete the work with concrete artifacts (tool results): do not ask, do not wait for approval.',
             'Or, if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, an',

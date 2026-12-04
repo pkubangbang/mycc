@@ -3,6 +3,7 @@
  */
 
 import chalk from 'chalk';
+import { stripEndKeywords } from './end-keyword.js';
 
 /**
  * Get current timestamp in HH:MM:SS format
@@ -109,7 +110,10 @@ export function displayLetterBox(content: string): void {
   const leftEquals = Math.floor(totalEquals / 2);
   const rightEquals = totalEquals - leftEquals;
 
-  const stripped = stripInternalMarkup(content);
+  // Display-only: the end keyword (e.g. #requestContinuation) is model
+  // machinery the user should not read. The journal keeps it verbatim —
+  // stripping happens here, on the way to the terminal.
+  const stripped = stripEndKeywords(stripInternalMarkup(content));
 
   // If stripping leaves nothing meaningful, show a friendly fallback
   if (!stripped || stripped.trim().length === 0) {
