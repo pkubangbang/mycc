@@ -62,6 +62,13 @@ export class ChildTeam implements TeamModule {
   }
 
   /**
+   * FORBIDDEN: a child has no roster, so it cannot know any teammate's budget
+   */
+  getTeammateEtaDeadline(): never {
+    throw new Error('FORBIDDEN: getTeammateEtaDeadline not available to child');
+  }
+
+  /**
    * FORBIDDEN: Await teammates not available to child
    */
   async awaitTeammates(): Promise<never> {

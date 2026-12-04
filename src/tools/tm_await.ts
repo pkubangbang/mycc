@@ -6,10 +6,21 @@
 
 import type { ToolDefinition, AgentContext } from '../types.js';
 
+/**
+ * Longest single slice handed to awaitTeammates when a budget is in play.
+ * Small enough that a fresh `mail_to(eta=…)` lands within a minute (so an
+ * extension is honoured), large enough that a long budget costs one poll a
+ * minute instead of a busy loop.
+ */
+const ETA_SLICE_MS = 60_000;
+
+/** Wait bound used when neither an explicit `timeout` nor a declared ETA exists. */
+const DEFAULT_TIMEOUT_MS = 300_000;
+
 export const tmAwaitTool: ToolDefinition = {
   name: 'tm_await',
   description:
-    "Block until teammate(s) finish their task. Prefer NOT to use — let teammates work asynchronously. Timeout defaults to the teammate's ETA (from mail_to) when provided.",
+    'Block until teammate(s) finish their task. Prefer NOT to use — let teammates work asynchronously. When no `timeout` is given, the bound is the budget the teammate declared with mail_to(eta=…), or 5 minutes if it never declared one.',
   input_schema: {
     type: 'object',
     properties: {
@@ -19,7 +30,7 @@ export const tmAwaitTool: ToolDefinition = {
       },
       timeout: {
         type: 'number',
-        description: "Timeout in milliseconds (default 300000 = 5 min); the teammate's ETA is used instead if provided."
+        description: `Hard bound in milliseconds. Omit it to follow the declared ETA instead (falling back to ${DEFAULT_TIMEOUT_MS} = 5 min when none was declared).`
       }
     },
     required: []
@@ -27,7 +38,9 @@ export const tmAwaitTool: ToolDefinition = {
   scope: ['main'],
   handler: async (ctx: AgentContext, args: Record<string, unknown>): Promise<string> => {
     const name = args.name as string | undefined;
-    const timeout = (args.timeout as number) ?? 300000;
+    // "defaults to the teammate's ETA" means exactly that: an EXPLICIT timeout
+    // wins, and only an omitted one defers to the declared budget.
+    const explicitTimeout = typeof args.timeout === 'number' ? args.timeout : undefined;
 
     try {
       if (name) {
@@ -36,18 +49,12 @@ export const tmAwaitTool: ToolDefinition = {
         if (!teammate) {
           return `Error: Teammate '${name}' not found`;
         }
-
-        const reason = await ctx.team.awaitTeammates({ name, timeoutMs: timeout });
-        return reasonToMessage(reason);
-      } else {
-        const teammates = ctx.team.listTeammates();
-        if (teammates.length === 0) {
-          return 'No teammates to wait for. Create teammates with tm_create first.';
-        }
-
-        const reason = await ctx.team.awaitTeammates({ timeoutMs: timeout });
-        return reasonToMessage(reason);
+      } else if (ctx.team.listTeammates().length === 0) {
+        return 'No teammates to wait for. Create teammates with tm_create first.';
       }
+
+      const reason = await waitInSlices(ctx, name, explicitTimeout);
+      return reasonToMessage(reason);
     } catch (error: unknown) {
       const err = error as Error;
       ctx.core.brief('error', 'tm_await', err.message);
@@ -55,6 +62,65 @@ export const tmAwaitTool: ToolDefinition = {
     }
   }
 };
+
+/**
+ * Wait for teammate(s), re-reading the declared budget between slices.
+ *
+ * `awaitTeammates` bounds a single call by `timeoutMs`; it has no notion of a
+ * teammate extending its own budget mid-wait. Polling in slices closes that
+ * gap: each slice is at most {@link ETA_SLICE_MS}, and the deadline is
+ * re-derived from the teammate's LATEST `mail_to(eta=…)` before every slice,
+ * so an extension lengthens the wait and a crash ends it on the next tick.
+ *
+ * The bound for one slice is the remaining time until the declared deadline.
+ * A deadline already in the past carries no information (a teammate that
+ * declared 2 minutes and ran 5 is still running), so it stops being a bound at
+ * all — `printTeam` says the same thing when it annotates an elapsed budget as
+ * "not about to terminate".
+ */
+async function waitInSlices(
+  ctx: AgentContext,
+  name: string | undefined,
+  explicitTimeout: number | undefined
+): Promise<string> {
+  /**
+   * Latest deadline a working teammate declared, or 0 when nobody declared one
+   * (or every declared one has already elapsed — an expired budget says nothing
+   * about whether the teammate is still running).
+   */
+  const declaredDeadline = (): number => {
+    const scoped = name ? ctx.team.listTeammates().filter((t) => t.name === name) : ctx.team.listTeammates();
+    let latest = 0;
+    for (const t of scoped) {
+      if (t.status !== 'working') continue;
+      const deadline = ctx.team.getTeammateEtaDeadline(t.name);
+      if (deadline !== undefined && deadline > latest) latest = deadline;
+    }
+    return latest > Date.now() ? latest : 0;
+  };
+
+  // An explicit timeout is a HARD bound: exactly one call, and the answer is
+  // returned verbatim. Nothing a teammate declares can move it.
+  if (explicitTimeout !== undefined) {
+    return ctx.team.awaitTeammates({ name, timeoutMs: explicitTimeout });
+  }
+
+  // No explicit bound: follow the declared budget. One absolute deadline that
+  // every slice is measured against, so the loop always makes progress — a
+  // slice is `min(deadline - now, ETA_SLICE_MS)`, which strictly shrinks as
+  // the clock advances.
+  let deadline = declaredDeadline() || Date.now() + DEFAULT_TIMEOUT_MS;
+  while (true) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return 'timeout';
+
+    const reason = await ctx.team.awaitTeammates({ name, timeoutMs: Math.min(remaining, ETA_SLICE_MS) });
+    // Any real event ends the wait; only 'timeout' means "nothing happened yet".
+    if (reason !== 'timeout') return reason;
+    const declared = declaredDeadline();
+    if (declared > deadline) deadline = declared;
+  }
+}
 
 /** Map a TeammateWaitReason to a user-facing message. */
 function reasonToMessage(reason: string): string {

@@ -180,6 +180,38 @@ describe('teammate lifecycle: incarnation-keyed identity', () => {
     expect(team.getTeammate('retired')?.status ?? 'shutdown').toBe('shutdown');
   });
 
+  it('tracks the deadline a teammate declares, in milliseconds', async () => {
+    const team = makeTeam();
+    await team.createTeammate('crasher', 'coder', 'do the work');
+
+    // Nothing declared yet.
+    expect(team.getTeammateEtaDeadline('crasher')).toBeUndefined();
+
+    // The child sends ABSOLUTE seconds (`floor(now/1000) + eta`) while the
+    // parent stores milliseconds. A 1000x slip between the two halves is
+    // invisible to any test that mocks the accessor, so pin the conversion
+    // against a literal absolute value.
+    spawned[0].emitMessage({ type: 'eta_update', eta: 1_700_000_000, sender: 'crasher' });
+    expect(team.getTeammateEtaDeadline('crasher')).toBe(1_700_000_000_000);
+
+    // A later declaration replaces it — an extension is the normal case.
+    spawned[0].emitMessage({ type: 'eta_update', eta: 1_700_000_600, sender: 'crasher' });
+    expect(team.getTeammateEtaDeadline('crasher')).toBe(1_700_000_600_000);
+  });
+
+  it('releases declared deadlines when the team is dismissed', async () => {
+    const team = makeTeam();
+    await team.createTeammate('budgeter', 'coder', 'declare a budget');
+    spawned[0].emitMessage({ type: 'eta_update', eta: 1_700_000_000, sender: 'budgeter' });
+    expect(team.getTeammateEtaDeadline('budgeter')).toBe(1_700_000_000_000);
+
+    team.dismissTeam(true);
+
+    // The budget is an input to `tm_await`'s default bound, so a name that
+    // comes back must not inherit its predecessor's declaration.
+    expect(team.getTeammateEtaDeadline('budgeter')).toBeUndefined();
+  });
+
   it('reports a crashed child as failed (not all done) and drops its queued question', async () => {
     const team = makeTeam();
     await team.createTeammate('crasher', 'coder', 'do the work');

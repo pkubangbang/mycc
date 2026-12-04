@@ -568,6 +568,19 @@ Answer: ${answer}
   }
 
   /**
+   * Absolute deadline (epoch ms) the teammate declared with `mail_to(eta=…)`,
+   * or undefined when it never declared one.
+   *
+   * The value is what the teammate LAST said, not a promise the lead enforces:
+   * `printTeam` displays it, and the `tm_await` tool uses it as the default
+   * wait bound. A teammate that runs past it does not stop — the row only
+   * says "the declared budget elapsed".
+   */
+  getTeammateEtaDeadline(name: string): number | undefined {
+    return this.teammateEta.get(name)?.deadlineMs;
+  }
+
+  /**
    * Wait for teammate(s) to stop, responding to steering so the WebUI chat
    * is not blocked.
    *
@@ -805,6 +818,10 @@ Answer: ${answer}
 
     this.processes.clear();
     this.statuses.clear();
+    // The ETA map goes with them: a teammate that reappears under the same name
+    // would otherwise inherit the dead incarnation's declared budget, and
+    // `tm_await` uses that budget as its default wait bound.
+    this.teammateEta.clear();
     // Dismissing everyone invalidates every queued question: asking the user on
     // behalf of a teammate that no longer exists is pure noise (row
     // context-013), and the answer could never be delivered.

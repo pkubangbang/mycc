@@ -157,6 +157,7 @@ export function createMockTeam(overrides: Partial<TeamModule> = {}): TeamModule 
     createTeammate: vi.fn(async () => ''),
     getTeammate: vi.fn(() => undefined),
     listTeammates: vi.fn(() => []),
+    getTeammateEtaDeadline: vi.fn(() => undefined),
     awaitTeammates: vi.fn(async () => 'all done' as const),
     printTeam: vi.fn(() => ''),
     removeTeammate: vi.fn(),
