@@ -511,6 +511,23 @@ describe('Cluster C — empty command opens an interactive shell (no "undefined"
     expect(result).not.toContain('User ran: undefined');
   });
 
+  it('closes every result with the hand_over ethics note', async () => {
+    const result = await runTool(
+      handOverTool,
+      ctx,
+      {
+        command: '',
+        intent: 'RUN USER TO open interactive shell'
+      },
+      testSignal
+    );
+    // The note is the tool's last word on the subject: a popup interrupts the
+    // user, so the misuse rule has to be in front of the agent again by the
+    // time it decides what to do with this result.
+    expect(result).toContain('re-read the hand_over ethics rule');
+    expect(result).toContain('bash + tmux send-keys');
+  });
+
   it('records a non-undefined todo body for an empty command', async () => {
     await runTool(
       handOverTool,

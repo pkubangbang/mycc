@@ -50,4 +50,31 @@ describe('hand_over popup environment', () => {
 
     expect(base['API_PROVIDER']).toBe('ollama');
   });
+
+  /**
+   * The leak was observed at the OTHER end: an agent process carrying
+   * `API_PROVIDER=ollama` handed a command to a popup opened in a folder whose
+   * `.mycc/.env` says `deepseek`, and the popup still resolved ollama. This
+   * pins the agent-side env as the realistic input (everything `loadEnv()`
+   * injects) and asserts the scrubbed result carries none of it.
+   */
+  it('scrubs an agent env populated by loadEnv()', () => {
+    const agentEnv: NodeJS.ProcessEnv = {
+      PATH: 'C:\\Windows',
+      API_PROVIDER: 'ollama',
+      OLLAMA_HOST: 'http://127.0.0.1:11434',
+      OLLAMA_MODEL: 'deepseek-v4.1-flash:cloud',
+      DEEPSEEK_API_KEY: 'sk-should-not-leak',
+      DEEPSEEK_MODEL: 'deepseek-flash',
+      MYCC_WIRE_TOKEN: 'wire-secret',
+      MYCC_FROM_SESSION: '9b1301af'
+    };
+
+    const env = buildPopupEnv(agentEnv);
+
+    for (const envKey of Object.values(ARG_ENV_MAP)) {
+      expect(env[envKey]).toBeUndefined();
+    }
+    expect(env['PATH']).toBe('C:\\Windows');
+  });
 });

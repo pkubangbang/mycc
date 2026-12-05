@@ -13,7 +13,10 @@ description: >
   opens (session-scoped `skill_load#hand-over-ethics` counter, reset by
   compaction). On Windows the popup is PowerShell 7 (pwsh), so ssh.exe-not-
   on-PATH and the `&` call-operator quirks are covered in the examples below.
-keywords: [hand_over, hand-over, ethics, popup, interactive, tty, password, oauth, ssh, remote, tmux, bash, misuse, replace, hook, once, session, compaction, "no human", "wrong place", blank, shell, elevation, pwsh, psmux, windows, cross-platform, redirect, defer]
+  It also carries the send-keys timing rule: driving a live mycc session means
+  typing the text, waiting ~2 s, and only THEN sending `Enter` in a separate
+  call — one combined send reads the Enter as a line feed and never submits.
+keywords: [hand_over, hand-over, ethics, popup, interactive, tty, password, oauth, ssh, remote, tmux, bash, misuse, replace, hook, once, session, compaction, "no human", "wrong place", blank, shell, elevation, pwsh, psmux, windows, cross-platform, redirect, defer, send-keys, enter, "2s", "2 seconds", linefeed, "line feed", submit, timing]
 when: "when hand_over is about to be called for the first time since the last compaction (session.count('skill_load#hand-over-ethics') == 0), replace the hand_over call with a skill_load of this skill so the decision rule and misuse examples are reviewed before the popup opens; do not fire again until a compaction resets the session counter"
 ---
 
@@ -123,6 +126,38 @@ Bash. Two consequences for commands you hand to the human:
 `psmux` (a PowerShell-compatible tmux alternative) replaces tmux on Windows for
 the bash+tmux fallback paths above. Do NOT misdiagnose a pwsh ParserError as
 "hand_over is broken" — read the captured pane; it shows the exact syntax error.
+
+## Driving a live session with send-keys
+
+Once a session exists, the agent drives it with `bash` + `tmux` — and one
+timing rule holds on **every** platform: **type the text, wait ~2 s, THEN send
+`Enter` as a separate call.**
+
+```bash
+tmux send-keys -t <session> '<command>'          # text only, no Enter
+sleep 2                                          # let mycc's prompt absorb it
+tmux send-keys -t <session> Enter                # separate call, now it SUBMITS
+tmux capture-pane -t <session> -p                # prove the effect
+```
+
+Why: mycc's prompt treats `Enter` as a **line feed** while it is still reading
+a pasted burst of input, and as a **submission** only once the buffer has
+settled. Sending `'<command>' Enter` in one call delivers both keystrokes
+inside that same burst, so the Enter is swallowed as a newline — the text sits
+in the composer unsubmitted and the agent then waits for output that never
+comes. The 2 s gap separates the two events into distinct reads, so the Enter
+is unambiguously a submit. This applies to text prompts; a bare `Enter` on an
+empty prompt (to submit, or to answer a y/N) needs no leading text and no wait.
+
+Pitfalls:
+- Sending `Enter` immediately after `send-keys` (same call, or with no sleep)
+  is the single most common cause of "I typed the command and nothing
+  happened". Do not diagnose it as a broken session — re-send `Enter` after 2 s.
+- A pasted multi-line block is the same failure in reverse: each pasted newline
+  reads as a line feed, so the whole block must be sent as one line and
+  submitted with the separate, delayed `Enter`.
+- `tmux capture-pane -p` after the delayed `Enter` is what proves the prompt was
+  actually submitted, rather than trusting that the keystrokes landed.
 
 ## The tmux-held SSH session (a pty that holds a sudo ticket)
 

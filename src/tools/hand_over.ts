@@ -24,6 +24,23 @@ import { getShellInfo } from '../utils/shell-detect.js';
 import { ARG_ENV_MAP } from '../utils/arg-canonical.js';
 
 /**
+ * Closing line appended to EVERY result this tool returns.
+ *
+ * A popup interrupts the user and blocks the turn, so the moment to notice the
+ * mistake is before opening it, not after. The tool itself hard-rejects the
+ * deterministic misuses (auto mode, a leading `tmux`, a wrong intent verb or
+ * object); the judgment misuses — a command needing no human typing, a command
+ * that belongs on a remote or in another directory, a blank command meant to be
+ * specific — are only caught by the rule. Stating it in the result keeps it in
+ * front of the agent at the point where it still has the session in hand.
+ */
+const ETHICS_NOTE =
+  `Before acting on this result, re-read the hand_over ethics rule: ` +
+  `hand_over is ONLY for work that needs a human at the TTY (a password, an OAuth/TUI the human drives, a blank terminal the user asked for). ` +
+  `A non-interactive one-shot belongs in bash; driving this or any other live session belongs in bash + tmux send-keys/capture-pane. ` +
+  `It runs in THIS process's cwd, so a command for a remote host or another directory belongs in the session that already exists there.`;
+
+/**
  * Environment for the popup shell: this process's env minus every variable that
  * mycc derives from ITS OWN configuration.
  *
@@ -266,7 +283,7 @@ async function handleHandOver(ctx: AgentContext, args: Record<string, unknown>):
     const lines = output.split('\n');
     const result = lines.length > 100 ? await summarizeOutput(output, command, 100) : output || '(empty output)';
 
-    return `User provided feedback: "${answer}"\n\nSession ${sessionName} is still running. Reattach with: tmux attach -t ${sessionName}\n\nOutput:\n${result}`;
+    return `User provided feedback: "${answer}"\n\nSession ${sessionName} is still running. Reattach with: tmux attach -t ${sessionName}\n\nOutput:\n${result}\n\n${ETHICS_NOTE}`;
   }
 
   // Show closing notice based on user's choice
@@ -312,7 +329,8 @@ async function handleHandOver(ctx: AgentContext, args: Record<string, unknown>):
   // dump a session name and leave the LLM to guess. The "Next action" line is
   // the guidance: if the session is kept, the LLM should continue driving it
   // via bash + tmux send-keys/capture-pane; if killed, the output here is
-  // final and the task should be assessed from it.
+  // final and the task should be assessed from it. {@link ETHICS_NOTE} closes
+  // every returned result (this one, the feedback one, and the keep-one).
   const header = `User ran: ${command || '(interactive shell)'}`;
   const status = keepSession
     ? `Status: session still open (kept)\nSession name: ${sessionName}`
@@ -326,7 +344,7 @@ async function handleHandOver(ctx: AgentContext, args: Record<string, unknown>):
       `Only create a new hand_over popup if you need an independent terminal in a different directory or for an unrelated task.`
     : `Next action: the session is closed; read the captured output below and continue (or ask the user for guidance if the human reported something).`;
 
-  return `${header}\n` + `${status}\n` + `${nextAction}\n` + `\n` + `Output (${lines.length} lines):\n\n${result}`;
+  return `${header}\n${status}\n${nextAction}\n\nOutput (${lines.length} lines):\n\n${result}\n\n${ETHICS_NOTE}`;
 }
 
 /**
