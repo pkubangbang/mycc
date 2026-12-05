@@ -21,17 +21,48 @@ import { agentIO } from '../loop/agent-io.js';
 import { parseIntent } from '../context/grant/intent-parser.js';
 import { retryChat, MODEL } from '../engine/chat-provider.js';
 import { getShellInfo } from '../utils/shell-detect.js';
+import { ARG_ENV_MAP } from '../utils/arg-canonical.js';
+
+/**
+ * Environment for the popup shell: this process's env minus every variable that
+ * mycc derives from ITS OWN configuration.
+ *
+ * Those variables (`API_PROVIDER`, `OLLAMA_*`, `DEEPSEEK_*`, …) are populated by
+ * `loadEnv()` from mycc's own global `.env` before any tool runs, so inheriting
+ * them would hand the popup a provider the user never chose for that directory —
+ * and because `loadEnv()` ranks the real process env above a project `.env`, the
+ * injected value would silently beat the project's own configuration. A command
+ * typed into the popup (typically starting mycc in another folder) must see what
+ * a plain system terminal would see: the project `.env` and the user's real
+ * environment, nothing inherited from the agent.
+ */
+export function buildPopupEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const scrubbed: NodeJS.ProcessEnv = { ...base };
+  for (const envKey of Object.values(ARG_ENV_MAP)) {
+    delete scrubbed[envKey];
+  }
+  return scrubbed;
+}
 
 /**
  * Spawn `tmux` with an explicit arg array (NOT via a shell). This is the
  * escaping-safe delivery path: each argument is passed verbatim to tmux
  * without cmd.exe/PowerShell re-interpreting metacharacters (&, >, |, quotes).
  * Critical for `send-keys`, where the command must reach the pane byte-for-byte.
+ *
+ * `env` defaults to the scrubbed {@link buildPopupEnv}: a session created for a
+ * human must not inherit the agent's mycc configuration.
  */
-function spawnTmux(args: string[], cwd: string, captureStdout = false): Promise<string> {
+function spawnTmux(
+  args: string[],
+  cwd: string,
+  captureStdout = false,
+  env: NodeJS.ProcessEnv = buildPopupEnv()
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn('tmux', args, {
       cwd,
+      env,
       stdio: captureStdout ? ['ignore', 'pipe', 'ignore'] : 'ignore'
     });
     let out = '';
