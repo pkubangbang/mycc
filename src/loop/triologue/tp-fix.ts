@@ -25,6 +25,7 @@
  */
 
 import { isDebuggingTp, getApiProvider } from '../../config.js';
+import { getProviderEntry } from '../../engine/provider-registry.js';
 import { agentIO } from '../agent-io.js';
 import type { Message, ToolCall } from '../../types.js';
 import { newBriefCallId } from './brief.js';
@@ -82,11 +83,11 @@ export interface TpFixContext {
 
 /**
  * Check whether the current API provider supports tool → user transitions
- * natively, making the bridge unnecessary.
+ * natively, making the bridge unnecessary. Declared by the provider's
+ * `capabilities.repairsRoleTransitions`, so a new provider needs no change here.
  */
 function supportsToolToUser(): boolean {
-  const provider = getApiProvider();
-  return provider === 'ollama' || provider === 'deepseek';
+  return getProviderEntry(getApiProvider()).capabilities.repairsRoleTransitions;
 }
 
 /**

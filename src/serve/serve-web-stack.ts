@@ -25,14 +25,7 @@ import type { ViteDevServer as ViteServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { agentIO } from '../loop/agent-io.js';
 import crypto from 'crypto';
-import {
-  getMaxUploadMb,
-  shouldDaemon,
-  getApiProvider,
-  getOllamaModel,
-  getDeepSeekModel,
-  isVerbose
-} from '../config.js';
+import { getMaxUploadMb, shouldDaemon, getApiProvider, getChatModel, isVerbose } from '../config.js';
 import { getSteeringManager } from '../loop/steering-manager.js';
 import { getQuestionCenter } from '../loop/question-center.js';
 import type { LogEntry } from './serve-types.js';
@@ -326,7 +319,7 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
             // own model constant, so the card can never announce a DeepSeek
             // model while the process is talking to Ollama.
             provider: getApiProvider(),
-            model: getApiProvider() === 'deepseek' ? getDeepSeekModel() : getOllamaModel(),
+            model: getChatModel(),
             // `process.cwd()` is the agent workdir (the `cd` the user launched
             // from); the config helpers resolve everything else under it.
             workDir: process.cwd(),

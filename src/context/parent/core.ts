@@ -12,6 +12,7 @@ import { agentIO } from '../../loop/agent-io.js';
 import { autoState, type AutoCommitEntry } from '../../loop/auto-state.js';
 import type { CrossroadCardWire } from '../../loop/crossroad-card.js';
 import { getVisionModel, isVisionEnabled, getImgCacheDir, getApiProvider } from '../../config.js';
+import { getProviderEntry } from '../../engine/provider-registry.js';
 import { filetypeinfo } from '../../utils/magic-bytes.js';
 import { formatVisionFramePrompt, VISION_MAX_WIDTH, type VisionFrame } from '../../utils/vision-frame.js';
 import { BaseCore } from '../shared/base-core.js';
@@ -377,11 +378,7 @@ export class Core extends BaseCore implements CoreModule {
   async imgDescribe(image: string, prompt?: string, signal?: AbortSignal, secondImage?: string): Promise<string> {
     // Check if vision is enabled first
     if (!isVisionEnabled()) {
-      throw new Error(
-        getApiProvider() === 'deepseek'
-          ? 'Vision features are disabled (DEEPSEEK_VISION_MODEL=none). Set a DeepSeek vision model (e.g., DEEPSEEK_VISION_MODEL=deepseek-flash) to enable screen and read_picture tools.'
-          : 'Vision features are disabled. Set OLLAMA_VISION_MODEL to a vision model (e.g., gemma4:31b-cloud) to enable screen and read_picture tools.'
-      );
+      throw new Error(getProviderEntry(getApiProvider()).visionGuidance.disabledHint);
     }
 
     const VISION_MODEL = getVisionModel();
@@ -447,21 +444,15 @@ export class Core extends BaseCore implements CoreModule {
       // start and no `ollama pull` for the vision model — those hints would
       // send the user to the wrong fix.
       let guidance: string;
-      const isDeepseek = getApiProvider() === 'deepseek';
+      const visionProfile = getProviderEntry(getApiProvider());
       if (errMsg.toLowerCase().includes('not found') || errMsg.toLowerCase().includes('does not exist')) {
-        guidance = isDeepseek
-          ? `The model "${VISION_MODEL}" is not available. Check DEEPSEEK_VISION_MODEL (default: deepseek-flash) and that your DeepSeek key has access to it.`
-          : `The model "${VISION_MODEL}" is not available. Pull it first:\n  ollama pull ${VISION_MODEL}`;
+        guidance = `The model "${VISION_MODEL}" is not available. Check ${visionProfile.visionEnv} (default: ${visionProfile.vision.default ?? 'unset'}) and that your ${visionProfile.label} credentials have access to it.`;
       } else if (errMsg.toLowerCase().includes('connection') || errMsg.toLowerCase().includes('econnrefused')) {
-        guidance = isDeepseek
-          ? `The DeepSeek API is not reachable. Check DEEPSEEK_HOST and your network connection.`
-          : `Ollama server is not reachable. Make sure it's running:\n  ollama serve`;
+        guidance = `The ${visionProfile.label} endpoint is not reachable. Check ${visionProfile.hostEnv} and your network connection.`;
       } else if (errMsg.toLowerCase().includes('timeout') || errMsg.toLowerCase().includes('timed out')) {
         guidance = `The vision model timed out. Try using a smaller image or a faster vision model.`;
       } else {
-        guidance = isDeepseek
-          ? `Unexpected error from vision model. Verify:\n  1. DEEPSEEK_HOST is correct: ${process.env.DEEPSEEK_HOST || 'https://api.deepseek.com'}\n  2. DEEPSEEK_VISION_MODEL is valid (default: deepseek-flash)\n  3. Model supports vision/multimodal input`
-          : `Unexpected error from vision model. Verify:\n  1. Ollama is running: ollama serve\n  2. Model is pulled: ollama pull ${VISION_MODEL}\n  3. Model supports vision/multimodal input`;
+        guidance = `Unexpected error from vision model. Verify:\n  1. ${visionProfile.hostEnv} is correct: ${process.env[visionProfile.hostEnv] || visionProfile.defaultHost}\n  2. ${visionProfile.keyEnv} is set\n  3. ${visionProfile.visionEnv} is a vision-capable model`;
       }
 
       throw new Error(`Vision model failed: ${errMsg}\n\nGuidance: ${guidance}`, { cause: err });

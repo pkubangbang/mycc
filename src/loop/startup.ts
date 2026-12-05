@@ -8,8 +8,8 @@
 import chalk from 'chalk';
 import { MODEL } from '../engine/chat-provider.js';
 import { healthCheck } from '../engine/chat-provider.js';
+import { getProviderEntry } from '../engine/provider-registry.js';
 import {
-  getOllamaHost,
   getApiProvider,
   getEmbeddingModel,
   getTokenThreshold,
@@ -62,14 +62,8 @@ export async function runHealthCheck(): Promise<ModelInfo | null> {
     console.error(chalk.red(`Health check failed: ${health.error}`));
     console.log(chalk.gray('─'.repeat(40)));
     console.log(chalk.yellow('Common fixes:'));
-    if (getApiProvider() === 'deepseek') {
-      console.log(chalk.gray('  1. Check DEEPSEEK_API_KEY in .mycc/.env'));
-      console.log(chalk.gray('  2. Verify DEEPSEEK_MODEL is correct'));
-      console.log(chalk.gray('  3. Check network connectivity to api.deepseek.com'));
-    } else {
-      console.log(chalk.gray('  1. Ensure Ollama is running: ollama serve'));
-      console.log(chalk.gray('  2. Check OLLAMA_HOST in ~/.mycc-store/.env'));
-      console.log(chalk.gray('  3. Verify model exists: ollama list'));
+    for (const [index, hint] of getProviderEntry(getApiProvider()).troubleshooting.entries()) {
+      console.log(chalk.gray(`  ${index + 1}. ${hint}`));
     }
     console.log();
 
@@ -97,9 +91,9 @@ export function displayStartupBanner(version: string, modelInfo: ModelInfo | nul
   const alignLabel = (label: string) => label.padEnd(labelWidth);
 
   const apiProvider = getApiProvider();
-  const providerLabel = apiProvider === 'deepseek' ? 'DeepSeek' : 'Ollama';
-  const hostUrl =
-    apiProvider === 'deepseek' ? process.env.DEEPSEEK_HOST || 'https://api.deepseek.com' : getOllamaHost();
+  const providerEntry = getProviderEntry(apiProvider);
+  const providerLabel = providerEntry.label;
+  const hostUrl = process.env[providerEntry.hostEnv] || providerEntry.defaultHost;
 
   console.log();
   console.log(chalk.cyan.bold(`Coding Agent v${version}`));

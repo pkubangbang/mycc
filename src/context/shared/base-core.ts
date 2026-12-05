@@ -8,6 +8,7 @@
 import type { Mindmap } from '../../mindmap/types.js';
 import { webSearch as engineWebSearch, webFetch as engineWebFetch } from '../../engine/chat-provider.js';
 import { getApiProvider, getOllamaHost, isPlainOutput as configIsPlainOutput } from '../../config.js';
+import { getProviderEntry } from '../../engine/provider-registry.js';
 import { isDirectOllamaCloud } from '../../engine/ollama-web.js';
 import type { WebFetchResponse, WebSearchResult } from '../../engine/provider-types.js';
 
@@ -99,7 +100,8 @@ export abstract class BaseCore {
   }
 
   private webAuthError(message: string, cause: unknown): Error {
-    if (getApiProvider() !== 'ollama') return cause instanceof Error ? cause : new Error(message);
+    if (getProviderEntry(getApiProvider()).capabilities.passesRawErrorsThrough)
+      return cause instanceof Error ? cause : new Error(message);
     const guidance = isDirectOllamaCloud(getOllamaHost())
       ? 'Set OLLAMA_API_KEY for direct Ollama Cloud web access'
       : `Authenticate or configure the web backend on Ollama at ${getOllamaHost()} (for local cloud proxying, use 'ollama signin'); mycc does not forward OLLAMA_API_KEY to this host`;

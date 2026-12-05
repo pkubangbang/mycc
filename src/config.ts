@@ -15,6 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getUserConfigPath, getProjectConfigPath } from './setup/paths.js';
+import { getProviderEntry, resolveProviderId, type ProviderId } from './engine/provider-registry.js';
 import { sanitizeId, validatePeerName } from './utils/id-guard.js';
 import {
   BOOLEAN_FLAGS as SHARED_BOOLEAN_FLAGS,
@@ -783,8 +784,18 @@ export function getDeepSeekModel(): string {
 /**
  * Get the active API provider
  */
-export function getApiProvider(): 'ollama' | 'deepseek' {
-  return process.env.API_PROVIDER === 'deepseek' ? 'deepseek' : 'ollama';
+export function getApiProvider(): ProviderId {
+  return resolveProviderId(process.env.API_PROVIDER);
+}
+
+/**
+ * Get the chat model name of the ACTIVE provider.
+ *
+ * The single place that answers "which model is this process talking to", so a
+ * caller never has to compare provider ids to pick a getter.
+ */
+export function getChatModel(): string {
+  return getApiProvider() === 'deepseek' ? getDeepSeekModel() : getOllamaModel();
 }
 
 /**
@@ -843,12 +854,9 @@ export const DEFAULT_DEEPSEEK_VISION_MODEL = 'deepseek-flash';
  * Returns false only when the applicable model is explicitly "none".
  */
 export function isVisionEnabled(): boolean {
-  if (getApiProvider() === 'deepseek') {
-    const model = process.env.DEEPSEEK_VISION_MODEL ?? DEFAULT_DEEPSEEK_VISION_MODEL;
-    return model !== 'none';
-  }
-  const model = process.env.OLLAMA_VISION_MODEL;
-  return !!model && model !== 'none';
+  const provider = getProviderEntry(getApiProvider());
+  const model = process.env[provider.visionEnv] ?? provider.vision.default;
+  return !!model && model !== provider.vision.disableWord;
 }
 
 /**
@@ -860,22 +868,16 @@ export function isVisionEnabled(): boolean {
  * @throws Error if the applicable model is unset (ollama) or set to "none".
  */
 export function getVisionModel(): string {
-  if (getApiProvider() === 'deepseek') {
-    const model = process.env.DEEPSEEK_VISION_MODEL ?? DEFAULT_DEEPSEEK_VISION_MODEL;
-    if (model === 'none') {
-      throw new Error(
-        'Vision features are disabled (DEEPSEEK_VISION_MODEL=none). Set a vision model to enable screen and read_picture tools.'
-      );
-    }
-    return model;
-  }
-  const model = process.env.OLLAMA_VISION_MODEL;
+  const provider = getProviderEntry(getApiProvider());
+  const model = process.env[provider.visionEnv] ?? provider.vision.default;
   if (!model) {
-    throw new Error('OLLAMA_VISION_MODEL is not set. Set it to a vision model or "none" to disable vision features.');
-  }
-  if (model === 'none') {
     throw new Error(
-      'Vision features are disabled (OLLAMA_VISION_MODEL=none). Set a vision model to enable screen and read_picture tools.'
+      `${provider.visionEnv} is not set. Set it to a vision model or "${provider.vision.disableWord}" to disable vision features.`
+    );
+  }
+  if (model === provider.vision.disableWord) {
+    throw new Error(
+      `Vision features are disabled (${provider.visionEnv}=${provider.vision.disableWord}). Set a vision model to enable screen and read_picture tools.`
     );
   }
   return model;

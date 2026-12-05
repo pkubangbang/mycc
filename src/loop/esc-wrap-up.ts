@@ -32,6 +32,7 @@ import type { Triologue } from './triologue.js';
 import type { LineEditor } from '../utils/line-editor.js';
 import { retryChat, MODEL } from '../engine/chat-provider.js';
 import { getApiProvider } from '../config.js';
+import { getProviderEntry } from '../engine/provider-registry.js';
 import { tryGetServeHub } from '../serve/serve-registry.js';
 import { beginWrapUpState, settleWrapUp, getWrapUpState, hasPendingWrapUp, markWrapUpShown } from './wrap-up-state.js';
 import type { Tool } from '../engine/provider-types.js';
@@ -54,10 +55,10 @@ import type { Tool } from '../engine/provider-types.js';
  */
 async function runWrapUpLLM(triologue: Triologue, tools?: Tool[]): Promise<string> {
   const messages = triologue.getMessages();
-  const isDeepseek = getApiProvider() === 'deepseek';
+  const profile = getProviderEntry(getApiProvider());
 
   try {
-    const response = isDeepseek
+    const response = profile.capabilities.toolsWithForcedChoice
       ? await retryChat(
           {
             model: MODEL,

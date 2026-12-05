@@ -14,12 +14,34 @@ import type { TpFixContext } from '../../loop/triologue/tp-fix.js';
 import type { Message, ToolCall } from '../../types.js';
 
 // Use vi.hoisted for variables accessible in hoisted vi.mock factory
-const { mockDebuggingTp, mockApiProvider } = vi.hoisted(() => ({
-  mockDebuggingTp: { current: false },
-  mockApiProvider: { current: 'ollama' }
+const { mockDebuggingTp, mockApiProvider, mockProviders } = vi.hoisted(() => {
+  const caps = { toolsWithForcedChoice: true, repairsRoleTransitions: true, passesRawErrorsThrough: false };
+  return {
+    mockDebuggingTp: { current: false },
+    mockApiProvider: { current: 'ollama' },
+    // Both providers the fixer can be asked about; the test flips
+    // `mockApiProvider.current` to pick one. Both support tool → user natively,
+    // which is why no bridge is injected for either.
+    mockProviders: {
+      ollama: { capabilities: { ...caps } },
+      deepseek: { capabilities: { ...caps } },
+      // The tests also switch to an id the real registry does not know ('other')
+      // to exercise a provider WITHOUT native tool → user support.
+      other: { capabilities: { ...caps, repairsRoleTransitions: false } }
+    }
+  };
+});
+
+// Mock the provider registry - the factory can only close over vi.hoisted state.
+vi.mock('../../engine/provider-registry.js', () => ({
+  PROVIDERS: mockProviders,
+  getProviderEntry: (id: string) =>
+    mockProviders[id as keyof typeof mockProviders] ?? mockProviders.ollama,
+  resolveProviderId: (raw: string | undefined) => raw ?? 'ollama',
+  providerIds: () => Object.keys(mockProviders),
+  DEFAULT_PROVIDER_ID: 'ollama'
 }));
 
-// Mock config module - must include all exports that transitive imports need
 vi.mock('../../config.js', () => ({
   isDebuggingTp: () => mockDebuggingTp.current,
   getApiProvider: () => mockApiProvider.current,
