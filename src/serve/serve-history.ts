@@ -32,6 +32,7 @@ import {
   type DisplayNote,
   type TranscriptRecord
 } from '../loop/triologue/transcript.js';
+import { stripEndKeywords } from '../utils/end-keyword.js';
 
 /**
  * djb2 string hash (Daniel J. Bernstein). Returns an unsigned hex string
@@ -333,7 +334,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
       // in the journal must not reach the client's renderer.
       const cardRow: LogEntry = {
         type: 'card',
-        content: stripAnsi(note.text),
+        content: stripEndKeywords(stripAnsi(note.text)),
         card: {
           type: 'card',
           cardId: card.cardId,
@@ -349,7 +350,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
     // A note's body lives in `note.text` (never `content`) so the message
     // projections cannot claim it; the row type mirrors brief()'s level.
     const type = note.level === 'error' ? 'error' : note.level === 'warn' ? 'warn' : 'log';
-    const row: LogEntry = { type, content: stripAnsi(note.text), label: note.tool };
+    const row: LogEntry = { type, content: stripEndKeywords(stripAnsi(note.text)), label: note.tool };
     if (note.detail) row.detail = note.detail;
     if (note.crossroad) row.crossroad = note.crossroad as LogEntry['crossroad'];
     return stamp(row);
@@ -367,7 +368,9 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
   if (record.steer_delivery === true) return null;
   if (role === 'tool') return null; // tool activity is shown as brief notes, not raw results
   if (typeof record.content !== 'string' || record.content === '') return null;
-  const row: LogEntry = { type: roleToType(role), content: stripAnsi(record.content) };
+  // Display-only strip: the journal record keeps the model's text verbatim
+  // (including any end keyword) for debugging; the chat row does not show it.
+  const row: LogEntry = { type: roleToType(role), content: stripEndKeywords(stripAnsi(record.content)) };
   const label = roleToLabel(role);
   if (label) row.label = label;
   // Carry `synthetic` onto MESSAGE rows too, not just notes. The live socket and

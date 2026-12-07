@@ -78,11 +78,13 @@ In `stop.ts` the gate runs AFTER the neglection block and BEFORE
 
 - **ESC always wins.** A user interrupt is never blocked by a guard; the
   neglection path returns PROMPT first.
-- **DECLARED holds everywhere; INFERRED only in auto.** A pinned todo's guard
-  is declared by the user and gates both modes. The inferred zero-guard check
-  (Verified Ending) is auto-only. Placement still matters: auto short-circuits
-  STOP to AWAIT, so the gate must fire before that return or a declared guard
-  would be ignored in exactly the mode where nobody is watching.
+- **DECLARED holds everywhere.** Both declarative sources gate every mode: a
+  pinned todo's `preventStop` guard, and the model's own trailing
+  `#requestContinuation` declaration (Verified Ending, see
+  [end-keyword.md](end-keyword.md)). Placement still matters: auto
+  short-circuits STOP to AWAIT, so the gate must fire before that return or a
+  declared guard would be ignored in exactly the mode where nobody is
+  watching.
 - **A hold returns COLLECT WITHOUT `markTurnBoundary()`.** The turn genuinely
   continues: `turn.*` events, hook dedup counters and `totalTurns` all persist.
 
@@ -182,10 +184,11 @@ check covers the *request itself*.
 - `MYCC_VERIFIED_ENDING` / `--verified-ending`, default **ON**, read per call
   (`isVerifiedEnding()` in `src/config.ts`). OFF restores the legacy
   guards-only behavior byte-for-byte.
-- **Auto mode only.** The zero-guard verdict is *inferred*, not declared: in
-  auto the end of turn parks the loop in AWAIT, while interactive PROMPT blocks
-  on a human about to judge the same report. Rationale and rejected alternatives
-  live in the `pitfall` wiki (search "STOP guard declared binds").
+- **Declared end keyword only.** The branch arms when `chat.assistantContent`
+  parses to `#requestContinuation` (see
+  [end-keyword.md](end-keyword.md)) — the model itself declares "not finished";
+  a reply without the keyword ends the turn with no extra fork. The system
+  audits a declaration; it never infers one on every turn end.
 - **Main scope only.** Children (teammates) never run the general check: they
   mail the lead, which is their completion channel, and TriologueLite's note
   merging makes child-side hold evidence merge-drop-unsafe.
@@ -351,8 +354,12 @@ Fail-open is the rule: a broken evaluator must never trap the agent.
 | `src/types.ts` | `TodoItem.reactivate` → `preventStop`; `TodoModule.pinTodo` param; `getReactivationCandidates` → `getPreventStopTodos` |
 | `src/context/shared/todo.ts` | guard storage, annotation, `getPreventStopTodos`, `hasOpenTodo` |
 | `src/tools/todo_pinning.ts` | `preventStop` parameter + lead-facing description |
-| `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` classification + `stall` flag |
-| `src/loop/states/stop.ts` | gate placement, `[STOP BLOCKED]` / `[STALL PREVENTED]` notes, escalation, `preventStopStalls` |
+| `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` classification + `stall` flag; zero-guard branch armed by the trailing `#requestContinuation` keyword (`chat.assistantContent`) |
+| `src/loop/states/stop.ts` | gate placement, `[STOP BLOCKED]` / `[STALL PREVENTED]` notes, escalation, `preventStopStalls`; passes `chat.assistantContent` to the gate |
+| `src/utils/end-keyword.ts` | NEW — `END_KEYWORDS` registry, `parseEndKeyword`, `stripEndKeywords` |
+| `src/utils/letter-box.ts` | `displayLetterBox` strips end keywords before terminal draw |
+| `src/loop/agent-io.ts` | `brief()` strips end keywords from `text` / `detail` |
+| `src/serve/serve-history.ts` | `projectDisplayRecord` strips end keywords from every WebUI row |
 | `src/loop/state-machine.ts` | `TurnVars.preventStopHolds`, `TurnVars.preventStopStalls` |
 | `src/loop/states/collect.ts` | reactivation pass removed from the nudge cycle |
 | `src/loop/prompts/common.ts` | Prevent-Stop Guards section replaces Reactivation |

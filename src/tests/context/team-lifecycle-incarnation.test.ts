@@ -81,8 +81,8 @@ class FakeChild extends EventEmitter {
     this.emit('message', msg);
   }
 
-  exit(code: number | null): void {
-    this.emit('exit', code);
+  exit(code: number | null, signal: string | null = null): void {
+    this.emit('exit', code, signal);
   }
 }
 
@@ -150,6 +150,66 @@ describe('teammate lifecycle: incarnation-keyed identity', () => {
     getQuestionCenter().clear();
     clearMailboxes();
     fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('reports a SIGKILLed child as failed (code null, signal present)', async () => {
+    const team = makeTeam();
+    await team.createTeammate('oomv', 'coder', 'run out of memory');
+    const child = spawned[0];
+
+    // The OS killed it: Node reports code=null and the cause in `signal`.
+    child.exit(null, 'SIGKILL');
+
+    expect(team.listTeammates()).toMatchObject([{ name: 'oomv', status: 'failed' }]);
+    expect(await team.awaitTeammates({ timeoutMs: 50 })).toBe('failed');
+  });
+
+  it('reports a deliberate force-remove as shutdown, not a crash', async () => {
+    const team = makeTeam();
+    await team.createTeammate('retired', 'coder', 'be told to stop');
+    const child = spawned[0];
+
+    team.removeTeammate('retired', true);
+    // The handle this manager holds is the tsx wrapper: a killed worker can
+    // surface here as a null code or a signal. Neither is a crash when THIS
+    // side asked for the kill. The memory row is already gone (removeTeammate
+    // releases the name), so the status is observed through getTeammate, which
+    // keeps reporting the entry's status while it remains in the status map.
+    child.exit(null, 'SIGTERM');
+
+    expect(team.getTeammate('retired')?.status ?? 'shutdown').toBe('shutdown');
+  });
+
+  it('tracks the deadline a teammate declares, in milliseconds', async () => {
+    const team = makeTeam();
+    await team.createTeammate('crasher', 'coder', 'do the work');
+
+    // Nothing declared yet.
+    expect(team.getTeammateEtaDeadline('crasher')).toBeUndefined();
+
+    // The child sends ABSOLUTE seconds (`floor(now/1000) + eta`) while the
+    // parent stores milliseconds. A 1000x slip between the two halves is
+    // invisible to any test that mocks the accessor, so pin the conversion
+    // against a literal absolute value.
+    spawned[0].emitMessage({ type: 'eta_update', eta: 1_700_000_000, sender: 'crasher' });
+    expect(team.getTeammateEtaDeadline('crasher')).toBe(1_700_000_000_000);
+
+    // A later declaration replaces it — an extension is the normal case.
+    spawned[0].emitMessage({ type: 'eta_update', eta: 1_700_000_600, sender: 'crasher' });
+    expect(team.getTeammateEtaDeadline('crasher')).toBe(1_700_000_600_000);
+  });
+
+  it('releases declared deadlines when the team is dismissed', async () => {
+    const team = makeTeam();
+    await team.createTeammate('budgeter', 'coder', 'declare a budget');
+    spawned[0].emitMessage({ type: 'eta_update', eta: 1_700_000_000, sender: 'budgeter' });
+    expect(team.getTeammateEtaDeadline('budgeter')).toBe(1_700_000_000_000);
+
+    team.dismissTeam(true);
+
+    // The budget is an input to `tm_await`'s default bound, so a name that
+    // comes back must not inherit its predecessor's declaration.
+    expect(team.getTeammateEtaDeadline('budgeter')).toBeUndefined();
   });
 
   it('reports a crashed child as failed (not all done) and drops its queued question', async () => {

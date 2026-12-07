@@ -987,7 +987,7 @@ function buildStateSections(env: MachineEnv, turn: TurnVars): string[] {
   } else {
     for (const item of todos) {
       const marker = item.done ? '[x]' : '[ ]';
-      const pin = item.pinned ? ' 📌' : '';
+      const pin = item.pinned ? ' [pinned]' : '';
       const note = item.note ? ` — ${sanitizeField(item.note)}` : '';
       todoLines.push(`- ${marker}${pin} ${item.id}. ${sanitizeField(item.name)}${note}`);
     }

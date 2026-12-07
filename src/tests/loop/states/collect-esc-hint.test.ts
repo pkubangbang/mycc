@@ -232,6 +232,12 @@ describe('handleCollect — ESC during hint generation', () => {
     // The gate is the singleton's job: it ran, and only the singleton decides
     // whether confusion is high enough to spend an LLM round.
     expect(hintRun).toHaveBeenCalledTimes(1);
+    // The empty-list retirement rides this same pass: no todos, so the nudge
+    // state changes and the last emitted reminder row is tombstoned with
+    // keepNewest 0 — the only value that removes EVERY copy. With no
+    // replacement written on the empty edge, a wrong argument would leave the
+    // model reading a checklist naming deleted todos.
+    expect(triologue.blankNotesByTopic).toHaveBeenCalledWith('todo', 0);
   });
 
   describe('hint-round failure (result === "failed")', () => {

@@ -52,7 +52,7 @@ interface ParsedTodo {
  * Parse a printTodoList() string into individual todo lines.
  * Format:
  *   Todo list:
- *     [x] 📌 1. Name (note) [reactivate: cond] [hash: xxx]
+ *     [x] [pinned] 1. Name (note) [preventStop: cond] [hash: xxx]
  *     [ ] 2. Other [hash: yyy]
  * The first non-empty line is the "Todo list:" header — skipped.
  * Each subsequent non-empty line is one todo item.
@@ -71,13 +71,14 @@ function parseTodos(content: string): ParsedTodo[] {
     }
     // Marker: [x] or [ ]
     const done = /^\[x\]/i.test(trimmed);
-    const pinned = trimmed.includes('📌');
-    // Strip "[x]"/"[ ]", the 📌 pin tag, and the trailing [hash: ...] so the
-    // summary reads cleanly. Keep the "N. Name (note) [reactivate: ...]" body.
-    const text = trimmed
-      .replace(/^\[[ xX]\]\s*/, '')
-      .replace(/📌\s*/, '')
-      .replace(/\s*\[hash:\s*[0-9a-f]+\]\s*$/i, '');
+    // The pin tag is matched POSITIONALLY — directly after the marker and
+    // before the "id. name" body. A substring test would read a todo whose
+    // NAME mentions "[pinned]" as pinned and carve that text out of the body.
+    const body = trimmed.replace(/^\[[ xX]\]\s*/, '');
+    const pinned = /^\[pinned\]\s*/.test(body);
+    // Strip the [pinned] tag and the trailing [hash: ...] so the summary reads
+    // cleanly. Keep the "N. Name (note) [preventStop: ...]" body.
+    const text = body.replace(/^\[pinned\]\s*/, '').replace(/\s*\[hash:\s*[0-9a-f]+\]\s*$/i, '');
     items.push({ raw: trimmed, done, pinned, text });
   }
   return items;
@@ -112,14 +113,14 @@ function toggle(): void {
       :title="collapsed ? '点击展开全部 todo' : '点击折叠'"
     >
       <span class="todo-icon" :class="{ done: lastTodo?.done }">{{ lastTodo?.done ? '☑' : '☐' }}</span>
-      <span v-if="lastTodo?.pinned" class="todo-pin" aria-hidden="true">📌</span>
+      <span v-if="lastTodo?.pinned" class="todo-pin">[pinned]</span>
       <span class="todo-summary">{{ lastTodo?.text ?? 'Todo' }}</span>
       <span class="todo-chevron" :class="{ open: !collapsed }" aria-hidden="true">▾</span>
     </button>
     <div v-if="!collapsed" class="todo-card-body">
       <div v-for="(t, idx) in todos" :key="idx" class="todo-line" :class="{ done: t.done }">
         <span class="todo-icon" :class="{ done: t.done }">{{ t.done ? '☑' : '☐' }}</span>
-        <span v-if="t.pinned" class="todo-pin" aria-hidden="true">📌</span>
+        <span v-if="t.pinned" class="todo-pin">[pinned]</span>
         <span class="todo-text">{{ t.text }}</span>
       </div>
     </div>

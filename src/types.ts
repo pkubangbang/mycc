@@ -1200,6 +1200,12 @@ export interface TeamModule {
   createTeammate(name: string, role: string, prompt: string): Promise<string>;
   getTeammate(name: string): Teammate | undefined;
   listTeammates(): { name: string; role: string; status: TeammateStatus }[];
+  /**
+   * Absolute deadline (epoch ms) declared by `mail_to(eta=…)`, or undefined
+   * when the teammate never declared a budget. A display/wait hint, NOT a
+   * promise: the teammate keeps running past it.
+   */
+  getTeammateEtaDeadline(name: string): number | undefined;
   awaitTeammates(opts?: {
     /** Wait for a single teammate by name; if omitted, wait for all. */
     name?: string;

@@ -25,7 +25,7 @@ so they cannot have different lifetimes.
 
 **(c) A parallel mechanism is being removed.** An earlier attempt added
 `src/loop/todo-nudge.ts`, a `TODO_STATE` note category and a `leadTodoWriteSeq`
-restart signal in TOOL. It is redundant — `printTodoList()` already renders `📌`
+restart signal in TOOL. It is redundant — `printTodoList()` already renders `[pinned]`
 and `[preventStop]`, so any pin/unpin also changes the rendered state that
 COLLECT compares — and it introduced a second foldability rule and an off-by-one
 (it armed `INTERVAL + 1` in TOOL and skipped COLLECT's own re-arm, firing a round
@@ -185,7 +185,7 @@ genuine user row can never match. The earlier test-plan item asserting
 | retention | when scanned |
 |---|---|
 | `keep` | never |
-| `once` | only in the round that appends a new row for that topic; blank all but the newest |
+| `once` | only in the round that appends a new row for that topic; blank all but the newest. The producer may also retire the LAST copy itself when its state disappears (the `todo` topic, when the list goes empty) |
 | `zero` | every COLLECT; the previous round's row is EVICTED, so the new row is visible to exactly one LLM call |
 
 "Zero" needs a definition of *unreplaced*: a `zero` row is removed at the next
@@ -294,12 +294,19 @@ Worked example (the acceptance case): a `todo_update` in the TOOL pass of round 
 **COLLECT(8)**, with the list visible on rounds 4–7. (Today's code fires at 9
 because it arms 6 and never re-arms — the deleted module's off-by-one.)
 
-**Known hole, confirmed by review:** `runTodoNudge` is guarded by
-`ctx.todo.hasOpenTodo() || activeChannels.length > 0`. When a write completes the
-last open todo, the guard is false, so the countdown neither decrements nor
-fires — and the *last* `once` row is the list the model needs to see emptied.
-Fix as part of this work: run the decrement and the sweep unconditionally; skip
-only the *emit* when there is nothing to say.
+**The gate and the counters:** `runTodoNudge` emits only when the list holds
+something worth acting on — an UNDONE item or a PINNED item in any state
+(`shouldNudgeTodos`) — or when a peer channel is active. The countdown and the
+sweep run unconditionally, so completing the last open todo still decrements
+and still replaces the `once` row with the rendered list; only the *emit* is
+skipped when there is nothing to say.
+
+**The empty list retires the topic itself.** With no rendered list there is no
+`replaceTopic` to trigger the `once` branch, so the last emitted row would
+outlive the todos it names. `runTodoNudge` therefore blanks every copy of the
+`todo` topic — and recomputes the token count — on the round the list goes
+empty. This is the ONE retention write outside `sweepReminders`; it is
+idempotent, so a round that fires it again costs nothing.
 
 ## 6. What is deleted
 

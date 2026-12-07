@@ -667,10 +667,18 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
             }
           }
 
-          // Heartbeat every 30s to lead
+          // Heartbeat every 30s to lead.
+          //
+          // Observation, not wake-up: this goes over `brief` (the `type:'log'`
+          // IPC path the parent renders as an `@<name>/progress` line), NOT the
+          // mailbox. A mailbox write is a WAKE signal — `hasNewMails()` is a
+          // size check, so every beat would rouse the lead's STOP into
+          // COLLECT->LLM->STOP (a 30s beat beats the 60s wait valve, so the
+          // cycle never ends). `mail` = "there is something to act on";
+          // `brief` = "here is something to watch".
           if (budgetSent && Date.now() - lastHeartbeatTime >= HEARTBEAT_INTERVAL_MS) {
             const elapsed = Math.round((Date.now() - startTime) / 1000);
-            ctx.team.mailTo('lead', `Progress: ${teammateName}`, `[PROGRESS] ${elapsed}s elapsed, still working.`);
+            ctx.core.brief('info', 'progress', `${elapsed}s elapsed, still working.`);
             lastHeartbeatTime = Date.now();
           }
 

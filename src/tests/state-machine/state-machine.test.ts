@@ -69,6 +69,7 @@ describe('AgentStateMachine', () => {
       },
       todo: {
         hasOpenTodo: vi.fn(() => false),
+        getItems: vi.fn(() => []),
         printTodoList: vi.fn(() => '')
       },
       mail: { collectMails: vi.fn(() => []), clearUnread: vi.fn() },

@@ -119,10 +119,10 @@ export class Todo implements TodoModule {
     const lines = ['Todo list:'];
     for (const item of this.items) {
       const marker = item.done ? '[x]' : '[ ]';
-      const pinTag = item.pinned ? '📌' : '';
+      const pinTag = item.pinned ? ' [pinned]' : '';
       const guardTag = item.preventStop ? ` [preventStop: ${item.preventStop}]` : '';
       const note = item.note ? ` (${item.note})` : '';
-      lines.push(`  ${marker} ${pinTag} ${item.id}. ${item.name}${note}${guardTag} [hash: ${item.hash}]`);
+      lines.push(`  ${marker}${pinTag} ${item.id}. ${item.name}${note}${guardTag} [hash: ${item.hash}]`);
     }
     return lines.join('\n');
   }

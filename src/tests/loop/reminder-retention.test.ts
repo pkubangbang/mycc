@@ -297,26 +297,24 @@ describe('restoration readback skips infrastructure notes', () => {
 });
 
 describe('Output Behavior sandwich', () => {
-  it('renders the same headlines in the head and the tail digest', () => {
-    const head = buildOutputBehaviorSection();
+  it('is NOT DRY: the tail is an independent, compact artifact', () => {
     const tail = buildOutputBehaviorDigest();
-    // Every shaping rule that the head spells out at length must also appear,
-    // by headline, in the per-turn tail — the lock that keeps the two halves
-    // from drifting apart.
-    const headlines = [
-      "Match the user's language.",
-      'Start with the conclusion.',
-      'Provide your evidence.',
-      'Speak positively; never interleave fault analysis.',
-      'Outline the difference.',
-      'No filler narration.'
-    ];
-    for (const headline of headlines) {
-      expect(head).toContain(`**${headline}**`);
-      expect(tail).toContain(headline);
-    }
-    expect(tail.startsWith('[NUDGE] ')).toBe(true);
-    expect(tail).toContain('Say what holds now, not how it got there.');
+    // triologue.note() prepends `[<category>] `; the digest supplies its own
+    // prefix because the marker constant carries it. A second, note-level
+    // prefix would produce `[NUDGE] [NUDGE]` on every row.
+    expect(tail.startsWith('[NUDGE]')).toBe(true);
+    // The marker resolves against the digest as emitted.
+    expect(tail.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+    expect(OUTPUT_BEHAVIOR_DIGEST_MARKER.startsWith('[NUDGE] ')).toBe(true);
+    // The four rules a model actually forgets mid-turn ride every call…
+    expect(tail).toContain("Reply in the user's language.");
+    expect(tail).toContain('read_file/write_file/edit_file');
+    expect(tail).toContain('#requestContinuation');
+    expect(tail).toContain('Conclusion first');
+    // …and nothing else: the tail must not grow back into a head summary.
+    expect(tail).not.toContain('dilemma');
+    expect(tail).not.toContain('BEFORE / AFTER');
+    expect(tail).not.toContain('Provide your evidence');
   });
 
   it('is delivered in plan mode too (the head is not only in buildCommonSections)', () => {
