@@ -109,6 +109,24 @@ export function nudgeEvery(topic: string): number | undefined {
 }
 
 /**
+ * Whether the todo reminder should fire.
+ *
+ * True when the list holds anything the agent should act on: an UNDONE item
+ * (outstanding work) or a PINNED item in ANY state. A pinned item is a
+ * long-term reminder that only an explicit unpin retires, so the reminder must
+ * keep rendering it — a completed pinned row would otherwise silence the very
+ * nudge that surfaces it. All-done-and-unpinned is the only silent case (those
+ * items are ruled out by the retention rule anyway).
+ *
+ * Deliberately NOT `hasOpenTodo()`: that answers "is work remaining" and also
+ * gates the teammate worker's state reports, which pinned rows must not hold
+ * open.
+ */
+export function shouldNudgeTodos(items: readonly { done: boolean; pinned?: boolean }[]): boolean {
+  return items.some((i) => !i.done || i.pinned === true);
+}
+
+/**
  * Emit a note whose category and retention come from the registry.
  *
  * Producers pass the TOPIC, never the category: one registry row yields both,
@@ -135,7 +153,10 @@ export function noteTopic(env: MachineEnv, topic: string, message: string, hookN
  *   - `keep`   never swept at all.
  *   - `once`   a state-triggered producer: the newest copy is current, so
  *              older copies are BLANKED only in a round that REPLACED the note
- *              (`replaceTopic`). A round that did not replace it is silent.
+ *              (`replaceTopic`). A round that did not replace it is silent —
+ *              EXCEPT the empty-list retirement in runTodoNudge, where the
+ *              producer blanks its own last copy because the state it
+ *              described no longer exists.
  *   - `zero`   visible to exactly ONE LLM call: the previous copy is EVICTED
  *              (removed from the carried context) on every round, INCLUDING
  *              the round that replaced it — the row written now is the newest
@@ -436,8 +457,9 @@ async function collectMailsAndInput(
 /**
  * Step 4: todo + peer-channel nudging with state tracking.
  *
- * The guard fires when there are open todos OR an active peer channel (a
- * joined channel with a fresh peer). Channel state is appended to the same
+ * The guard fires when the list holds anything worth acting on — an UNDONE
+ * item or a PINNED item in ANY state (see shouldNudgeTodos) — OR an active
+ * peer channel (a joined channel with a fresh peer). Channel state is appended to the same
  * nudge so the LLM sees peer context without a separate mechanism (keeps
  * todo.ts pure — channel info comes from ctx.peer).
  *
@@ -476,16 +498,24 @@ async function runTodoNudge(
       `  use mail_to(name="${peerSid}/lead", title="${ch.title ?? ''}:<subject>") to communicate`
     );
   };
-  const todoList = ctx.todo.hasOpenTodo() ? ctx.todo.printTodoList() : '';
+  const todoList = shouldNudgeTodos(ctx.todo.getItems()) ? ctx.todo.printTodoList() : '';
   const peerBlock =
     activeChannels.length > 0
       ? `Active channels:\n${activeChannels.map(channelLine).join('\n\n')}\npeer_list for a fresh read; mail a peer with mail_to(name="<session-id>/lead").`
       : '';
   // Counters, reset and emit are deliberately OUTSIDE the "is there anything to
-  // say" guard. Completing the last open todo makes `hasOpenTodo()` false, and
-  // that is exactly the moment the countdown must keep running and the `once`
-  // todo row must be replaced by a list showing it done — gating on the guard
-  // froze the counter and left the model reading a stale checklist.
+  // say" guard. Completing the last open todo keeps the rendered list non-empty
+  // only while a pinned row remains, and that is exactly the moment the
+  // countdown must keep running and the `once` todo row must be replaced by a
+  // list showing it done — so the counters and the sweep run outside the
+  // availability check, and only the emit is skipped when there is nothing to
+  // say.
+  //
+  // The list going EMPTY is the opposite edge and needs its own write: with no
+  // `todoList` there is no replacement, and `sweepReminders`' `once` branch
+  // only blanks a topic in a round that replaced it. So the last emitted row
+  // would outlive the todos it names — unreachable by any later write. Retire
+  // it here instead (`keepNewest: 0` blanks every copy).
   const state = `${todoList}\n${peerBlock}`;
   if (state !== turn.lastTodoState) {
     turn.lastTodoState = state;
@@ -494,6 +524,25 @@ async function runTodoNudge(
     // retention.md §5). A write that renders identically changes nothing that
     // needs saying, so it must not postpone the reminder.
     turn.nextTodoNudge = every;
+    // Non-empty → empty: nothing left to remind about. The ordinary route here
+    // is the last item being completed (a non-pinned item is ruled out on that
+    // same write) or removed by `/todos clear`; releasing a satisfied STOP
+    // guard with an explicit unpin is the other route STOP itself names.
+    if (!todoList) {
+      try {
+        // `keepNewest: 0` blanks every copy. The reclaimed text must show up in
+        // tokenCount for the same reason the sweep does it: compaction reads a
+        // stale, too-large estimate and compacts a session that is smaller than
+        // it believes.
+        if (env.triologue.blankNotesByTopic('todo', 0) > 0) env.triologue.recomputeTokenCount();
+      } catch (e) {
+        // No triologue reached through env (mocks/child paths): the only cost
+        // is a stale reminder row, which must never break a COLLECT pass — but
+        // it must be VISIBLE, or a systematically broken store degrades into a
+        // stale nudge row nobody ever sees.
+        agentIO.verbose('collect', `todo reminder retirement skipped: ${String(e)}`);
+      }
+    }
   }
   if (todoList) replaceTopic('todo', `Update your todos. ${todoList}`);
   if (peerBlock) replaceTopic('peer', peerBlock);

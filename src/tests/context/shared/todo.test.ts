@@ -253,8 +253,19 @@ describe('Todo', () => {
     const a = todo.createTodo('Schema: users table');
     todo.pinTodo(a.id, a.hash, true, 'schema is documented');
     const printed = todo.printTodoList();
-    expect(printed).toContain('📌');
+    // The EXACT slot matters, not just presence: TodoCard.parseTodos matches the
+    // tag positionally after the checkbox marker, so a tag emitted anywhere else
+    // renders a pin in the terminal while the web card reports pinned=false.
+    expect(printed).toContain('[ ] [pinned] 1. Schema: users table');
+    expect(printed).not.toContain('📌');
     expect(printed).toContain('[preventStop: schema is documented]');
+  });
+
+  it('printTodoList should omit the pin tag for an unpinned item', () => {
+    const todo = new Todo();
+    todo.createTodo('Schema: users table');
+    const printed = todo.printTodoList();
+    expect(printed).not.toContain('[pinned]');
   });
 
   // ── Previous-hash lineage ring & warm-hint resolution ───────────────────

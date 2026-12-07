@@ -25,6 +25,7 @@
 import { describe, it, expect } from 'vite-plus/test';
 import { parsePreventStopResult } from '../../../loop/states/stop-prevent-stop.js';
 import { detectRepeatedActions } from '../../../loop/hint-round.js';
+import { shouldNudgeTodos } from '../../../loop/states/collect.js';
 import type { SequenceEvent } from '../../../hook/sequence.js';
 
 /** Build a SequenceEvent with minimal fields. */
@@ -168,5 +169,33 @@ describe('detectRepeatedActions', () => {
 
   it('returns null for an empty event array', () => {
     expect(detectRepeatedActions([])).toBeNull();
+  });
+});
+
+/**
+ * shouldNudgeTodos decides whether COLLECT emits the `todo` reminder. The gate
+ * is "anything worth acting on": outstanding work, or a pinned reminder in ANY
+ * state (a completed pinned row only leaves the list via an explicit unpin, so
+ * it must keep the nudge alive to stay visible).
+ */
+describe('shouldNudgeTodos', () => {
+  it('is false for an empty list', () => {
+    expect(shouldNudgeTodos([])).toBe(false);
+  });
+
+  it('is true when any item is undone', () => {
+    expect(shouldNudgeTodos([{ done: true }, { done: false }])).toBe(true);
+  });
+
+  it('is true for a done item that is still pinned', () => {
+    expect(shouldNudgeTodos([{ done: true, pinned: true }])).toBe(true);
+  });
+
+  it('is true for an open pinned item', () => {
+    expect(shouldNudgeTodos([{ done: false, pinned: true }])).toBe(true);
+  });
+
+  it('is false only when every item is done and unpinned', () => {
+    expect(shouldNudgeTodos([{ done: true }, { done: true, pinned: false }])).toBe(false);
   });
 });
