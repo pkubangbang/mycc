@@ -344,6 +344,6 @@ Even better, **prefer the built-in `read_file` / `edit_file` / `write_file` tool
 
 ## Reference: Cheat Sheets
 
-- [PowerShell Cheat Sheet](./powershell-cheatsheet.md) -- PowerShell 语法速查，涵盖变量、数组、操作符、控制流、函数、Cmdlet、管道、错误处理、模块管理、别名等
+- [PowerShell Cheat Sheet](./powershell-cheatsheet.md) -- PowerShell 踩坑速查：ANSI/UTF-8 乱码、`2>&1 | Select-Object` 挂死常驻 CLI、反引号转义与引号选择、5.1 vs 7 版本差异、`-ErrorAction Stop`、快速定位
 - [Bash Cheat Sheet](./bash-cheatsheet.md) -- Bash 语法速查，涵盖基础语法、grep、sed、jq、实用管道组合等
 - [CMD Cheat Sheet](./cmd-cheatsheet.md) -- CMD (Command Prompt) 语法速查，涵盖变量、文件操作、重定向、控制流、批处理、网络命令、系统管理、FINDSTR 正则等
