@@ -251,6 +251,27 @@ describe('HOOK-stage plan-mode scope reflection', () => {
     expect(triologue.getMessages().some((m) => m.role === 'tool')).toBe(false);
   });
 
+  it('PLAN mode: a brief batched with real work leaves the WHOLE batch to the TOOL stage', async () => {
+    // A plan-mode round of read_file + grep + brief must still read and grep.
+    // HOOK-owned registration ends the round, so taking over a mixed batch
+    // would answer the real calls with "Skipped" placeholders and throw the
+    // work away; the reflection is skipped for this turn instead.
+    const { env, triologue, chat } = makeEnv('plan');
+    const briefCall = chat.rawToolCalls[0];
+    const readCall = createMockAugmentedToolCall('read_file', { path: 'src/a.ts' }, 'call-read');
+    const batch = [readCall, briefCall];
+    env.hookExecutor.processToolCalls = vi.fn(async () => createMockHookResult({ calls: batch })) as never;
+    chat.rawToolCalls = batch;
+
+    expect(await handleHook(env, createTurnVars(), chat)).toBe(AgentState.TOOL);
+    // No fork spent on a turn whose result would be discarded.
+    expect(forkChat).not.toHaveBeenCalled();
+    // Nothing is answered here — the TOOL stage executes the batch. HOOK only
+    // registers the turn (assistant + its calls), exactly as the normal path.
+    expect(triologue.getMessages().map((m) => m.role)).toEqual(['assistant']);
+    expect(triologue.getMessages()[0].tool_calls?.map((c) => c.id)).toEqual([readCall.id, briefCall.id]);
+  });
+
   it('PLAN mode: a failing fork falls through — a reflection never fails a brief', async () => {
     forkChat.mockRejectedValue(new Error('provider down'));
     const { env, triologue, chat } = makeEnv('plan');
