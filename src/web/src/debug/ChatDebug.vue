@@ -5,10 +5,12 @@
  * WHY THIS PAGE EXISTS. Every rule that keeps the chat log correct (identity
  * by journal `seq`, in-place reconciliation of an optimistic echo, the `/clear`
  * boundary, the state-frame guards) was added in response to one real incident.
- * This page renders the 50 catalogue sequences from `chat-debug-cases.ts`
- * through the PRODUCTION pipeline (`chat-debug-runner` → `applyServerMessage`,
- * `adoptSnapshot`, `reconcileOptimisticUserRow`, `messageKey`) and shows, per
- * case, the steps taken and the rows the real store would render.
+ * This page renders the whole retained catalogue — the 50 incident sequences
+ * (c01–c50) from `chat-debug-cases.ts` plus the 450 reliability sequences
+ * (r001–r450) from `reliability-cases.ts` — through the PRODUCTION pipeline
+ * (`chat-debug-runner` → `applyServerMessage`, `adoptSnapshot`,
+ * `reconcileOptimisticUserRow`, `messageKey`) and shows, per case, the steps
+ * taken and the rows the real store would render.
  *
  * TWO VIEWS, ONE CODE PATH:
  *   • state  — the rendered `content` values plus the pass/fail verdict the
@@ -22,23 +24,36 @@
  */
 import { computed, ref } from 'vue';
 import { DEBUG_CASES } from './chat-debug-cases';
+import { RELIABILITY_CASES } from './reliability-cases';
 import type { DebugCase } from './chat-debug-cases';
-import { runCase, runCaseRows } from './chat-debug-runner';
+import { runCase, runCaseSurface } from './chat-debug-runner';
 import type { CaseResult } from './chat-debug-runner';
 import MessageItem from '../components/MessageItem.vue';
+import { messageKey } from '../message-key';
 import type { ChatMessage } from '../types';
 
-const selectedId = ref<string>(DEBUG_CASES[0]?.id ?? '');
+/**
+ * The retained catalogue the suite asserts: the 50 incident cases plus the 450
+ * reliability sequences. ONE list for the page and the test, so a case cannot
+ * be green in the browser and red in the suite (or vice versa).
+ */
+const ALL_CASES: DebugCase[] = [...DEBUG_CASES, ...RELIABILITY_CASES];
+
+const selectedId = ref<string>(ALL_CASES[0]?.id ?? '');
 
 /** Replay every case once; the replay is pure, so this is cheap. */
-const results = computed<CaseResult[]>(() => DEBUG_CASES.map((c) => runCase(c)));
+const results = computed<CaseResult[]>(() => ALL_CASES.map((c) => runCase(c)));
 const passCount = computed(() => results.value.filter((r) => r.passed).length);
 
-const selected = computed<DebugCase | undefined>(() => DEBUG_CASES.find((c) => c.id === selectedId.value));
+const selected = computed<DebugCase | undefined>(() => ALL_CASES.find((c) => c.id === selectedId.value));
 const selectedResult = computed<CaseResult | undefined>(() => results.value.find((r) => r.id === selectedId.value));
 
-/** The rows the pipeline produced, as renderable ChatMessages. */
-const renderedRows = computed<ChatMessage[]>(() => (selected.value ? runCaseRows(selected.value) : []));
+/** Both surfaces the store keeps: the chat log and the teammate accordion. */
+const renderedSurface = computed<{ messages: ChatMessage[]; teammateMessages: ChatMessage[] }>(() =>
+  selected.value ? runCaseSurface(selected.value) : { messages: [], teammateMessages: [] }
+);
+const renderedRows = computed<ChatMessage[]>(() => renderedSurface.value.messages);
+const renderedTeammateRows = computed<ChatMessage[]>(() => renderedSurface.value.teammateMessages);
 
 /** Step labels for the "what happened" list. */
 function stepsOf(c: DebugCase): string[] {
@@ -109,8 +124,14 @@ function statusOf(r: CaseResult): string {
 
         <h3>Rendered rows (same MessageItem as the chat log)</h3>
         <div class="chat-debug__render">
-          <MessageItem v-for="(m, i) in renderedRows" :key="i" :message="m" />
+          <MessageItem v-for="(m, i) in renderedRows" :key="messageKey(m, i)" :message="m" />
           <p v-if="renderedRows.length === 0" class="chat-debug__empty">(no rows — correct for a state-only case)</p>
+        </div>
+
+        <h3>Renderable teammate rows (accordion surface)</h3>
+        <div class="chat-debug__render">
+          <MessageItem v-for="(m, i) in renderedTeammateRows" :key="messageKey(m, i)" :message="m" />
+          <p v-if="renderedTeammateRows.length === 0" class="chat-debug__empty">(no teammate rows)</p>
         </div>
       </section>
     </div>

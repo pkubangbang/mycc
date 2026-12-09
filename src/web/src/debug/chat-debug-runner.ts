@@ -80,7 +80,13 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
       // old record rendered again). The cursor advances monotonically from each
       // applied frame's seq, exactly like advanceCursor().
       if (isAlreadyRendered(cursor.value, step.msg.seq)) return;
-      applyServerMessage(state, step.msg, ctx);
+      // THE FRAME IS CLONED PER REPLAY. A socket frame is a fresh object every
+      // time it arrives, and applyServerMessage WITES `msg.id` onto it. The
+      // cases share their step objects, so passing the case's own object would
+      // leak ids (and, through insertRow's id branch, row positions) between
+      // cases — a case passing alone and failing after its neighbour.
+      const frame: ChatMessage = { ...step.msg };
+      applyServerMessage(state, frame, ctx);
       cursor.value = advanceCursor(cursor.value, step.msg.seq);
       return;
     }
@@ -92,34 +98,62 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
     }
     case 'snapshot': {
       const boundary = step.clearBoundarySeq ?? 0;
-      // A snapshot BODY is authoritative for seq identity: if the server sent
-      // the same record twice in one body, only the first copy may render.
-      // `mergeSnapshot` dedupes the overlap between body and live tail, but a
-      // duplicate INSIDE the body reaches the store twice.
-      const deduped: typeof step.rows = [];
-      const seen = new Set<number>();
-      for (const r of step.rows) {
-        if (typeof r.seq === 'number') {
-          if (seen.has(r.seq)) continue;
-          seen.add(r.seq);
+      // PRODUCTION-ORDERED ADOPTION. A /history body is read into a fresh list
+      // and every row gets an id before adoption (main.ts assigns one to each
+      // projected row), the main log is adopted with `mergeSnapshot`, and the
+      // accordion is REPLACED wholesale — main.ts never merges the teammate
+      // log against a live tail.
+      //
+      // THE COPY IS LOAD-BEARING. Cases are generated from shared ChatMessage
+      // objects, and applyServerMessage/insertRow MUTATE `msg.id`. Adopting the
+      // case's own objects would leak ids and positions between cases (a case
+      // passing alone and failing after its neighbour), so each body row is
+      // cloned and its id re-assigned per replay, exactly as a fetch would.
+      const body: ChatMessage[] = step.rows.map((r) => {
+        const copy: ChatMessage = { ...r, id: ctx.nextId() };
+        return copy;
+      });
+      // fetchHistory's body filters (main.ts): a state frame is never a row.
+      const chatRows = body.filter((r) => r.type !== 'steer-state' && r.type !== 'question-state' && !r.synthetic);
+
+      const bodyMain = chatRows.filter((r) => !r.label?.startsWith('@'));
+      const bodyTeam = chatRows.filter((r) => r.label?.startsWith('@'));
+
+      // A body must not render one record twice: `mergeSnapshot` dedupes the
+      // overlap between body and live tail, but a duplicate INSIDE the body
+      // reaches the store twice. The contract (c25, r158–r162) is one row per
+      // journal seq, so the body is deduped by seq before adoption.
+      const dedupeBySeq = (rows: readonly ChatMessage[]): ChatMessage[] => {
+        const seen = new Set<number>();
+        const out: ChatMessage[] = [];
+        for (const r of rows) {
+          if (typeof r.seq === 'number') {
+            if (seen.has(r.seq)) continue;
+            seen.add(r.seq);
+          }
+          out.push(r);
         }
-        deduped.push(r);
-      }
-      // The ONE decision fetchHistory makes, taken from display-cursor so the
+        return out;
+      };
+
+      // THE ONE decision fetchHistory makes, taken from display-cursor so the
       // page and the test drive the production function, not a lookalike.
-      const merged = adoptSnapshot(deduped, state.messages, boundary);
+      const merged = adoptSnapshot(dedupeBySeq(bodyMain), state.messages, boundary);
       state.messages.splice(0, state.messages.length, ...merged);
-      // A snapshot adoption moves the watermark to its maximum (main.ts
-      // `lastRenderedSeq = advanceCursor(lastRenderedSeq, snapshotMax)`).
-      for (const r of merged) {
+      // THE WATERMARK COMES FROM THE BODY THE SERVER SENT, NOT FROM THE ROWS
+      // THAT SURVIVED FILTERING. main.ts advances with
+      // `maxSeqOf(snapshotRows)` over the body it read; deriving it from the
+      // adopted rows instead loses the whole cut range when a body lies
+      // entirely below its own `clearBoundarySeq` (nothing survives, the mark
+      // stays 0) — and every replayed pre-clear frame then resurrects the rows
+      // the user cleared.
+      for (const r of body) {
         if (typeof r.seq === 'number') cursor.value = advanceCursor(cursor.value, r.seq);
       }
-      // The teammate log is cleared by a /clear boundary the same way
-      // (message-dispatch's clear-history branch does both logs).
-      if (boundary > 0) {
-        const kept = withoutClearedRows(state.teammateMessages, boundary);
-        state.teammateMessages.splice(0, state.teammateMessages.length, ...kept);
-      }
+      // The accordion adopts the body the same way, by identity: a teammate row
+      // the body restates is the row already on screen, not a second line.
+      const teamMerged = adoptSnapshot(dedupeBySeq(bodyTeam), state.teammateMessages, boundary);
+      state.teammateMessages.splice(0, state.teammateMessages.length, ...teamMerged);
       return;
     }
     case 'clear': {
@@ -182,6 +216,25 @@ export function runCaseRows(debugCase: DebugCase): ChatMessage[] {
   const cursor = { value: 0 };
   for (const step of debugCase.steps) applyStep(state, step, ctx, cursor);
   return state.messages;
+}
+
+/**
+ * Replay a case and return BOTH surfaces the page renders.
+ *
+ * The chat log and the teammate accordion are two separate arrays in the store,
+ * and `@`-labelled rows only ever land on the second one. A page that rendered
+ * `runCaseRows` alone would therefore show an empty log for every teammate case
+ * and could not show a defect in accordion rendering at all.
+ */
+export function runCaseSurface(debugCase: DebugCase): {
+  messages: ChatMessage[];
+  teammateMessages: ChatMessage[];
+} {
+  const ctx = createRunnerContext();
+  const state = createBareState();
+  const cursor = { value: 0 };
+  for (const step of debugCase.steps) applyStep(state, step, ctx, cursor);
+  return { messages: state.messages, teammateMessages: state.teammateMessages };
 }
 
 /**

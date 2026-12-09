@@ -190,14 +190,18 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     // click sent a stray 'y' answering whatever prompt was on screen.
     state.showRetry = /^retry\?/i.test(msg.content);
     // RENDER ONCE. The same PROMPT broadcast can be re-sent on a reconnect, and
-    // it carries no seq, so the journal gate above cannot see it. A prompt row
-    // is a status line about the CURRENT wait, never a conversation record: if
-    // the log already ends with this very text, this is that line again.
+    // A prompt row is a status line about the CURRENT wait, never a
+    // conversation record: the SAME prompt re-sent (a reconnect re-broadcast)
+    // must not stack, and it must never REPLACE the content row above it.
+    // So the guard looks for this exact prompt line anywhere in the log (a
+    // re-send of a line still on screen), never at the last position: keying on
+    // `last` alone dropped a journal row that happened to sit above the prompt.
     // ONLY the insert is guarded — `populateSteeringReview()` below must still
     // run, or a re-sent prompt would leave the 继续… review card unbuilt.
-    const last = state.messages[state.messages.length - 1];
-    const repeatPrompt = !!last && last.type === 'prompt' && last.content === msg.content && last.label === msg.label;
-    if (msg.content && !repeatPrompt) insert(msg);
+    const alreadyShown = state.messages.some(
+      (m) => m.type === 'prompt' && m.content === msg.content && m.label === msg.label
+    );
+    if (msg.content && !alreadyShown) insert(msg);
     // Surface the "继续…" review card from the steering notes STILL QUEUED in
     // the server's snapshot at PROMPT — i.e. notes the agent never consumed.
     // Reads `steeringQueue` (authoritative), NOT `steeringBuffer` (which is
@@ -273,8 +277,15 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     // so a pre-clear frame that was in flight (or replayed) can be recognised
     // and dropped later in this function. A live frame carries no server-stated
     // boundary the way a /history body does, so this is its only identity.
+    //
+    // BOTH LOGS. A page whose conversation lives entirely in the teammate
+    // accordion (every row is `@`-labelled) has an empty `messages`, so taking
+    // the high-water mark from that array alone recorded 0 — the epoch gate then
+    // dropped nothing and the cleared teammate rows came back on the next
+    // replay. `/clear` cuts every record in the projection, so the mark has to
+    // span every surface the page renders.
     let highest = 0;
-    for (const m of state.messages) {
+    for (const m of [...state.messages, ...state.teammateMessages]) {
       if (typeof m.seq === 'number' && Number.isFinite(m.seq) && m.seq > highest) highest = m.seq;
     }
     (state as DispatchState & { clearEpochSeq?: number }).clearEpochSeq = highest;
