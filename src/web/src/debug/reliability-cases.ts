@@ -206,11 +206,23 @@ function orderingFamily(): Spec[] {
   // A record at seq <= watermark is dropped; above it renders.
   const jitters: { name: string; order: number[]; why: string }[] = [
     { name: 'ascending', order: [1, 2, 3, 4], why: 'the healthy path: journal order is delivery order' },
-    { name: 'descending', order: [4, 3, 2, 1], why: 'the watermark accepts the first (highest) and drops every older straggler' },
-    { name: 'one straggler', order: [1, 3, 2, 4], why: 'seq 2 arrives after seq 3 was rendered: the watermark drops it' },
+    {
+      name: 'descending',
+      order: [4, 3, 2, 1],
+      why: 'the watermark accepts the first (highest) and drops every older straggler'
+    },
+    {
+      name: 'one straggler',
+      order: [1, 3, 2, 4],
+      why: 'seq 2 arrives after seq 3 was rendered: the watermark drops it'
+    },
     { name: 'swap tail', order: [1, 2, 4, 3], why: 'the last two swap; the lower one is superseded' },
     { name: 'mid inversion', order: [2, 1, 4, 3], why: 'two inversions; only the highest of each pair survives' },
-    { name: 'snapshot rescues the straggler', order: [], why: 'a snapshot after the jitter restates the missing record' }
+    {
+      name: 'snapshot rescues the straggler',
+      order: [],
+      why: 'a snapshot after the jitter restates the missing record'
+    }
   ];
   for (const j of jitters) {
     const records = [1, 2, 3, 4].map((s) => g(`s${s}`, s));
@@ -610,7 +622,9 @@ function echoStressFamily(): Spec[] {
       title: `echo stress: ${n} echoes, a running line, then the durable rows`,
       why: 'Replacing in place keeps the echo above the running line.',
       steps: [...recs.map((r) => echo(r.content)), live(g('running', 99)), ...recs.map(live)],
-      expect: { rows: rendered([...recs, g('running', 99)]).sort((x, y) => (x === 'running' ? 1 : y === 'running' ? -1 : 0)) }
+      expect: {
+        rows: rendered([...recs, g('running', 99)]).sort((x, y) => (x === 'running' ? 1 : y === 'running' ? -1 : 0))
+      }
     });
     // repeated identical text as two REAL submissions still makes two bubbles
     if (n <= 3) {
@@ -859,7 +873,16 @@ function doubleClearFamily(): Spec[] {
       group: 'clear',
       title: `double clear: pre[1..3] → clear → mid(seq4)${first ? ' (replayed)' : ''} → clear → post`,
       why: 'A SECOND clear raises the live epoch past the rows that survived the first; replaying them cannot bring them back, and only rows delivered AFTER the last clear render.',
-      steps: [...pre.map(live), clear, live(mid), ...(first ? [live(mid)] : []), clear, ...post.map(live), ...pre.map(live), live(mid)],
+      steps: [
+        ...pre.map(live),
+        clear,
+        live(mid),
+        ...(first ? [live(mid)] : []),
+        clear,
+        ...post.map(live),
+        ...pre.map(live),
+        live(mid)
+      ],
       // The `mid` row was delivered BEFORE the second clear, so it is at or
       // below the new epoch: only `post` (delivered after) survives.
       expect: { rows: ['post1', 'post2'] }
@@ -1073,9 +1096,15 @@ function echoCardClearFamily(): Spec[] {
   specs.push({
     group: 'cards',
     title: 'echo+card+clear: echo, card, live u1, clear, replay everything',
-    why:
-      'The live clear drops the pre-clear user row (u1) by the epoch gate and the echo is gone with the log; the CARD carries no seq, so its re-broadcast is not epoch-gated and renders again as a fresh widget.',
-    steps: [echo('mine'), live(card('pick?', 'kx')), live(u('u1', 1)), clear, live(u('u1', 1)), live(card('pick?', 'kx'))],
+    why: 'The live clear drops the pre-clear user row (u1) by the epoch gate and the echo is gone with the log; the CARD carries no seq, so its re-broadcast is not epoch-gated and renders again as a fresh widget.',
+    steps: [
+      echo('mine'),
+      live(card('pick?', 'kx')),
+      live(u('u1', 1)),
+      clear,
+      live(u('u1', 1)),
+      live(card('pick?', 'kx'))
+    ],
     expect: { rows: ['pick?'] }
   });
   // Without the clear the same sequence is the healthy path: replay folds.
@@ -1208,9 +1237,7 @@ function closureMatrixFamily(): Spec[] {
     for (const copies of [1, 2]) {
       for (const withSnap of [false, true]) {
         for (const team of [false, true]) {
-          const recs = Array.from({ length: n }, (_, i) =>
-            team ? t(`cm${i + 1}`, i + 1) : u(`cm${i + 1}`, i + 1)
-          );
+          const recs = Array.from({ length: n }, (_, i) => (team ? t(`cm${i + 1}`, i + 1) : u(`cm${i + 1}`, i + 1)));
           const steps: Step[] = [];
           for (const r of recs) for (let c = 0; c < copies; c++) steps.push(live(r));
           if (withSnap) steps.push(snap(recs));
@@ -1219,9 +1246,7 @@ function closureMatrixFamily(): Spec[] {
             title: `closure: ${n} ${team ? 'teammate' : 'user'} rows ×${copies}${withSnap ? ' + snapshot' : ''}`,
             why: 'Records delivered more than once, with or without a snapshot, land once on their own surface.',
             steps,
-            expect: team
-              ? { rows: [], teammateRows: teammateRendered(recs) }
-              : { rows: rendered(recs) }
+            expect: team ? { rows: [], teammateRows: teammateRendered(recs) } : { rows: rendered(recs) }
           });
         }
       }
@@ -1239,11 +1264,7 @@ function closureMatrixFamily(): Spec[] {
 function twoTabFamily(): Spec[] {
   const out: Spec[] = [];
   const recs = [u('t1', 1), u('t2', 2)];
-  const tabA: Step[][] = [
-    [echo('t1'), echo('t2'), live(recs[0]), live(recs[1])],
-    [...recs.map(live)],
-    [snap(recs)]
-  ];
+  const tabA: Step[][] = [[echo('t1'), echo('t2'), live(recs[0]), live(recs[1])], [...recs.map(live)], [snap(recs)]];
   const tabB: Step[][] = [
     [...recs.map(live), { kind: 'frame', msg: { type: 'user', content: 't1' } }],
     [snap(recs), ...recs.map(live)],
@@ -1256,7 +1277,7 @@ function twoTabFamily(): Spec[] {
       out.push({
         group: 'optimistic-echo',
         title: `two tabs: tabA path #${i + 1} then tabB path #${j + 1}`,
-        why: 'A second page that never saw the first page\'s echo must still render each durable row once.',
+        why: "A second page that never saw the first page's echo must still render each durable row once.",
         steps: [...A, ...B],
         expect: { rows: rendered(recs) }
       });
@@ -1329,13 +1350,7 @@ function everyChannelFamily(): Spec[] {
   for (const n of [2, 3, 4]) {
     const recs = Array.from({ length: n }, (_, i) => g(`ch${i + 1}`, i + 1));
     // live, live, snapshot, live, snapshot again — five deliveries per record
-    const steps: Step[] = [
-      ...recs.map(live),
-      ...recs.map(live),
-      snap(recs),
-      ...recs.map(live),
-      snap(recs)
-    ];
+    const steps: Step[] = [...recs.map(live), ...recs.map(live), snap(recs), ...recs.map(live), snap(recs)];
     out.push({
       group: 'duplicate',
       title: `every channel: ${n} records through 2 live + snapshot + live + snapshot`,
@@ -1580,7 +1595,11 @@ function finalFrontierFamily(): Spec[] {
     group: 'gate',
     title: 'final frontier: replay storm, then a PROMPT status line',
     why: 'A prompt is a status line about the current wait and renders once, after the folded log.',
-    steps: [...[u('z1', 1), u('z2', 2)].map(live), ...[[u('z1', 1), u('z2', 2)].map(live)].flat(), { kind: 'frame', msg: { type: 'prompt', content: 'awaiting input' } }],
+    steps: [
+      ...[u('z1', 1), u('z2', 2)].map(live),
+      ...[[u('z1', 1), u('z2', 2)].map(live)].flat(),
+      { kind: 'frame', msg: { type: 'prompt', content: 'awaiting input' } }
+    ],
     expect: { rows: ['z1', 'z2', 'awaiting input'] }
   });
   out.push({

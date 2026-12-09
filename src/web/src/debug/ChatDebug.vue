@@ -23,8 +23,7 @@
  * never touches the live socket, the live store, or /history.
  */
 import { computed, ref } from 'vue';
-import { DEBUG_CASES } from './chat-debug-cases';
-import { RELIABILITY_CASES } from './reliability-cases';
+import { ALL_CASES, DEBUG_CASES, DROPPED_CASES, GENERATED_CASES, KEEP_SHARE } from './catalogue';
 import type { DebugCase } from './chat-debug-cases';
 import { runCase, runCaseSurface } from './chat-debug-runner';
 import type { CaseResult } from './chat-debug-runner';
@@ -33,11 +32,12 @@ import { messageKey } from '../message-key';
 import type { ChatMessage } from '../types';
 
 /**
- * The retained catalogue the suite asserts: the 50 incident cases plus the 450
- * reliability sequences. ONE list for the page and the test, so a case cannot
- * be green in the browser and red in the suite (or vice versa).
+ * The retained catalogue: ONE list for the page and the test (`./catalogue`),
+ * so a case cannot be green in the browser and red in the suite (or vice
+ * versa). It is the incident half plus the generated half that survived the
+ * coverage pruning; `DROPPED_CASES` is what the scoring pass removed.
  */
-const ALL_CASES: DebugCase[] = [...DEBUG_CASES, ...RELIABILITY_CASES];
+const catalogueSummary = `${ALL_CASES.length} of ${DEBUG_CASES.length + GENERATED_CASES.length} cases retained (${DROPPED_CASES.length} pruned, keep share ${Math.round(KEEP_SHARE * 100)}%)`;
 
 const selectedId = ref<string>(ALL_CASES[0]?.id ?? '');
 
@@ -81,6 +81,7 @@ function statusOf(r: CaseResult): string {
     <header class="chat-debug__bar">
       <strong>chat-debug</strong>
       <span class="chat-debug__count">{{ passCount }} / {{ results.length }} cases pass</span>
+      <span class="chat-debug__hint">{{ catalogueSummary }}</span>
       <span class="chat-debug__hint">
         every case replays through the live pipeline: applyServerMessage → adoptSnapshot → reconcileOptimisticUserRow
       </span>
