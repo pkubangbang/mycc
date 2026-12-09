@@ -373,11 +373,14 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
   const row: LogEntry = { type: roleToType(role), content: stripEndKeywords(stripAnsi(record.content)) };
   const label = roleToLabel(role);
   if (label) row.label = label;
-  // Carry `synthetic` onto MESSAGE rows too, not just notes. The live socket and
-  // /history must hide the same rows: a machine-originated line hidden live but
-  // shown after a reload is exactly the parity break users report as "the
-  // refresh shows garbage the chat did not".
-  if (record.synthetic === true) row.synthetic = true;
+  // A MACHINE-ORIGINATED MESSAGE IS NEVER A CHAT ROW. The note branch above
+  // already drops `note.synthetic`; message rows must follow the same rule or
+  // the two surfaces disagree — the live socket hides it, and a /history reload
+  // re-shows it, which is the "the refresh shows garbage the chat did not"
+  // parity break. (The client cannot make this call: `isMessageVisible` shows
+  // any labelled row before it looks at `synthetic`, and assistant rows always
+  // carry the `assistant` label.)
+  if (record.synthetic === true) return null;
   return stamp(row);
 }
 

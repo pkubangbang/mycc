@@ -324,10 +324,16 @@ export class SteeringManager {
   clear(reason: string = 'clear'): void {
     this.lastClearReason = reason;
     this.notes = [];
-    // A wipe invalidates the queue the delivery marks describe; letting a stale
-    // mark outlive it would suppress the bubble of some later typed query.
-    this.delivered.clear();
-    this.deliveredText = '';
+    // A wipe invalidates the QUEUE, not the delivery PROVENANCE. The marks
+    // describe notes that were already handed to a parked wait and already
+    // journaled; the turn that consumes them has not run yet. Wiping them here
+    // makes PROMPT read `delivered = 0` and journal the delivery as an ordinary
+    // query row — right next to the submission row that already rendered, so
+    // the same text becomes two bubbles. The empty-queue ACK path reaches this
+    // method, so that window is one stale client message wide.
+    //
+    // `takeDelivered()` clears both maps itself when the wait resolves, which is
+    // the only point at which they are genuinely spent.
     this.emit();
   }
 

@@ -104,26 +104,22 @@ export function handleWsMessage(hub: HubHandler, ws: WebSocket, data: string): v
         msg.text !== undefined && msg.text.trim() !== '' ? msg.text : hasFiles ? '(uploaded files)' : undefined;
       if (textToSend !== undefined) {
         hub.submitInput(textToSend);
-        // Multi-browser sync: echo the user bubble to all OTHER clients so a
-        // query typed in one browser appears live in every other connected
-        // browser. The sending client already has a local optimistic echo.
+        // NO server echo. A submission is rendered ONCE, from the journal: every
+        // browser (including other tabs, which never had a local echo to
+        // reconcile against) receives the seq-carrying 'user' row when the
+        // transcript writer emits it. A seq-less echo here is not a row the
+        // client can dedupe — the display cursor compares `seq` only, so an echo
+        // and the journaled row drawn side by side ARE the "one query, two
+        // bubbles" report. Removing it costs no information: the sender already
+        // shows a local optimistic echo (main.ts sendInput) that the journaled
+        // row replaces in place, and other tabs see the same row arrive. The
+        // journal write is delayed by one turn, which is why the SENDER's echo
+        // exists — that is a client-side affordance, not a second data path.
         //
-        // GATED, not unconditional: `submitInput()` only resolves the blocked
-        // waitForInput() promise, and the matching journal record is written
-        // much later (prompt.ts, after wrap-up evaluation, the steering
-        // synthesis round-trip and the per-file upload drain) — seconds on a
-        // slow provider. Until that record lands, this echo is the ONLY
-        // acknowledgement other browsers have, so deleting it would trade a
-        // duplicate for a multi-second silence. With a display writer bound the
-        // journaled row is coming and the echo would be that duplicate.
-        //
-        // The echo is a transient OPTIMISTIC AFFORDANCE, not a data path: it
-        // carries no `seq`, so the next /history snapshot discards it by
-        // construction. Do not "fix" its disappearance after a reload by
-        // re-adding a second data path — the journaled row is the durable copy.
-        if (hub.getDisplayWriter() === null) {
-          hub.broadcastExcept(ws, 'user', textToSend);
-        }
+        // Do not reintroduce a `getDisplayWriter() === null` fallback: with no
+        // writer there is no durable row to duplicate, so the fallback bought a
+        // multi-second "your message arrived" for the price of a permanent
+        // duplicate whenever the writer was bound but not yet observable.
       }
       if (hasFiles) {
         for (const f of msg.files!) {

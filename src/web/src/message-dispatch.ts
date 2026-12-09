@@ -52,7 +52,7 @@
  */
 
 import type { ChatMessage, SteeringNote, WebuiPhase, PendingQuestion } from './types';
-import { reconcileOptimisticUserRow } from './display-cursor';
+import { isClearedByBoundary, reconcileOptimisticUserRow } from './display-cursor';
 
 /**
  * The minimal store surface `applyServerMessage` consumes. This is satisfied
@@ -165,6 +165,21 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
   // which message type last touched the phase after a 'prompt'.
   state.lastServerMsg = { type: msg.type, at: Date.now() };
 
+  // ── THE /clear LIVE EPOCH GATE — ABOVE EVERY ROW-PRODUCING BRANCH ──
+  //
+  // A live frame whose seq was cut by the last `/clear` must not render, and
+  // that has to be decided BEFORE the prompt/card branches (which `return`
+  // early): a projected CARD row carries a journal `seq`, so a replayed
+  // pre-clear card would otherwise re-draw a dead widget on an emptied log —
+  // the exact resurrection this gate exists to stop. Only `msg.seq` is read, so
+  // nothing below depends on running first.
+  if (
+    (state as DispatchState & { clearEpochSeq?: number }).clearEpochSeq !== undefined &&
+    isClearedByBoundary(msg.seq, (state as DispatchState & { clearEpochSeq?: number }).clearEpochSeq ?? 0)
+  ) {
+    return;
+  }
+
   // A prompt message signals "work done, waiting for user input".
   if (msg.type === 'prompt') {
     state.setPhase('prompt');
@@ -174,7 +189,15 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     // retry next turn" echoed back) showed a phantom Retry button whose
     // click sent a stray 'y' answering whatever prompt was on screen.
     state.showRetry = /^retry\?/i.test(msg.content);
-    if (msg.content) insert(msg);
+    // RENDER ONCE. The same PROMPT broadcast can be re-sent on a reconnect, and
+    // it carries no seq, so the journal gate above cannot see it. A prompt row
+    // is a status line about the CURRENT wait, never a conversation record: if
+    // the log already ends with this very text, this is that line again.
+    // ONLY the insert is guarded — `populateSteeringReview()` below must still
+    // run, or a re-sent prompt would leave the 继续… review card unbuilt.
+    const last = state.messages[state.messages.length - 1];
+    const repeatPrompt = !!last && last.type === 'prompt' && last.content === msg.content && last.label === msg.label;
+    if (msg.content && !repeatPrompt) insert(msg);
     // Surface the "继续…" review card from the steering notes STILL QUEUED in
     // the server's snapshot at PROMPT — i.e. notes the agent never consumed.
     // Reads `steeringQueue` (authoritative), NOT `steeringBuffer` (which is
@@ -245,6 +268,16 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     // [Y/n]" button over an emptied log could only retry nothing. `phase` is
     // NOT touched — the clear runs from PROMPT and the prompt broadcast that
     // follows corrects any stale 'card' phase on its own.
+    // THE LIVE EPOCH, recorded BEFORE the log is emptied: the highest journal
+    // seq this page had rendered is exactly the set of records the clear cut,
+    // so a pre-clear frame that was in flight (or replayed) can be recognised
+    // and dropped later in this function. A live frame carries no server-stated
+    // boundary the way a /history body does, so this is its only identity.
+    let highest = 0;
+    for (const m of state.messages) {
+      if (typeof m.seq === 'number' && Number.isFinite(m.seq) && m.seq > highest) highest = m.seq;
+    }
+    (state as DispatchState & { clearEpochSeq?: number }).clearEpochSeq = highest;
     state.messages.splice(0);
     state.teammateMessages.splice(0);
     state.showRetry = false;
@@ -373,7 +406,26 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
   // already contained then arrives afterwards. Guard at the single insert
   // chokepoint, so no caller can create the duplicate.
   if (typeof msg.seq === 'number' && state.messages.some((m) => m.seq === msg.seq)) return;
+  /**
+   * Did the LAST `/clear` remove this row? — the LIVE-frame form.
+   *
+   * The /history path compares against a SERVER-STATED boundary, but a live
+   * frame that was in flight when the clear happened has no such statement: it
+   * arrives after `clear-history` emptied the log, carrying the seq of a record
+   * the clear cut. Without this gate the replayed pre-clear frame re-appends the
+   * bubble the user just cleared — the resurrection, on the live path.
+   *
+   * The client therefore records the HIGHEST seq it had rendered at the moment
+   * the `clear-history` frame arrived: everything at or below it was cleared.
+   * Kept pure and DOM-free so the rule is testable (see display-cursor tests).
+   */
   if (msg.label?.startsWith('@')) {
+    // THE ACCORDION HAS THE SAME IDENTITY PROBLEM AS THE LOG. Teammate rows are
+    // appended without going through insertRow's id/chokepoint, so a re-broadcast
+    // (reconnect replay, a duplicated fan-out) doubled the teammate line in the
+    // accordion while the main log stayed correct. Same rule, same identity: a
+    // seq the accordion already holds is the same record arriving again.
+    if (typeof msg.seq === 'number' && state.teammateMessages.some((m) => m.seq === msg.seq)) return;
     state.teammateMessages.push(msg);
   } else {
     // THE SENDER'S OWN ECHO. A user row arriving with a `seq` is the journaled

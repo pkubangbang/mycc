@@ -1,0 +1,17 @@
+{
+  "name": "mycc-webui-adhoc",
+  "private": true,
+  "type": "module",
+  "description": "Ad-hoc frontend harness: loads anomalous chat histories through the REAL mycc WebUI components to check render stability at edge cases.",
+  "scripts": {
+    "dev": "vp dev --port 5199 --strictPort",
+    "build": "vp build"
+  },
+  "dependencies": {
+    "pinia": "^3.0.3",
+    "vue": "^3.5.22"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.9"
+  }
+}
