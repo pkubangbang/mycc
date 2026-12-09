@@ -19,6 +19,8 @@
  */
 
 import chalk from 'chalk';
+import fs from 'node:fs';
+import path from 'node:path';
 import { AgentState, presentResult } from '../state-machine.js';
 import type { MachineEnv, TurnVars, ChatData, HandlerResult } from '../state-machine.js';
 import { agentIO } from '../agent-io.js';
@@ -28,8 +30,71 @@ import { setWrapUpStateReporter } from '../wrap-up-state.js';
 import { exitAutoMode } from '../exit-auto.js';
 import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
-import { checkPreventStop } from './stop-prevent-stop.js';
+import { checkPreventStop, type PreventStopResult } from './stop-prevent-stop.js';
+import {
+  applyRoundRepulsion,
+  evaluateGuard,
+  readTreeFile,
+  writeTreeFile,
+  treeFilePath,
+  MalformedTreeError,
+  type DecisionTree
+} from './stop-guard-tree.js';
+import { getSessionDir, getSessionContext } from '../../config.js';
 import { getSteeringManager } from '../steering-manager.js';
+
+/**
+ * Tree-based stop guard (docs/loop/stop-guard-mental-model.md).
+ *
+ * File-as-source-of-truth contract: the JSON tree under the session dir is
+ * the ONLY data source. Every guard run READS it from disk at start (so
+ * human edits between turns are always seen), applies round repulsion,
+ * evaluates, and the caller WRITES it back atomically at end. In-memory
+ * state is never the data source; the file is never a backup.
+ *
+ * Decision: release (allow stop) iff anyZero (∃ node d === 0 after
+ * repulsion); otherwise hold and name the deterministic argmin-ed pick
+ * (ed = d·(1−u) + 100·u) in the SYSTEM note.
+ *
+ * Returns null when no tree file exists yet (fall through to the legacy
+ * LLM guard). Malformed tree = loud bug, fail-open allow-stop.
+ */
+function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | null {
+  let files: string[];
+  try {
+    const sessionDir = getSessionDir(getSessionContext());
+    files = fs
+      .readdirSync(sessionDir)
+      .filter((f) => /^stop-guard-tree_\d+\.json$/.test(f))
+      .sort();
+  } catch {
+    return null; // no session dir / unreadable → legacy LLM guard (fail-open)
+  }
+  if (files.length === 0) return null;
+  const sessionDir = getSessionDir(getSessionContext());
+  const latest = files[files.length - 1];
+  if (!latest) return null;
+  const file = path.join(sessionDir, latest); // latest ts
+  let tree: DecisionTree;
+  try {
+    tree = readTreeFile(file);
+  } catch (err) {
+    if (err instanceof MalformedTreeError) {
+      env.ctx.core.brief('error', 'stop', `Malformed stop-guard tree (${err.message}) — failing open`);
+      return { held: false };
+    }
+    throw err;
+  }
+  applyRoundRepulsion(tree);
+  const result = evaluateGuard(tree);
+  writeTreeFile(treeFilePath(sessionDir), tree); // atomic write-back, same data source
+  if (result.anyZero) return { held: false };
+  const pick = result.pick;
+  const note = pick
+    ? `[STOP BLOCKED] No branch has distance 0. Most promising direction: "${pick.approach ?? pick.hash}" (hash ${pick.hash}, d=${pick.distance})${result.selfCheckFlags.length ? `\nSelf-check flags: ${result.selfCheckFlags.join('; ')}` : ''}`
+    : '[STOP BLOCKED] No branch has distance 0 and no pickable node.';
+  return { held: true, note };
+}
 
 export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData): Promise<HandlerResult> {
   const { triologue, ctx } = env;
@@ -133,14 +198,28 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
     // turn.* events, hook dedup and totalTurns all persist. The SYSTEM note is
     // all the LLM sees — the gate never mutates the todo (the agent must
     // release the guard itself).
-    const guardResult = await checkPreventStop(
-      env,
-      {
-        count: turn.verifiedEndingHolds ?? 0,
-        lastReason: turn.verifiedEndingLastReason
-      },
-      chat.assistantContent
-    );
+    // Tree guard first (file-as-source-of-truth): only engages when a
+    // sessions/<id>/stop-guard-tree_[ts].json exists; otherwise fall through
+    // to the legacy LLM guard below.
+    const treeResult = evaluateTreeGuard(env);
+    const guardResult: PreventStopResult =
+      treeResult !== null
+        ? treeResult.note
+          ? { held: treeResult.held, reason: treeResult.note }
+          : { held: treeResult.held }
+        : await checkPreventStop(
+            env,
+            {
+              count: turn.verifiedEndingHolds ?? 0,
+              lastReason: turn.verifiedEndingLastReason
+            },
+            chat.assistantContent
+          );
+    if (treeResult?.held && treeResult.note) {
+      triologue.note('SYSTEM', treeResult.note);
+      ctx.core.brief('info', 'stop', 'Tree guard held — no branch at distance 0; picked most promising direction');
+      return AgentState.COLLECT; // turn continues, no markTurnBoundary()
+    }
     if (guardResult.held && (guardResult.guard || guardResult.partial)) {
       const stall = guardResult.stall === true;
       const isPartialHold = guardResult.partial === true && !guardResult.guard;
