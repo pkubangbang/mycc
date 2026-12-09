@@ -19,8 +19,6 @@
  */
 
 import chalk from 'chalk';
-import fs from 'node:fs';
-import path from 'node:path';
 import { AgentState, presentResult } from '../state-machine.js';
 import type { MachineEnv, TurnVars, ChatData, HandlerResult } from '../state-machine.js';
 import { agentIO } from '../agent-io.js';
@@ -34,7 +32,7 @@ import { checkPreventStop, type PreventStopResult } from './stop-prevent-stop.js
 import {
   applyRoundRepulsion,
   evaluateGuard,
-  readTreeFile,
+  resolveTree,
   writeTreeFile,
   treeFilePath,
   MalformedTreeError,
@@ -60,30 +58,29 @@ import { getSteeringManager } from '../steering-manager.js';
  * LLM guard). Malformed tree = loud bug, fail-open allow-stop.
  */
 function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | null {
-  let files: string[];
-  try {
-    const sessionDir = getSessionDir(getSessionContext());
-    files = fs
-      .readdirSync(sessionDir)
-      .filter((f) => /^stop-guard-tree_\d+\.json$/.test(f))
-      .sort();
-  } catch {
-    return null; // no session dir / unreadable → legacy LLM guard (fail-open)
-  }
-  if (files.length === 0) return null;
+  // Tree guard engages ONLY when a pinned todo carries a preventStop guard
+  // (zero-guard / #requestContinuation path stays on the legacy LLM guard).
+  // Tree resolution rule (user-locked): if a tree file already exists in
+  // this session, REUSE the latest well-formed one; otherwise CREATE a new
+  // one rooted at the topmost guard's condition.
+  const guards = env.ctx.todo.getPreventStopTodos();
+  if (guards.length === 0) return null;
+  const topGuard = guards.slice().sort((a, b) => a.id - b.id)[0];
+  if (!topGuard?.preventStop) return null;
   const sessionDir = getSessionDir(getSessionContext());
-  const latest = files[files.length - 1];
-  if (!latest) return null;
-  const file = path.join(sessionDir, latest); // latest ts
-  let tree: DecisionTree;
+  let resolved: { tree: DecisionTree; file: string; created: boolean };
   try {
-    tree = readTreeFile(file);
+    resolved = resolveTree(sessionDir, topGuard.preventStop);
   } catch (err) {
     if (err instanceof MalformedTreeError) {
       env.ctx.core.brief('error', 'stop', `Malformed stop-guard tree (${err.message}) — failing open`);
       return { held: false };
     }
     throw err;
+  }
+  const { tree, file } = resolved;
+  if (resolved.created) {
+    env.ctx.core.verbose('stop-guard-tree', `created tree ${file} for guard #${topGuard.id}`);
   }
   applyRoundRepulsion(tree);
   const result = evaluateGuard(tree);

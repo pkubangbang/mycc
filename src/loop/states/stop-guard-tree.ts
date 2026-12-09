@@ -171,3 +171,50 @@ export function writeTreeFile(file: string, tree: DecisionTree): void {
 export function treeFilePath(sessionDir: string, ts: number = Date.now()): string {
   return path.join(sessionDir, `stop-guard-tree_${ts}.json`);
 }
+
+/** List existing tree files in a session dir, oldest first. */
+export function listTreeFiles(sessionDir: string): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(sessionDir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((f) => /^stop-guard-tree_\d+\.json$/.test(f))
+    .sort()
+    .map((f) => path.join(sessionDir, f));
+}
+
+/**
+ * Resolve the tree to use for a guard evaluation.
+ *
+ * Rule (user-locked, no goal-text matching): if any tree file already exists
+ * in the session, REUSE the latest well-formed one; otherwise CREATE a new
+ * tree rooted at `goal` (the pinned guard's preventStop text, with a
+ * placeholder distance — the LLM fills real estimates on first touch;
+ * a missing distance is malformed, so root starts with d = 1 as "unknown,
+ * one round away at best"). Malformed files are skipped loudly, never
+ * silently reused. Returns { tree, file, created }.
+ */
+export function resolveTree(sessionDir: string, goal: string): { tree: DecisionTree; file: string; created: boolean } {
+  const existing = listTreeFiles(sessionDir);
+  for (let i = existing.length - 1; i >= 0; i--) {
+    try {
+      const tree = readTreeFile(existing[i]);
+      return { tree, file: existing[i], created: false };
+    } catch (err) {
+      if (err instanceof MalformedTreeError) continue; // skip malformed, try older
+      throw err;
+    }
+  }
+  const file = treeFilePath(sessionDir);
+  const tree: DecisionTree = {
+    round: 0,
+    root: { hash: 'g0', goal, status: 'open', distance: 1, updatedRound: 0 },
+    nodes: []
+  };
+  validateStructure(tree);
+  writeTreeFile(file, tree);
+  return { tree, file, created: true };
+}

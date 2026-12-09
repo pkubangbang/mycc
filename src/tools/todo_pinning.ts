@@ -8,6 +8,8 @@
  */
 
 import type { ToolDefinition, AgentContext } from '../types.js';
+import { getSessionDir, getSessionContext } from '../config.js';
+import { resolveTree } from '../loop/states/stop-guard-tree.js';
 
 export const todoPinningTool: ToolDefinition = {
   name: 'todo_pinning',
@@ -65,6 +67,22 @@ export const todoPinningTool: ToolDefinition = {
     // preventStop is optional, but when provided must be a non-empty string
     if (preventStop !== undefined && (typeof preventStop !== 'string' || preventStop.trim() === '')) {
       return 'Error: preventStop must be a non-empty string when provided.';
+    }
+
+    // Tree wiring (user-locked rule): a tree is created ONLY by pinning with
+    // a preventStop, and ONLY when no living goal existed before this call
+    // (living goal = pinned todo with a preventStop). Otherwise the existing
+    // tree is reused. Zero-guard (#requestContinuation) never touches the tree.
+    if (pinned && preventStop && preventStop.trim() !== '') {
+      const livingGoalsBefore = ctx.todo.getPreventStopTodos().length;
+      if (livingGoalsBefore === 0) {
+        try {
+          const sessionDir = getSessionDir(getSessionContext());
+          resolveTree(sessionDir, preventStop.trim()); // creates stop-guard-tree_[ts].json
+        } catch {
+          // tree creation must never block pinning — fail-open, stop.ts will retry
+        }
+      }
     }
 
     const updated = ctx.todo.pinTodo(id, hash.trim(), pinned, preventStop?.trim() || undefined);
