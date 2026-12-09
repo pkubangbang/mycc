@@ -34,7 +34,6 @@ import {
   evaluateGuard,
   resolveTree,
   writeTreeFile,
-  treeFilePath,
   MalformedTreeError,
   type DecisionTree
 } from './stop-guard-tree.js';
@@ -84,7 +83,7 @@ function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | 
   }
   applyRoundRepulsion(tree);
   const result = evaluateGuard(tree);
-  writeTreeFile(treeFilePath(sessionDir), tree); // atomic write-back, same data source
+  writeTreeFile(file, tree); // atomic write-back to the SAME file that was read
   env.ctx.core.verbose(
     'stop-guard-tree',
     `tree=${file} round=${tree.round} anyZero=${result.anyZero} pick=${result.pick ? `${result.pick.hash}(d=${result.pick.distance})` : 'none'} ties=${result.pickTies.length} selfCheck=${result.selfCheckFlags.length} nodes=${JSON.stringify([tree.root, ...tree.nodes].map((n) => ({ h: n.hash, d: n.distance, s: n.status, rd: n.updatedRound })))}`
