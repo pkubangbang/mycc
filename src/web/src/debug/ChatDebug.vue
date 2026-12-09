@@ -5,12 +5,15 @@
  * WHY THIS PAGE EXISTS. Every rule that keeps the chat log correct (identity
  * by journal `seq`, in-place reconciliation of an optimistic echo, the `/clear`
  * boundary, the state-frame guards) was added in response to one real incident.
- * This page renders the whole retained catalogue — the 50 incident sequences
- * (c01–c50) from `chat-debug-cases.ts` plus the 450 reliability sequences
- * (r001–r450) from `reliability-cases.ts` — through the PRODUCTION pipeline
- * (`chat-debug-runner` → `applyServerMessage`, `adoptSnapshot`,
+ * This page renders the RETAINED catalogue assembled by `catalogue.ts` — the 50
+ * incident sequences (c01–c50) plus the generated cases that survived the
+ * coverage pruning, out of the 1000 the sweep generated — through the PRODUCTION
+ * pipeline (`chat-debug-runner` → `applyServerMessage`, `adoptSnapshot`,
  * `reconcileOptimisticUserRow`, `messageKey`) and shows, per case, the steps
  * taken and the rows the real store would render.
+ *
+ * A pruned case is not silently gone: the `pruned` tab lists what the scoring
+ * pass dropped and why, so "where did case r312 go" is answered on the page.
  *
  * TWO VIEWS, ONE CODE PATH:
  *   • state  — the rendered `content` values plus the pass/fail verdict the
@@ -39,13 +42,32 @@ import type { ChatMessage } from '../types';
  */
 const catalogueSummary = `${ALL_CASES.length} of ${DEBUG_CASES.length + GENERATED_CASES.length} cases retained (${DROPPED_CASES.length} pruned, keep share ${Math.round(KEEP_SHARE * 100)}%)`;
 
+/** Which list the left rail shows: the retained catalogue or what pruning removed. */
+const view = ref<'kept' | 'pruned'>('kept');
+
 const selectedId = ref<string>(ALL_CASES[0]?.id ?? '');
 
 /** Replay every case once; the replay is pure, so this is cheap. */
 const results = computed<CaseResult[]>(() => ALL_CASES.map((c) => runCase(c)));
 const passCount = computed(() => results.value.filter((r) => r.passed).length);
 
+/** The pruned cases, grouped by the reason the scoring pass recorded. */
+const droppedRows = computed(() =>
+  DROPPED_CASES.map((d) => ({
+    id: d.case.id,
+    title: d.case.title,
+    group: d.case.group,
+    reason: d.reason
+  }))
+);
+const droppedReasons = computed(() => {
+  const counts = new Map<string, number>();
+  for (const d of DROPPED_CASES) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
+  return [...counts].map(([reason, count]) => `${count}× ${reason}`);
+});
+
 const selected = computed<DebugCase | undefined>(() => ALL_CASES.find((c) => c.id === selectedId.value));
+const selectedDropped = computed(() => DROPPED_CASES.find((d) => d.case.id === selectedId.value));
 const selectedResult = computed<CaseResult | undefined>(() => results.value.find((r) => r.id === selectedId.value));
 
 /** Both surfaces the store keeps: the chat log and the teammate accordion. */
@@ -88,18 +110,61 @@ function statusOf(r: CaseResult): string {
     </header>
 
     <div class="chat-debug__body">
-      <nav class="chat-debug__list">
-        <button
-          v-for="r in results"
-          :key="r.id"
-          :class="['chat-debug__item', { 'is-selected': r.id === selectedId, 'is-fail': !r.passed }]"
-          @click="selectedId = r.id"
-        >
-          <span class="chat-debug__id">{{ r.id }}</span>
-          <span class="chat-debug__title">{{ r.title }}</span>
-          <span class="chat-debug__group">{{ r.group }}</span>
-        </button>
+      <nav class="chat-debug__rail">
+        <div class="chat-debug__tabs">
+          <button :class="['chat-debug__tab', { 'is-active': view === 'kept' }]" @click="view = 'kept'">
+            kept {{ results.length }}
+          </button>
+          <button :class="['chat-debug__tab', { 'is-active': view === 'pruned' }]" @click="view = 'pruned'">
+            pruned {{ droppedRows.length }}
+          </button>
+        </div>
+
+        <ul v-if="view === 'pruned'" class="chat-debug__reasons">
+          <li v-for="(reason, i) in droppedReasons" :key="i">{{ reason }}</li>
+        </ul>
+
+        <div class="chat-debug__list">
+          <button
+            v-for="r in results"
+            v-show="view === 'kept'"
+            :key="r.id"
+            :class="['chat-debug__item', { 'is-selected': r.id === selectedId, 'is-fail': !r.passed }]"
+            @click="selectedId = r.id"
+          >
+            <span class="chat-debug__id">{{ r.id }}</span>
+            <span class="chat-debug__title">{{ r.title }}</span>
+            <span class="chat-debug__group">{{ r.group }}</span>
+          </button>
+          <button
+            v-for="d in droppedRows"
+            v-show="view === 'pruned'"
+            :key="`dropped-${d.id}`"
+            :class="['chat-debug__item', 'is-dropped', { 'is-selected': d.id === selectedId }]"
+            @click="selectedId = d.id"
+          >
+            <span class="chat-debug__id">{{ d.id }}</span>
+            <span class="chat-debug__title">{{ d.title }}</span>
+            <span class="chat-debug__group">{{ d.group }}</span>
+            <span class="chat-debug__reason">{{ d.reason }}</span>
+          </button>
+        </div>
       </nav>
+
+      <section v-if="selectedDropped && !selected" class="chat-debug__case">
+        <h2>{{ selectedDropped.case.id }} · {{ selectedDropped.case.title }}</h2>
+        <p class="chat-debug__why">{{ selectedDropped.case.why }}</p>
+        <h3>Pruned</h3>
+        <p class="chat-debug__verdict is-dropped">{{ selectedDropped.reason }}</p>
+        <p class="chat-debug__rows">
+          a cheaper case already proves this delivery shape; the case is listed here so it is reproducible from the URL,
+          not silently deleted.
+        </p>
+        <h3>Steps</h3>
+        <ol class="chat-debug__steps">
+          <li v-for="(s, i) in stepsOf(selectedDropped.case)" :key="i">{{ s.replace(/^\d+\. /, '') }}</li>
+        </ol>
+      </section>
 
       <section v-if="selected" class="chat-debug__case">
         <h2>{{ selected.id }} · {{ selected.title }}</h2>
@@ -169,9 +234,44 @@ function statusOf(r: CaseResult): string {
   min-height: 0;
   flex: 1;
 }
+.chat-debug__rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border-color);
+}
+.chat-debug__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+.chat-debug__tab {
+  flex: 1;
+  padding: 3px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.chat-debug__tab.is-active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: inherit;
+}
+.chat-debug__reasons {
+  margin: 0;
+  padding: 6px 8px 6px 22px;
+  font-size: 10px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-color);
+}
 .chat-debug__list {
   overflow-y: auto;
-  border-right: 1px solid var(--border-color);
+  flex: 1;
+  min-height: 0;
 }
 .chat-debug__item {
   display: grid;
@@ -193,6 +293,14 @@ function statusOf(r: CaseResult): string {
 .chat-debug__item.is-fail .chat-debug__id {
   color: #f87171;
   font-weight: 700;
+}
+.chat-debug__item.is-dropped {
+  opacity: 0.6;
+}
+.chat-debug__reason {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 10px;
 }
 .chat-debug__id {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
