@@ -46,14 +46,6 @@ export class Todo implements TodoModule {
   private nextId: number = 1;
 
   /**
-   * Optional context-layer hook fired when a pin WITH a preventStop creates
-   * the session's FIRST living goal. The context layer (parent-context)
-   * injects the real implementation that materializes the stop-guard tree
-   * file; the tool layer never touches session files directly.
-   */
-  constructor(private onFirstGuard?: (preventStop: string) => void) {}
-
-  /**
    * Create a new todo item
    * Assigns auto-increment id and computes integrity hash
    */
@@ -172,21 +164,9 @@ export class Todo implements TodoModule {
     if (!existing) return null;
     if (existing.hash !== hash) return null;
 
-    // Tree creation rule (user-locked): create the stop-guard tree ONLY when
-    // this pin introduces a preventStop and NO living goal existed before —
-    // otherwise the existing tree is reused. Delegated to the context-layer
-    // hook so this module stays free of session-file I/O.
-    const hadLivingGoal = this.items.some((i) => i.pinned && !!i.preventStop);
     existing.pinned = pinned;
     // Clear the guard when un-pinning; set/overwrite when pinning.
     existing.preventStop = pinned ? preventStop : undefined;
-    if (pinned && preventStop && !hadLivingGoal) {
-      try {
-        this.onFirstGuard?.(preventStop);
-      } catch {
-        // tree creation must never block pinning
-      }
-    }
 
     // Retention applies to EVERY write that can clear `pinned`, not just to
     // `updateTodo`. Without this, pin → mark done → unpin leaves a completed

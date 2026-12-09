@@ -20,8 +20,7 @@ import { detectLanIpv4 } from '../serve/serve-utils.js';
 import { agentIO } from '../loop/agent-io.js';
 import { loader } from './shared/loader.js';
 import { evaluateGrant } from './grant/index.js';
-import { getSessionDir, getSessionContext, getDaemonSkill, shouldDaemon } from '../config.js';
-import { resolveTree } from '../loop/states/stop-guard-tree.js';
+import { getSessionDir, getDaemonSkill, shouldDaemon } from '../config.js';
 import { getSessionId } from '../session/index.js';
 import * as path from 'path';
 import type { CoreModule, TodoModule, MailModule, SkillModule, IssueModule, BgModule, TeamModule } from '../types.js';
@@ -52,12 +51,11 @@ export class ParentContext implements AgentContext {
   constructor(sessionFilePath: string) {
     this.coreModule = new Core(); // Uses process.cwd() by default
     this.skillModule = loader;
-    // Context-layer ownership of the stop-guard tree file: the Todo module
-    // fires this hook when a pin with preventStop creates the first living
-    // goal; the file write happens HERE, never in the tool layer.
-    this.todoModule = new Todo((preventStop) => {
-      resolveTree(getSessionDir(getSessionContext()), preventStop);
-    });
+    // The stop-guard tree is created lazily by the STOP path, which owns the
+    // single resolution point (and is the only place that can report what it
+    // found): an eager write here would create the same file with no
+    // observable difference, so this module stays free of session-file I/O.
+    this.todoModule = new Todo();
     this.mailModule = new MailBox('lead');
     this.issueModule = new IssueManager();
     this.bgModule = new BackgroundTasks(this.coreModule);

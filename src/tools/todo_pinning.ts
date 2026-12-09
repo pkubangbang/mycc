@@ -67,10 +67,9 @@ export const todoPinningTool: ToolDefinition = {
       return 'Error: preventStop must be a non-empty string when provided.';
     }
 
-    // Tree wiring lives in the context layer: pinTodo fires the Todo module's
-    // onFirstGuard hook (injected by parent-context), which creates
-    // sessions/<id>/stop-guard-tree_[ts].json only when no living goal
-    // existed before this call. The tool layer never touches session files.
+    // The stop-guard tree file is created/resolved lazily by the STOP path
+    // (stop-guard-tree.ts resolveTree) — pinning, unpinning and re-pinning only
+    // touch the todo, never the session dir.
     const updated = ctx.todo.pinTodo(id, hash.trim(), pinned, preventStop?.trim() || undefined);
 
     if (!updated) {

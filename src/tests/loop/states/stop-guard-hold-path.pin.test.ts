@@ -1,9 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
 
 /**
- * PINNING TEST (pitfall c552ad0b05502a33): captures the CURRENT hold-path
- * behavior of the stop guard BEFORE any tree-based rewrite. If this file
- * fails after the refactor, the refactor changed observable hold behavior.
+ * PINNING TEST (pitfall c552ad0b05502a33): the LEGACY LLM hold path, pinned
+ * BEFORE any tree-based rewrite. This file pins `checkPreventStop` only — the
+ * tree guard (stop.ts `evaluateTreeGuard`) is covered by
+ * stop-guard-tree.test.ts (the pure module) and stop-guard-wiring.test.ts (the
+ * handleStop integration). If this file fails, the legacy hold behaviour
+ * changed; if the tree guard's wiring changes, those files must change too.
  *
  * Pinned invariants:
  *  - a held guard returns { held: true, guard: {id,name,condition}, reason }
@@ -48,12 +51,19 @@ function makeEnv(todo: Todo): MachineEnv {
 describe('PIN: current hold-path behavior of checkPreventStop', () => {
   let todo: Todo;
   let env: MachineEnv;
+  let previousVerifiedEnding: string | undefined;
 
   beforeEach(() => {
+    previousVerifiedEnding = process.env.MYCC_VERIFIED_ENDING;
     process.env.MYCC_VERIFIED_ENDING = 'false';
     todo = new Todo();
     env = makeEnv(todo);
     forkChatMock.mockReset();
+  });
+
+  afterEach(() => {
+    if (previousVerifiedEnding === undefined) delete process.env.MYCC_VERIFIED_ENDING;
+    else process.env.MYCC_VERIFIED_ENDING = previousVerifiedEnding;
   });
 
   it('held verdict → { held: true, guard, reason } in ONE batched call', async () => {
