@@ -45,7 +45,7 @@ import {
   DUMP_FORMAT
 } from './dump';
 import type { ClientFrame, ClientDumpSlice, WebuiDump } from './dump';
-import { readCachedChatlog, writeCachedChatlog, buildCacheKey } from './chatlog-cache';
+import { readCachedChatlog, writeCachedChatlog, clearCachedChatlog, buildCacheKey } from './chatlog-cache';
 import type { ChatlogCacheRecord } from './chatlog-cache';
 import './style.css';
 
@@ -638,6 +638,24 @@ async function fetchConfig(): Promise<boolean> {
       bootToken: newBootToken
     };
     if (newSid !== sessionId || (newBootToken !== null && bootToken !== null && newBootToken !== bootToken)) {
+      // A DIFFERENT session is a different chatlog: drop the previous session's
+      // IndexedDB snapshot so a later hydrate (a page refresh, a second tab, a
+      // lock-screen wake) can never seed the store with a foreign conversation
+      // — the failure mode that made a `/reload` (which always starts a fresh
+      // session) show unrelated old logs instead of a clean start. A bootToken
+      // change that keeps the SAME sessionId (a `--serve` restart) keeps the
+      // cache: those rows are still this session's own history.
+      //
+      // The clear rides the SAME serialized chain as the writes (`lastCacheWrite`).
+      // Fire-and-forget was not enough: a persistChatlog() already queued for the
+      // OLD key runs after this delete and re-creates the record, so the foreign
+      // conversation came back on the next hydrate. Chaining orders the delete
+      // AFTER every write issued before it, and a later write for the new key
+      // (issued from the adoption paths) appends behind it.
+      const staleSid = newSid !== sessionId ? sessionId : null;
+      if (staleSid) {
+        lastCacheWrite = lastCacheWrite.catch(() => {}).then(() => clearCachedChatlog(staleSid));
+      }
       bootToken = newBootToken;
       sessionId = newSid;
       lastHistoryEtag = null;

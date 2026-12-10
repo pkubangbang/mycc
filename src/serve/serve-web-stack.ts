@@ -94,6 +94,15 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
   let viteServer: ViteDevServer | null = null;
   let wsServer: WebSocketServer | null = null;
   let upgradeHandler: ((req: http.IncomingMessage, socket: import('net').Socket, head: Buffer) => void) | null = null;
+  // Per-STACK boot token: minted ONCE here, not per /config request.
+  //
+  // The client treats a bootToken change as "a new serving process, reset the
+  // wholesale state" (queue revisions renumber from the new process's birth).
+  // Generating it inside the handler made the token change on EVERY /config —
+  // and /config runs on every reconnect — so each reconnect cleared the store
+  // the page had just hydrated or fetched. That is what made the WebUI "jump"
+  // to unrelated content instead of starting fresh.
+  const bootToken = crypto.randomUUID();
 
   const dispose = async (): Promise<void> => {
     if (httpServer && upgradeHandler) {
@@ -323,13 +332,16 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
             // `process.cwd()` is the agent workdir (the `cd` the user launched
             // from); the config helpers resolve everything else under it.
             workDir: process.cwd(),
-            // Per-process boot token (`crypto.randomUUID()` at stack build —
-            // this module is rebuilt per serve process). sessionId is REUSED
+            // Per-process boot token. sessionId is REUSED
             // across restart-webui by design, but queue revisions (steering /
             // questions) are per-process and renumber from the new process's
             // birth; the client keys its revision-reset condition on this
             // token so the dock/bar cannot freeze on stale revisions.
-            bootToken: crypto.randomUUID(),
+            //
+            // Minted ONCE per mounted stack (see the local `bootToken` above):
+            // a fresh UUID per REQUEST made the token change on every
+            // reconnect, resetting the client on each /config.
+            bootToken,
             // Plan/normal mode (row obs-002): the browser must be able to see
             // that edits are refused because the lead is in plan mode.
             mode: host.getMode()

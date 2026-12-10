@@ -260,6 +260,20 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     expect(body.sessionId === null || typeof body.sessionId === 'string').toBe(true);
   });
 
+  it('GET /config keeps ONE bootToken for the whole mounted stack (the client resets on a token change)', async () => {
+    const first = (await (await fetch(`${baseUrl}/config`)).json()) as { bootToken?: unknown };
+    const second = (await (await fetch(`${baseUrl}/config`)).json()) as { bootToken?: unknown };
+    // The type assertion first: reading `.length` on a missing field throws a
+    // TypeError, which reports as "cannot read length of null" instead of
+    // naming the real failure (the field is absent).
+    expect(first.bootToken).toEqual(expect.any(String));
+    expect((first.bootToken as string).length).toBeGreaterThan(0);
+    // A per-REQUEST UUID made the WebUI clear its store on every reconnect —
+    // the "jumps to unrelated logs" symptom. The token identifies the serving
+    // PROCESS, so repeated reads must return the same value.
+    expect(second.bootToken).toBe(first.bootToken);
+  });
+
   it('GET /dump answers 200 with no-store (a dump must never be cached)', async () => {
     const res = await fetch(`${baseUrl}/dump`);
     expect(res.status).toBe(200);
