@@ -17,7 +17,7 @@
  */
 
 import type { ChatMessage } from './types';
-import { normalizeSubmittedText, sameSubmittedText } from './submitted-text';
+import { normalizeSubmittedText } from './submitted-text';
 
 /**
  * Highest journal `seq` in a row set, or 0 when none carry one.
@@ -314,8 +314,10 @@ export function dedupeBySeq<T extends { seq?: number }>(rows: readonly T[]): T[]
  * text AND fewer echoes of that text than those rows: a repeated submission
  * ("did it work?") must keep its own echo, otherwise the pending second send is
  * consumed by the first send's durable row and vanishes. The text comparison is
- * projection-aware ({@link sameSubmittedText}): the server strips ANSI and the
- * registered end keywords, so a raw echo never equals its journaled row.
+ * {@link normalizeSubmittedText} on BOTH sides: the server keeps an agent row's
+ * text verbatim (a closing keyword included — it is marked, not deleted) and
+ * strips only ANSI, so the echo's own closing keyword has to be removed from the
+ * comparison key on the page side too.
  *
  * CLEAR RULE: a `/clear` that came AFTER the echo was typed takes the echo with
  * the conversation it belonged to; a clear issued before typing must not swallow

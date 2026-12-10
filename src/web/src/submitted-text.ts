@@ -2,16 +2,16 @@
  * submitted-text.ts - "is this projected row the text I typed?"
  *
  * The WebUI pushes an optimistic echo carrying the RAW compose text, while a
- * history row is projected on the server through `stripAnsi(stripEndKeywords(…))`
- * (serve-history.ts). The end-keyword strip is not cosmetic: `#requestContinuation`
- * and the other registered tokens are typed by the USER, so a send ending in one
- * produces a durable row WITHOUT it. Comparing raw strings misses the page's own
- * send and renders that prompt twice — the echo re-appended at the tail beside
- * the journaled row.
+ * history row is projected on the server through `stripAnsi(…)` (serve-history.ts)
+ * and keeps the text verbatim — a CLOSING end keyword included. Display strips
+ * that one declaration at RENDER time (MessageItem draws the body + a capsule
+ * tag), so the projection is a pure text pass and the data structure stays a
+ * plain content string. Echo matching must therefore compare the same text on
+ * both sides, which is why the key below removes the closing keyword from BOTH.
  *
  * Kept DOM-free and dependency-free so both the page and the test suite can use
  * it without pulling Node globals into the browser bundle. The regexes mirror
- * `stripAnsi` (src/serve/serve-utils.ts) and `stripEndKeywords`
+ * `stripAnsi` (src/serve/serve-utils.ts) and the CLOSING rule of `splitEndKeyword`
  * (src/utils/end-keyword.ts); a change to either projection must change this too.
  */
 
@@ -19,11 +19,19 @@ const ANSI_CSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const ANSI_OSC = /\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g;
 const ANSI_ESC = /\x1b[@-Z\\-_]/g;
 
-// A `#token` is machinery only when it is REGISTERED as an end keyword. This
-// list is the registry's membership as the projection sees it (src/utils/
-// end-keyword.ts END_KEYWORDS); an unregistered `#123` issue reference is user
-// text and must keep matching.
+// A `#token` is machinery only when it is REGISTERED as an end keyword AND it is
+// the closing content. This list is the registry's membership as the projection
+// sees it (src/utils/end-keyword.ts END_KEYWORDS); an unregistered `#123` issue
+// reference, or a registered keyword quoted inside prose, is user text and must
+// keep matching.
 const REGISTERED_KEYWORDS = new Set(['requestContinuation']);
+// MUST stay byte-identical in behaviour to CLOSING_RE in src/utils/end-keyword.ts:
+// this is the client's copy of the server's rule, so a tail accepted there and
+// refused here makes the echo miss its durable row (a duplicated user bubble).
+// The tail is `\s*` for the same reason stated there — a narrow class silently
+// drops CRLF, a space-only trailing line, NO-BREAK SPACE, IDEOGRAPHIC SPACE and
+// form feed.
+const CLOSING_KEYWORD = /(?<![\w#])#([A-Za-z_][A-Za-z0-9_]*)\s*$/;
 
 export function stripAnsiForDisplay(text: string): string {
   /* oxlint-disable no-control-regex */
@@ -33,20 +41,41 @@ export function stripAnsiForDisplay(text: string): string {
 
 export function stripEndKeywordsForDisplay(text: string): string {
   if (!text.includes('#')) return text;
-  const stripped = text.replace(/#([A-Za-z][A-Za-z0-9_-]*)/g, (whole, name: string) =>
-    REGISTERED_KEYWORDS.has(name) ? '' : whole
-  );
-  if (stripped === text) return stripped;
-  return stripped
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+$/, ''))
-    .join('\n')
-    .replace(/\n+$/, '');
+  const match = CLOSING_KEYWORD.exec(text);
+  if (!match || !REGISTERED_KEYWORDS.has(match[1])) return text;
+  return text.slice(0, match.index).replace(/\s+$/, '');
 }
 
-/** The text a projected row would carry for this raw submission. */
+/**
+ * The text a projected row would carry for this raw submission, keyword aside.
+ */
 export function normalizeSubmittedText(text: string): string {
   return stripEndKeywordsForDisplay(stripAnsiForDisplay(text)).trim();
+}
+
+/**
+ * The keyword this text CLOSES with, or null — the display contract for the
+ * capsule tag.
+ *
+ * Mirrors CLOSING_RE in src/utils/end-keyword.ts: only the closing position
+ * counts, and only a REGISTERED name is a declaration. The WebUI runs this at
+ * render time so the projection and the wire stay a plain content string.
+ */
+export function closingEndKeyword(text: string): string | null {
+  if (!text.includes('#')) return null;
+  const match = CLOSING_KEYWORD.exec(text);
+  if (!match || !REGISTERED_KEYWORDS.has(match[1])) return null;
+  return match[1];
+}
+
+/**
+ * The text to DRAW for a rendered declaration: the content minus its ONE
+ * closing keyword, so the capsule tag does not repeat the token the prose
+ * already contains. Anything else is returned untouched — a keyword quoted
+ * mid-prose, an unregistered `#token`, a body without a declaration.
+ */
+export function bodyWithoutEndKeyword(text: string): string {
+  return stripEndKeywordsForDisplay(text);
 }
 
 /**

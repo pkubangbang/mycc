@@ -22,7 +22,6 @@ import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
 import type { DisplayNote } from './triologue/transcript.js';
 import { stripInternalMarkup, setResultCallback } from '../utils/letter-box.js';
-import { stripEndKeywords } from '../utils/end-keyword.js';
 import { sendToParent } from '../utils/parent-ipc.js';
 import { runExec } from './agent-exec.js';
 import type { ExecOptions, ExecResult } from './agent-exec.js';
@@ -700,12 +699,12 @@ class AgentIO {
         this.displayNoteSink({
           level,
           tool,
-          // Display-only, like every other strip: the journal note keeps the
-          // model's text verbatim; the terminal echo and the WebUI row (which
-          // projects this note) must not show machinery keywords.
-          text: stripEndKeywords(stripInternalMarkup(message)),
+          // Verbatim: the journal note, the terminal echo and the WebUI row all
+          // carry the model's text as written. The WebUI renders a CLOSING end
+          // keyword as a capsule tag; nothing is deleted anywhere.
+          text: stripInternalMarkup(message),
           at: timestamp,
-          ...(detail ? { detail: stripEndKeywords(stripInternalMarkup(detail)) } : {}),
+          ...(detail ? { detail: stripInternalMarkup(detail) } : {}),
           ...(opts?.synthetic ? { synthetic: true } : {}),
           ...(opts?.crossroad ? { crossroad: opts.crossroad as unknown as Record<string, unknown> } : {}),
           // A terminal ECHO of prose already journaled as its own message

@@ -57,7 +57,7 @@ agent loop 已从早期的 `while(true)` 命令式循环重构为**显式状态�
 - **会话轮**：PROMPT → ... → STOP → PROMPT（重置 TurnVars）
 - **管线 pass**：COLLECT → LLM → HOOK → {TOOL → COLLECT | STOP}
 - **Slash**：PROMPT → SLASH → PROMPT（不重置 TurnVars）
-- **Auto 模式**：PROMPT 在 auto 开启时转到 AWAIT；AWAIT 完成一个自主循环后回到 PROMPT（重置 TurnVars）
+- **Auto 模式**：`willParkInAwait()`（`src/loop/await-park.ts`）判定这一回合结束时会把循环停在 AWAIT——auto 已开启，或 autofly 已就绪（`--debug-autofly` / 已连接 peer）且 streak 达到阈值（此时 `getAuto()` 仍为 false，PROMPT 之后才开启）；有待执行的种子首问（`--from`）时不进入 AWAIT。AWAIT 完成一个自主循环后回到 PROMPT（重置 TurnVars）
 
 ## 核心机制
 

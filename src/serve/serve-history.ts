@@ -32,7 +32,6 @@ import {
   type DisplayNote,
   type TranscriptRecord
 } from '../loop/triologue/transcript.js';
-import { stripEndKeywords } from '../utils/end-keyword.js';
 
 /**
  * djb2 string hash (Daniel J. Bernstein). Returns an unsigned hex string
@@ -332,9 +331,13 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
       // Rebuilt field-by-field, not spread: the file is untrusted input, so the
       // row can carry ONLY the members of the card contract — a stray extra key
       // in the journal must not reach the client's renderer.
+      //
+      // Card rows carry only `content`: CardItem renders `card.query`, so this
+      // row's text is never drawn. The card's own text is a QUESTION the user
+      // answers, never a model declaration about the turn.
       const cardRow: LogEntry = {
         type: 'card',
-        content: stripEndKeywords(stripAnsi(note.text)),
+        content: stripAnsi(note.text),
         card: {
           type: 'card',
           cardId: card.cardId,
@@ -349,8 +352,14 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
     }
     // A note's body lives in `note.text` (never `content`) so the message
     // projections cannot claim it; the row type mirrors brief()'s level.
+    //
+    // Text only: the row carries the model's text as written. Whether a
+    // TRAILING registered keyword is drawn as a capsule tag is the client's
+    // render-time decision (MessageItem.closingEndKeyword) — the wire carries no
+    // display fields, so the same rule serves live frames, /history and replay.
     const type = note.level === 'error' ? 'error' : note.level === 'warn' ? 'warn' : 'log';
-    const row: LogEntry = { type, content: stripEndKeywords(stripAnsi(note.text)), label: note.tool };
+    const noteText = stripAnsi(note.text);
+    const row: LogEntry = { type, content: noteText, label: note.tool };
     if (note.detail) row.detail = note.detail;
     if (note.crossroad) row.crossroad = note.crossroad as LogEntry['crossroad'];
     return stamp(row);
@@ -368,9 +377,12 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
   if (record.steer_delivery === true) return null;
   if (role === 'tool') return null; // tool activity is shown as brief notes, not raw results
   if (typeof record.content !== 'string' || record.content === '') return null;
-  // Display-only strip: the journal record keeps the model's text verbatim
-  // (including any end keyword) for debugging; the chat row does not show it.
-  const row: LogEntry = { type: roleToType(role), content: stripEndKeywords(stripAnsi(record.content)) };
+  // Verbatim content: the journal record and the chat row both carry the
+  // model's text as written. A CLOSING end keyword is drawn as a capsule tag by
+  // the client at RENDER time — the wire carries no display fields, so the row
+  // is a plain content string on every surface (live, /history, replay).
+  const messageText = stripAnsi(record.content);
+  const row: LogEntry = { type: roleToType(role), content: messageText };
   const label = roleToLabel(role);
   if (label) row.label = label;
   // A MACHINE-ORIGINATED MESSAGE IS NEVER A CHAT ROW. The note branch above

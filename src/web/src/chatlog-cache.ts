@@ -33,8 +33,15 @@ import type { ChatMessage } from './types';
  *  bump, a v1 record (rows, NO watermark) would hydrate through the legacy
  *  path while the live stream re-delivered the same rows — the duplicate
  *  bubbles seen after a refresh. A schema change must invalidate what it
- *  cannot describe. */
-export const CACHE_VERSION = 2;
+ *  cannot describe.
+ *
+ *  v3: display moved to RENDER TIME — a row's closing end keyword is drawn as a
+ *  capsule by MessageItem instead of being deleted by the projection, so
+ *  `content` became VERBATIM (it used to be stored with the closing keyword
+ *  deleted). A v2 record therefore holds agent rows whose token is gone.
+ *  computeHistoryVersion does not hash the projection, so an unchanged
+ *  transcript answers 304 and would keep those stale rows on screen. */
+export const CACHE_VERSION = 3;
 const DB_NAME = 'mycc-chatlog';
 const STORE_NAME = 'sessions';
 

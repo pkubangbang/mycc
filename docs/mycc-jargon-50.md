@@ -40,7 +40,7 @@ Ranked by frequency in `src/**/*.ts` and docs. Terms are core to the mycc agent 
 | 34 | issue_* | Shared, cross-agent task tracking with blockage dependencies |
 | 35 | todo / pinned todo | Task tracking; pinned todos persist and can carry `preventStop` guards |
 | 36 | preventStop | A pinned-todo guard that blocks ending the turn until a condition holds |
-| 37 | #requestContinuation | Trailing end-keyword that requests the turn continue (stripped from display, kept in journal) |
+| 37 | #requestContinuation | Trailing end-keyword that requests the turn continue; kept verbatim everywhere and drawn as a WebUI capsule on agent rows |
 | 38 | crossroad card | Structured wire payload of a detected turning point, broadcast to the WebUI |
 | 39 | hint round | Extra LLM round injecting hints (e.g. skill suggestions) before continuing |
 | 40 | cancel token / AbortSignal | Cancellation plumbing threaded through chat and tools (`signal.aborted → StreamAbortedError`) |

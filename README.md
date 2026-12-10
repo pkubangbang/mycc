@@ -135,7 +135,7 @@ See the following documentation for detailed explanations:
 - **Dynamic Loading**: `docs/tools/dynamic-loading.md` - Hot-reload, tool scopes, skill format
 - **Mindmap**: `docs/mindmap/mindmap-design.md` - Knowledge navigation, A-N-C-E summarization, process isolation
 - **Remote Peer Wire**: `docs/peers/remote-peer-protocol.md` - Cross-machine peer connections, dialer/acceptor, pair-dedupe, optional wire token
-- **End Keywords**: `docs/loop/end-keyword.md` - Trailing `#requestContinuation` declaration, registry/grammar, display-only strip vs journal fidelity
+- **End Keywords**: `docs/loop/end-keyword.md` - Trailing `#requestContinuation` declaration, registry/grammar, and how every surface renders it verbatim (WebUI capsule marker) instead of stripping it
 
 ## Day-to-day Workflow as a user
 

@@ -95,10 +95,16 @@ export const REMINDER_POLICY: Readonly<Record<string, ReminderPolicy>> = {
   system: { category: 'SYSTEM', retention: 'keep' },
   hint: { category: 'HINT', retention: 'keep' },
   // STOP-gate hold notes ([STOP BLOCKED] / [STALL PREVENTED] / [PARTIAL
-  // RESULT]). 'once' — not 'keep': the newest hold note must stay visible to
-  // the next stop evaluation while stale ones sweep, so a long uncapped hold
-  // grind cannot accumulate unbounded note rows. 'every' is 1 (the gate
-  // fires at most once per STOP, and every hold IS new information).
+  // RESULT]). 'once' — the newest hold note must stay visible to the next stop
+  // evaluation while stale ones go, so a long uncapped hold grind cannot
+  // accumulate unbounded note rows. 'every' is 1 (the gate fires at most once
+  // per STOP, and every hold IS new information).
+  //
+  // PRODUCER-SIDE RETIREMENT: STOP is not a COLLECT producer, so this row's
+  // `once` sweep above (which only blanks a topic the SAME COLLECT round
+  // replaced) would never fire for it. stop.ts therefore retires its own
+  // predecessor with `blankNotesByTopic('preventstop', 0)` before noting — the
+  // same producer-owns-its-retirement rule the empty-todo path uses below.
   preventstop: { category: 'SYSTEM', every: 1, retention: 'once' }
 };
 

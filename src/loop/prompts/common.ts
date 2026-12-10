@@ -164,7 +164,8 @@ export function buildPinnedTodoSection(): string {
     '- At every STOP, the system evaluates ALL guards in one batched LLM call against the conversation.',
     '- While a guard holds, you CANNOT end the turn: you get a `[STOP BLOCKED]` SYSTEM note and are ' +
       'sent back to work with what is still missing.',
-    '- Repeated holds escalate, naming the hold count and the release call.',
+    '- A hold is not a cap: satisfy the guard with concrete, verifiable evidence, release it, or press ESC. ' +
+      'Repeating the same claim will not clear it.',
     '- Release a guard you no longer need (or once it is satisfied) with ' +
       '`todo_pinning(id, hash, pinned=false)` — the system never releases it for you.',
     '- Judge-proof wording matters: state a verifiable outcome, not an intention. Example: ' +
