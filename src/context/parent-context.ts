@@ -51,6 +51,10 @@ export class ParentContext implements AgentContext {
   constructor(sessionFilePath: string) {
     this.coreModule = new Core(); // Uses process.cwd() by default
     this.skillModule = loader;
+    // The stop-guard tree is created lazily by the STOP path, which owns the
+    // single resolution point (and is the only place that can report what it
+    // found): an eager write here would create the same file with no
+    // observable difference, so this module stays free of session-file I/O.
     this.todoModule = new Todo();
     this.mailModule = new MailBox('lead');
     this.issueModule = new IssueManager();

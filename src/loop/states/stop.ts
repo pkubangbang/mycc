@@ -28,8 +28,74 @@ import { setWrapUpStateReporter } from '../wrap-up-state.js';
 import { exitAutoMode } from '../exit-auto.js';
 import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
-import { checkPreventStop } from './stop-prevent-stop.js';
+import { checkPreventStop, type PreventStopResult } from './stop-prevent-stop.js';
+import { applyRoundRepulsion, evaluateGuard, resolveTree, writeTreeFile } from './stop-guard-tree.js';
+import { getSessionDir, getSessionContext } from '../../config.js';
 import { getSteeringManager } from '../steering-manager.js';
+
+/**
+ * Tree-based stop guard (docs/loop/stop-guard-mental-model.md).
+ *
+ * File-as-source-of-truth contract: the JSON tree under the session dir is
+ * the ONLY data source. Every guard run READS it from disk at start (so
+ * human edits between turns are always seen), applies round repulsion,
+ * evaluates, and the caller WRITES it back atomically at end. In-memory
+ * state is never the data source; the file is never a backup.
+ *
+ * Decision: release (allow stop) iff some node sits at d === 0. Repulsion
+ * only ADDS (and skips nodes already at 0), so the value read here after
+ * repulsion is identical to the value before it — the release signal is
+ * honest either way. Otherwise hold and name the deterministic argmin-ed pick
+ * (ed = d·(1−u) + 100·u) in the SYSTEM note.
+ *
+ * Returns null when no pinned todo carries a preventStop guard (the
+ * zero-guard / `#requestContinuation` path stays on the legacy LLM guard). A
+ * missing or unreadable tree fails open (allow the stop); malformed tree
+ * files are skipped LOUDLY (each one is briefed), never silently repaired.
+ */
+function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | null {
+  // Tree guard engages ONLY when a pinned todo carries a preventStop guard
+  // (zero-guard / #requestContinuation path stays on the legacy LLM guard).
+  // Tree resolution rule (user-locked): if a tree file already exists in
+  // this session, REUSE the latest well-formed one; otherwise CREATE a new
+  // one rooted at the topmost guard's condition.
+  const guards = env.ctx.todo.getPreventStopTodos();
+  if (guards.length === 0) return null;
+  const topGuard = guards.slice().sort((a, b) => a.id - b.id)[0];
+  if (!topGuard?.preventStop) return null;
+  const sessionDir = getSessionDir(getSessionContext());
+  let resolved: ReturnType<typeof resolveTree>;
+  try {
+    resolved = resolveTree(sessionDir, topGuard.preventStop);
+  } catch (err) {
+    // Fail open: unreadable fs state (permissions, disk) must never trap the
+    // turn. A malformed file never reaches here — resolveTree skips it.
+    env.ctx.core.brief('error', 'stop', `Stop-guard tree unreadable (${(err as Error).message}) — failing open`);
+    return { held: false };
+  }
+  const { tree, file } = resolved;
+  if (resolved.skipped.length > 0) {
+    // A hand-edited tree that fails validation is dropped and replaced, so the
+    // user MUST hear about it: the edit is gone and the reason must be visible.
+    env.ctx.core.brief('error', 'stop', `Malformed stop-guard tree skipped: ${resolved.skipped.join('; ')}`);
+  }
+  if (resolved.created) {
+    env.ctx.core.verbose('stop-guard-tree', `created tree ${file} for guard #${topGuard.id}`);
+  }
+  applyRoundRepulsion(tree);
+  const result = evaluateGuard(tree);
+  writeTreeFile(file, tree); // atomic write-back to the SAME file that was read
+  env.ctx.core.verbose(
+    'stop-guard-tree',
+    `tree=${file} round=${tree.round} anyZero=${result.anyZero} pick=${result.pick ? `${result.pick.hash}(d=${result.pick.distance})` : 'none'} ties=${result.pickTies.length} selfCheck=${result.selfCheckFlags.length} nodes=${JSON.stringify([tree.root, ...tree.nodes].map((n) => ({ h: n.hash, d: n.distance, s: n.status, rd: n.updatedRound })))}`
+  );
+  if (result.anyZero) return { held: false };
+  const pick = result.pick;
+  const note = pick
+    ? `Direction from the session tree: "${pick.approach ?? pick.hash}" (hash ${pick.hash}, d=${pick.distance})${result.selfCheckFlags.length ? `\nSelf-check flags: ${result.selfCheckFlags.join('; ')}` : ''}`
+    : 'Direction from the session tree: no pickable node.';
+  return { held: true, note };
+}
 
 export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData): Promise<HandlerResult> {
   const { triologue, ctx } = env;
@@ -133,7 +199,13 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
     // turn.* events, hook dedup and totalTurns all persist. The SYSTEM note is
     // all the LLM sees — the gate never mutates the todo (the agent must
     // release the guard itself).
-    const guardResult = await checkPreventStop(
+    // Tree guard (file-as-source-of-truth) speaks only for the topmost
+    // preventStop guard, and it is ADVISORY: the guarded evaluator always runs
+    // and owns the hold, so the hold count, the stall deflection and the
+    // release call keep working even when the tree never releases. The tree
+    // contributes its pick (the most promising branch) to the hold note.
+    const treeResult = evaluateTreeGuard(env);
+    const guardResult: PreventStopResult = await checkPreventStop(
       env,
       {
         count: turn.verifiedEndingHolds ?? 0,
@@ -141,6 +213,9 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
       },
       chat.assistantContent
     );
+    if (treeResult?.held && !(guardResult.held && (guardResult.guard || guardResult.partial))) {
+      ctx.core.verbose('stop-guard-tree', 'tree held but the guarded evaluator did not — allowing stop');
+    }
     if (guardResult.held && (guardResult.guard || guardResult.partial)) {
       const stall = guardResult.stall === true;
       const isPartialHold = guardResult.partial === true && !guardResult.guard;
@@ -179,6 +254,7 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
         ? [
             `[PARTIAL RESULT] You ended with #requestContinuation — the turn may not end yet.`,
             `Evaluator's grounds: ${guardResult.reason ?? 'the request is not fully addressed'}`,
+            ...(treeResult?.held && treeResult.note ? [treeResult.note] : []),
             'Continue and complete the work with concrete artifacts (tool results): do not ask, do not wait for approval.',
             'Or, if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, an',
             'irreversible decision), declare the blocker as a STATEMENT and finish with that explanation.'
@@ -188,6 +264,7 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
               `[STALL PREVENTED] Pinned todo #${held!.id} "${held!.name}" has an active stop-guard goal, ` +
                 `and your last message was a QUESTION to the user.`,
               `Guard: "${held!.condition}"`,
+              ...(treeResult?.held && treeResult.note ? [treeResult.note] : []),
               'The user is not available to answer preference/confirmation questions in auto mode. ' +
                 'Proceed with the most reasonable action toward the goal and state your assumption explicitly, ' +
                 'or — if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, ' +
@@ -195,7 +272,9 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
             ]
           : [
               `[STOP BLOCKED] Pinned todo #${held!.id} "${held!.name}" prevents finishing this turn.`,
-              `Guard: "${held!.condition}"`
+              `Guard: "${held!.condition}"`,
+              ...(guardResult.reason ? [`Evaluator's grounds: ${guardResult.reason}`] : []),
+              ...(treeResult?.held && treeResult.note ? [treeResult.note] : [])
             ];
       if (nth >= 2) {
         // Escalate from the 2nd hold: repeating the same message is what lets
