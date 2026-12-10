@@ -28,6 +28,7 @@ import type { App as VueApp } from 'vue';
 import App from './App.vue';
 import type { ChatMessage, CardOption, FileInfo, SteeringNote, PendingQuestion, AutoCommitFrame } from './types';
 import { applyServerMessage } from './message-dispatch';
+import type { DispatchState } from './message-dispatch';
 import { registerDebugSeam } from './debug';
 import { ensureHighlighterReady } from './highlight';
 import { useChatStore } from './stores/chat-store';
@@ -477,7 +478,14 @@ async function fetchHistory(): Promise<boolean> {
     // the `clear-history` frame holds the pre-clear conversation in
     // `store.messages`, and otherwise it would be re-appended as "the live
     // tail" and persisted back to the cache. See adoptSnapshot().
-    store.messages.splice(0, store.messages.length, ...adoptSnapshot(visible, store.messages, boundary));
+    //
+    // ONE SURFACE PER ROW: the teammate rows are extracted above, so the main
+    // log must adopt the body WITHOUT them. Passing the unfiltered body rendered
+    // every '@' line twice after a reload (ChatLog shows any labelled row, and
+    // TeammateCard shows the same row from teammateMessages) while the live path
+    // routes it to the accordion only.
+    const mainRows = visible.filter((m) => !m.label?.startsWith('@'));
+    store.messages.splice(0, store.messages.length, ...adoptSnapshot(mainRows, store.messages, boundary));
     store.teammateMessages.splice(0, store.teammateMessages.length, ...teammateMsgs);
     // Bump the history revision so the ChatLog collapse watcher resets its
     // x/t/trackingTail window — a 200 is an AUTHORITATIVE replacement, and
@@ -508,6 +516,21 @@ async function fetchHistory(): Promise<boolean> {
     // server's version of the same user input is in the snapshot; a lost
     // optimistic message is correctly absent).
     if (etag) lastHistoryEtag = etag;
+    // KEEP THE PENDING ECHO ACROSS A 200. `adoptSnapshot` drops every live row
+    // without a seq (a row the server cannot position is not the snapshot's to
+    // keep), and since the `input` frame no longer echoes, the sender's own
+    // bubble is the ONLY copy until the journal catches up one turn later. A
+    // 200 that lands in that window (historyDirty forces one after a reconnect)
+    // would therefore erase the line the user just sent — it came back at the
+    // tail later, or never. Re-appending the optimistic rows restores them at
+    // the end, which is exactly where a not-yet-journaled submission belongs;
+    // the journaled row then replaces it in place (reconcileOptimisticUserRow).
+    for (const echo of store.messages.filter((m) => m.optimistic === true)) {
+      store.messages.splice(
+        store.messages.findIndex((m) => m === echo),
+        1
+      );
+    }
     historyDirty = false;
     // Persist the authoritative snapshot to the cache so the next lock-screen
     // wake hydrates from it. Only on a 200 (we returned early on 304 above,
@@ -635,6 +658,11 @@ async function fetchConfig(): Promise<boolean> {
       // states the new session's own boundary authoritatively; until then a
       // fresh session has no clear, which is exactly 0.
       clearBoundarySeq = 0;
+      // AND THE LIVE EPOCH. It is the same class of per-session number: a
+      // previous session's clear would otherwise drop every live frame of the
+      // new session (seq restarts at 1) until it journaled past the old
+      // boundary — a permanently dead live stream no snapshot can repair.
+      (store as DispatchState & { clearEpochSeq?: number }).clearEpochSeq = undefined;
       // Drop the previous session's chatlog immediately. Steering state is
       // reset too, and for a DIFFERENT reason: the queue revision is
       // per-process, so a new serve process numbers it from 1 again. A client
@@ -974,6 +1002,23 @@ void (async () => {
   // Unmount it first (a hot reload replaces the whole tree anyway, so no state
   // is lost that the HMR cycle was not already recreating).
   mountedApp?.unmount();
+  // ── /chat-debug route ──
+  // `?chat-debug` (or `#chat-debug`) mounts the delivery-debug page instead of
+  // the chat shell: the 50 anomalous-delivery cases from debug/chat-debug-cases
+  // replayed through the production pipeline. DEV-only, because it is a test
+  // surface over internal modules and would otherwise ship dead weight.
+  // Everything below this branch still runs the normal boot, so switching back
+  // to the chat is a URL edit, not a reload protocol.
+  if (
+    import.meta.env.DEV &&
+    (new URLSearchParams(location.search).has('chat-debug') || location.hash === '#chat-debug')
+  ) {
+    const { default: ChatDebug } = await import('./debug/ChatDebug.vue');
+    mountedApp = createApp(ChatDebug);
+    mountedApp.use(pinia);
+    mountedApp.mount('#app');
+    return;
+  }
   mountedApp = createApp(App, { state: store });
   mountedApp.use(pinia);
   mountedApp.mount('#app');

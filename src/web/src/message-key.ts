@@ -36,12 +36,30 @@ import type { ChatMessage } from './types';
  *          timestamp+label+index fallback that is unique within the list
  */
 export function messageKey(msg: ChatMessage, index: number): string {
+  // JOURNAL IDENTITY FIRST. `seq` is the transcript's single-writer, never
+  // reused record number, so two rows that both carry one are two DIFFERENT
+  // records and must never share a key; and a row without one is not the same
+  // record as a seq-carrying row with the same text.
+  //
+  // `id` cannot carry this: it is assigned by a counter SHARED between the
+  // optimistic echoes (main.ts sendInput) and the incoming rows (nextId in
+  // applyServerMessage), so a live echo and a journaled row legitimately hold
+  // the same number — the "Duplicate keys found" report, and a Vue render that
+  // reuses the wrong component. Prefixing keeps the two spaces apart while
+  // leaving both stable across a collapse-window shift.
+  if (typeof msg.seq === 'number' && Number.isFinite(msg.seq)) {
+    return `seq:${msg.seq}`;
+  }
+
   // Primary: the stable, window-independent message id. Live messages always
   // carry one (main.ts nextId()); history-loaded messages get one assigned in
   // fetchHistory when missing. This keeps the key constant across loadMore()
   // prepends / collapse-window shifts → Vue reuses the component + its state.
   if (typeof msg.id === 'number') {
-    return `id:${msg.id}`;
+    // An optimistic echo is a DIFFERENT row from any journaled row that later
+    // reuses its number: mark it so the two can coexist for the frame in which
+    // both are on screen (the echo is replaced moments later).
+    return msg.optimistic === true ? `echo:${msg.id}` : `id:${msg.id}`;
   }
   // Fallback: no stable id (history-loaded message predating the id scheme
   // with no assigned id). Use timestamp + label + index — the index tiebreaker

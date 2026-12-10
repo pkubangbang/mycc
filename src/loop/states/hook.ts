@@ -159,6 +159,19 @@ async function handlePlanScopeBrief(
   const briefCall = hookResult.calls.find((c) => c.function.name === 'brief');
   if (!briefCall || hookResult.blockedCalls.has(briefCall.id)) return null;
 
+  // ONLY a brief-only batch is answered here. HOOK-owned registration ends the
+  // round (returns COLLECT), so every OTHER call in the batch would have to be
+  // answered with a "Skipped" placeholder and would never execute — a plan-mode
+  // round of read_file + grep + brief lost its reads and greps, and the model
+  // had to re-issue them next round. Batching a status brief with real work is
+  // normal, so the work must win: leave the whole batch to the TOOL stage and
+  // skip the reflection for this turn.
+  //
+  // This mirrors blockedCalls (see the normal path below): a per-call hook
+  // decision affects that call only, never its batch mates.
+  const hasOtherCalls = chat.rawToolCalls.some((c) => c.id !== briefCall.id);
+  if (hasOtherCalls) return null;
+
   // ESC while planning: do not spend an LLM call the user just cancelled.
   if (agentIO.isNeglectedMode()) return null;
 
@@ -203,11 +216,15 @@ async function handlePlanScopeBrief(
 
   // Register the FULL turn here (assistant call + its result), exactly like the
   // crossroad branch below, so the loop skips this call: the tool never runs and
-  // TP parity holds (the round-trip is complete and last).
+  // TP parity holds (the round-trip is complete and last). Reaching this point
+  // means the batch was brief-only (guard above), so the loop below answers
+  // exactly one call — the brief — with the reflection as its result.
   triologue.agent(chat.assistantContent, chat.rawToolCalls as ToolCall[] | undefined, {
     reasoningContent: chat.assistantReasoningContent
   });
-  triologue.tool('brief', withPlanScopeNote(note), briefCall.id);
+  for (const call of chat.rawToolCalls as ToolCall[]) {
+    triologue.tool(call.function.name, withPlanScopeNote(note), call.id);
+  }
 
   // The `brief` TOOL never runs on this path (the turn is answered above), so
   // its own prints are skipped too. Print them here, in the tool's exact shape,

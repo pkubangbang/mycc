@@ -584,7 +584,10 @@ function fmtTime(at: number): string {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 6px 2px;
+  /* Aligned to the composer box's x-gutter (same variable the textarea, notice
+     bar and attachment bar use), so the chip strip sits flush with the input
+     box edges instead of hanging wider by the gutter. */
+  padding: 6px var(--composer-gutter);
   border-radius: 6px;
   font-size: 11px;
   line-height: 1.4;

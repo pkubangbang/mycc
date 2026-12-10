@@ -54,14 +54,46 @@ export function maxSeqOf(messages: readonly ChatMessage[]): number {
  * @returns the new array, or null when there is nothing to reconcile (the caller
  *          then appends normally)
  */
-export function reconcileOptimisticUserRow<T extends { type: string; optimistic?: boolean }>(
+export function reconcileOptimisticUserRow<T extends { type: string; optimistic?: boolean; content?: string }>(
   messages: readonly T[],
   incoming: T
 ): T[] | null {
   if (incoming.type !== 'user') return null;
   if (incoming.optimistic === true) return null; // an echo cannot reconcile an echo
-  const echoIndex = messages.findIndex((m) => m.optimistic === true);
-  if (echoIndex < 0) return null; // no pending echo — normal append
+  // MATCH BY CONTENT FIRST, THEN BY AGE. Journal order is NOT typing order: a
+  // steering note is journaled the moment it is submitted while the query that
+  // preceded it is journaled only at PROMPT, so the steer row arrives first. An
+  // oldest-first match therefore pairs it with the QUERY's echo, and the two
+  // bubbles swap their text until the second frame lands (the user sees their
+  // query replaced by the note). The echo whose text equals the incoming row is
+  // the one this row belongs to; oldest-first stays as the fallback for an echo
+  // whose text the projection rewrote.
+  const byContent = messages.findIndex((m) => m.optimistic === true && m.content === incoming.content);
+  const echoIndex = byContent >= 0 ? byContent : messages.findIndex((m) => m.optimistic === true);
+  if (echoIndex < 0) {
+    // NO OPTIMISTIC ECHO ON THIS PAGE (a second tab, or a page reloaded while
+    // the submission was in flight). The DURABLE copy is already on screen, so
+    // an incoming seq-less row repeating that text is a stale duplicate of a
+    // row whose identity the page already holds — DROP it. It must never
+    // replace the durable row: splicing a seq-carrying row out for a seq-less
+    // copy destroys the journal identity the snapshot merge, the in-store seq
+    // gate and the chatlog cache all depend on.
+    const seq = (incoming as unknown as { seq?: number }).seq;
+    if (typeof seq === 'number' || incoming.content === undefined) return null;
+    const dupOnScreen = messages.some(
+      (m) => m.type === 'user' && m.content === incoming.content && m.optimistic !== true
+    );
+    // DROP THE INCOMING ROW, KEEP THE ONE ON SCREEN. Returning a filtered list
+    // here deleted the DURABLE row along with the duplicate (one prompt, two
+    // bubbles became no bubbles). `null` is the module's "append normally"
+    // answer, so the caller must learn about a suppression differently: the
+    // caller is `reconcileOptimisticUserRow`'s only consumer, and it treats a
+    // non-null result as "the log is now this". Suppression therefore returns
+    // the CURRENT list unchanged, which is the same thing but keeps the
+    // identity: no row is added, nothing is removed.
+    if (!dupOnScreen) return null;
+    return [...messages];
+  }
   const next = [...messages];
   next.splice(echoIndex, 1, incoming);
   return next;

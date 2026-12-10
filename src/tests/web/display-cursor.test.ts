@@ -151,6 +151,24 @@ describe('reconcileOptimisticUserRow — the sender must not see their prompt tw
     expect(reconcileOptimisticUserRow(messages, journaled('from another browser', 7))).toBeNull();
   });
 
+  it('a seq-less duplicate of an already-rendered row is folded into it (no local echo on this page)', () => {
+    // A second tab, or a page that reloaded mid-submission, has no optimistic
+    // echo. A seq-less 'user' row repeating text already on screen is the same
+    // utterance arriving twice — the content fallback keeps one bubble.
+    const messages: Row[] = [{ type: 'user', content: 'same query', seq: 3 }, logRow('mid')];
+    const out = reconcileOptimisticUserRow(messages, { type: 'user', content: 'same query' });
+    expect(out).not.toBeNull();
+    expect(out).toHaveLength(2);
+    expect(out?.filter((m) => m.type === 'user')).toHaveLength(1);
+  });
+
+  it('a seq-carrying row is never folded by content (its seq identity is the caller gate)', () => {
+    // A user may legitimately repeat themselves: a durable row must always
+    // reach the log, even when the text matches an earlier submission.
+    const messages: Row[] = [{ type: 'user', content: 'again', seq: 3 }];
+    expect(reconcileOptimisticUserRow(messages, journaled('again', 9))).toBeNull();
+  });
+
   it('never reconciles on a non-user row (an assistant reply is not an echo)', () => {
     expect(reconcileOptimisticUserRow([echo('q')], { type: 'result', content: 'answer', seq: 4 })).toBeNull();
   });
