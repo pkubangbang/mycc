@@ -127,6 +127,14 @@ describe('handleStop: the tree guard file is live, its hold is advisory', () => 
     verdict({ id: g.id, hash: g.hash, held: false, ending: 'complete', completeness: { verdict: 'verified' } });
     expect(await handleStop(h.env, h.turn as never, chat)).not.toBe(AgentState.COLLECT);
     expect(h.briefs.filter((b) => b.includes('STOP state error'))).toHaveLength(0);
+    // A hold owned ONLY by the tree is silent on purpose: no SYSTEM note, no
+    // brief. The tree is advisory (its anyZero has no authority over a
+    // human-declared guard), so a tree hold must not surface as a hold to the
+    // agent or the user — the evaluator's release ends the turn as if the tree
+    // did not exist. Pinned here so "invisible" stays a decision, not an
+    // accident; see docs/loop/stop-guard-mental-model.md (Status section).
+    expect(h.notes).toHaveLength(0);
+    expect(h.briefs).toHaveLength(0);
   });
 
   it('creates the tree at the first STOP and advances exactly one round per STOP', async () => {

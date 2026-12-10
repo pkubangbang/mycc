@@ -5,6 +5,46 @@
 > this writing; the "proposed model" sections mark where the code does not yet
 > match the model.
 
+## Status: this commit ships the persistence + evaluation layer only
+
+The tree guard landed by `a424c271` persists, evaluates and reports; it does
+**not** decide. `handleStop` runs `evaluateTreeGuard()` first, then
+`checkPreventStop()`, and only `guardResult` can return COLLECT:
+
+| Tree result | Legacy LLM result | Actual behavior |
+|---|---|---|
+| hold | hold | COLLECT |
+| hold | release | STOP proceeds |
+| release (`anyZero`) | hold | COLLECT |
+| release (`anyZero`) | release | STOP proceeds |
+
+Two consequences follow, and both are deliberate for this layer:
+
+1. **`anyZero` has no authority.** A tree that reached its goal can still be
+   held by the evaluator. Authority over a *pinned* `preventStop` belongs to
+   the human who declared it (`todo_pinning` is the only release call), so the
+   tree may not release it — see the invariants below.
+2. **`anyZero` is currently unreachable in production.** The `tree_update`
+   writer round (section "Mock-up" below) is not implemented, so no LLM ever
+   stamps a node with a new `distance`. `applyRoundRepulsion` only *adds*
+   `+REPEL`, and the fresh root starts at `d = 1`: every node's distance grows
+   by one per STOP, and the evaluated `pick` has no consumer. The two
+   `release` rows above are therefore dead paths until the writer lands.
+
+The decision described in the rest of this document (recompute `anyZero` /
+argmin-`ed`, and let them own the gate) is the **proposed** model: sections
+that describe it state the target, not the shipped behavior. The remaining
+work and its ordering is tracked in the follow-up issue on the stop-guard
+writer — writer first (make `anyZero` reachable), then a reader (`/tree`),
+then the zero-guard arming path moved into the tree schema, and only then a
+`stopGuardAuthority` switch with a specified release valve.
+
+**Wording contract for this layer.** A commit message or PR body describing it
+must say *advisory* / *persistence + evaluation layer* and must NOT say
+"replacement", "owns the gate", or "deterministic replacement". The tree does
+not decide; `checkPreventStop` does. Claiming otherwise makes the document the
+only place where the promise matches the code.
+
 ## The analogy: buoyancy
 
 The stop-guard is to mycc what buoyancy is to a plane:
@@ -18,6 +58,10 @@ The stop-guard is to mycc what buoyancy is to a plane:
   turn alive.
 
 ## The decision: effective distance over per-node (distance, uncertainty)
+
+**Status note:** the paragraphs below describe the *proposed* decision. The
+shipped layer evaluates the tree and reports a direction, but the evaluator
+still owns the hold (see "Status" above).
 
 The guard's two decisions are computed by pure script over the decision tree,
 where **EVERY node carries its own `distance`**, and its `uncertainty` `u` is
