@@ -794,8 +794,22 @@ export function getApiProvider(): ProviderId {
  * The single place that answers "which model is this process talking to", so a
  * caller never has to compare provider ids to pick a getter.
  */
+/**
+ * Model label for an explicit provider id.
+ *
+ * Each provider names its own env var for the label (`OLLAMA_MODEL`,
+ * `DEEPSEEK_MODEL`, `UNSLOTH_MODEL`); the registry entry is the single place
+ * that answers which. A provider without an entry falls back to the Ollama
+ * label, matching {@link DEFAULT_PROVIDER_ID}.
+ */
+function getModelLabel(id: ProviderId): string {
+  const entry = getProviderEntry(id);
+  const envName = entry.hostEnv.startsWith('OLLAMA_') ? 'OLLAMA_MODEL' : `${entry.hostEnv.replace(/_HOST$/, '')}_MODEL`;
+  return process.env[envName] || process.env.OLLAMA_MODEL || 'glm-5:cloud';
+}
+
 export function getChatModel(): string {
-  return getApiProvider() === 'deepseek' ? getDeepSeekModel() : getOllamaModel();
+  return getModelLabel(getApiProvider());
 }
 
 /**

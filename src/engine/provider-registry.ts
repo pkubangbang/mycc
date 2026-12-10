@@ -126,6 +126,35 @@ export const PROVIDERS = {
       disabledHint:
         'Vision features are disabled (DEEPSEEK_VISION_MODEL=none). Set a DeepSeek vision model (e.g. DEEPSEEK_VISION_MODEL=deepseek-flash) to enable screen and read_picture tools.'
     }
+  },
+  unsloth: {
+    id: 'unsloth',
+    label: 'Unsloth',
+    hostEnv: 'UNSLOTH_HOST',
+    keyEnv: 'UNSLOTH_API_KEY',
+    // Studio's conventional local port. The docs also mention 8000 (Docker), so
+    // the host stays configurable rather than assumed.
+    defaultHost: 'http://127.0.0.1:8888',
+    visionEnv: 'UNSLOTH_VISION_MODEL',
+    // No default: an unset vision model reuses the loaded model (see
+    // unsloth.ts), so vision is only "off" when the user says none.
+    vision: { disableWord: 'none' },
+    troubleshooting: [
+      'Start Unsloth Studio in API mode (unsloth studio --api-only -H 127.0.0.1 -p 8888)',
+      'Create an API key in Studio → Settings → API and set UNSLOTH_API_KEY (prefix sk-unsloth-)',
+      'Load a model in Studio (or unsloth run --model <repo>:<QUANT>) before chatting'
+    ],
+    capabilities: {
+      // Studio accepts the tools schema together with a forced tool_choice,
+      // exactly as OpenAI documents.
+      toolsWithForcedChoice: true,
+      repairsRoleTransitions: true,
+      passesRawErrorsThrough: false
+    },
+    visionGuidance: {
+      disabledHint:
+        'Vision features are disabled (UNSLOTH_VISION_MODEL=none). Set a multimodal model name (or unset it to use the loaded model) to enable screen and read_picture tools.'
+    }
   }
 } as const satisfies Record<string, ProviderEntry>;
 

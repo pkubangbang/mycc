@@ -70,6 +70,10 @@ export const STRING_FLAGS: string[] = [
   'deepseek-api-key',
   'deepseek-model',
   'deepseek-vision-model',
+  'unsloth-host',
+  'unsloth-api-key',
+  'unsloth-model',
+  'unsloth-vision-model',
   'api-provider',
   'token-threshold',
   'editor',
@@ -192,6 +196,12 @@ export const ARG_ENV_MAP: Record<string, string> = {
   // The DeepSeek counterpart of OLLAMA_VISION_MODEL; used by the vision path
   // (screen / read_picture → imgDescribe) when API_PROVIDER=deepseek.
   'deepseek-vision-model': 'DEEPSEEK_VISION_MODEL',
+  // Unsloth Studio is OpenAI-compatible on a local port; the key is minted in
+  // Studio -> Settings -> API (prefix sk-unsloth-) and is REQUIRED.
+  'unsloth-host': 'UNSLOTH_HOST',
+  'unsloth-api-key': 'UNSLOTH_API_KEY',
+  'unsloth-model': 'UNSLOTH_MODEL',
+  'unsloth-vision-model': 'UNSLOTH_VISION_MODEL',
   'api-provider': 'API_PROVIDER',
   'token-threshold': 'TOKEN_THRESHOLD',
   editor: 'EDITOR',
