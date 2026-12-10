@@ -94,10 +94,26 @@ describe('builtInTools registry', () => {
     }
   });
 
+  it('lists exactly one builtInTools entry per imported tool source', () => {
+    // Guards the gap left by the two file-level tests above: a source can be
+    // imported by registry.ts yet never placed in the builtInTools array
+    // (dead import), which no other test would catch.
+    expect(builtInTools.length, 'imported sources vs builtInTools entries').toBe(registrySources().size);
+  });
+
   it('registers every tool source file in src/tools/', () => {
     const registered = new Set(registrySources());
     const onDisk = fs.readdirSync(TOOLS_DIR).filter((f) => f.endsWith('.ts') && !NON_TOOL_FILES.has(f));
     const unregistered = onDisk.filter((f) => !registered.has(f));
     expect(unregistered, 'tool files missing from builtInTools').toEqual([]);
+  });
+
+  it('has no grep or glob tool — content search is a bash command', () => {
+    // `src/tools/grep.ts` was deleted to free a schema slot; rg inside `bash`
+    // is the search path and is described by the [System - Search] note. A
+    // re-added entry would silently duplicate that guidance.
+    const names = builtInTools.map((t) => t.name);
+    expect(names).not.toContain('grep');
+    expect(names).not.toContain('glob');
   });
 });

@@ -421,7 +421,7 @@ export async function main(): Promise<void> {
         {
           role: 'user',
           content:
-            '[System] No mindmap found. The recall tool will not work without a mindmap, so do NOT use it. Rely on the README.md project context (if provided) and normal exploration (read_file, grep, bash) to understand the project.'
+            '[System] No mindmap found. The recall tool will not work without a mindmap, so do NOT use it. Rely on the README.md project context (if provided) and normal exploration (read_file, bash with rg, web_search, web_fetch) to understand the project.'
         },
         {
           role: 'assistant',

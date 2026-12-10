@@ -65,6 +65,11 @@ export const PATH_TOOL_LABELS: ReadonlySet<string> = new Set([
   'img_describe',
   'write',
   'edit',
+  // Kept as a LEGACY RENDER KEY, not as a claim that the `grep` tool still
+  // exists (it was removed from builtInTools in 0158e324). Journal replay
+  // still serves old transcripts whose bubbles carry label:'grep' with a raw
+  // path in `content`; dropping the key would flip those historical bubbles
+  // back to stock markdown, where `\.` is eaten and the path renders wrong.
   'grep',
   'glob',
   'bash',

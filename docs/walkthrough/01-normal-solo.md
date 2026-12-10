@@ -140,7 +140,7 @@ Each tool execution is wrapped in `escAware` — if the user presses ESC, remain
 
 ### Confusion Scoring
 After each tool result, the confusion index is updated:
-- **Exploration**: Using `read_file`, `grep`, `web_search` → no change
+- **Exploration**: Using `read_file`, `web_search`, `recall` → no change
 - **Action**: Using `write_file`, `edit_file`, `bash` → -1 if new, +1 if repeated
 - **Error**: Tool returns error → +2
 

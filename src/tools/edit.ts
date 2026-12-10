@@ -123,9 +123,9 @@ export const editTool: ToolDefinition = {
         // with a guessed character that differs from the actual bytes on disk.
         const replacementCount = countReplacementChars(normalizedContent);
         if (replacementCount > 0) {
-          return `Error: Text not found in ${filePath}. This file contains ${replacementCount} replacement character${replacementCount > 1 ? 's' : ''} (U+FFFD) from encoding corruption — your old_text may differ from the actual bytes on lines with these characters. Use grep to find exact text, or use ASCII-only anchors that avoid corrupted lines.`;
+          return `Error: Text not found in ${filePath}. This file contains ${replacementCount} replacement character${replacementCount > 1 ? 's' : ''} (U+FFFD) from encoding corruption — your old_text may differ from the actual bytes on lines with these characters. Use rg -n <pattern> via bash to find the exact text, or use ASCII-only anchors that avoid corrupted lines.`;
         }
-        return `Error: Text not found in ${filePath}. Check for invisible characters, trailing whitespace, or line ending differences. Use grep to find the exact text: grep -n "your text" ${filePath}`;
+        return `Error: Text not found in ${filePath}. Check for invisible characters, trailing whitespace, or line ending differences. Use rg -n via bash to find the exact text: rg -n "your text" ${filePath}`;
       }
 
       // Count occurrences on normalized content

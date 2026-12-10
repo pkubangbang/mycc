@@ -218,7 +218,7 @@ message is a JSON object.
 
 ```json
 { "type": "result", "content": "Done. Fixed the bug in …" }
-{ "type": "log", "content": "Running: grep -r foo src/" }
+{ "type": "log", "content": "Running: rg -n foo src/" }
 { "type": "prompt", "content": "" }
 { "type": "prompt", "content": "Retry? [Y/n]" }
 ```

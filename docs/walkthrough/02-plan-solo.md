@@ -106,7 +106,7 @@ The LLM receives the plan mode system prompt and adapts its behavior.
 Instead of writing code, the LLM focuses on exploration:
 
 1. **Reads files** with `read_file` to understand existing code
-2. **Searches** with `grep` for patterns and references
+2. **Searches** with `bash` + `rg` for patterns and references
 3. **Explores** the mindmap with `recall` for project knowledge
 4. **Searches the web** with `web_search` for documentation
 5. **Creates todos** with `todo_create` to track planning items
@@ -182,7 +182,7 @@ Tool execution in plan mode is straightforward — only read-only tools succeed.
 read_file({ path: "src/math.ts" })
 
 // Searching — works
-grep({ pattern: "fibonacci" })
+bash({ command: "rg -n fibonacci src --glob '!**/node_modules/**'", intent: "FIND SOURCE pattern=fibonacci TO locate references" })
 
 // Knowledge — works
 recall({ path: "/" })
@@ -216,7 +216,7 @@ bash({ command: "npm install lodash", intent: "INSTALL DEPENDENCY TO add lodash"
 
 The TOOL state also contributes to confusion scoring:
 
-- **Exploration tools** (`read_file`, `grep`, `web_search`, etc.): No change to confusion
+- **Exploration tools** (`read_file`, `web_search`, `recall`, etc.): No change to confusion
 - **Action tools** (`todo_create`, `issue_create`, etc.): Reduce confusion (progress being made)
 - **Repetition**: Same tool repeatedly → +1 confusion
 - **Errors**: Tool returns error → +2 confusion
@@ -279,7 +279,7 @@ plan >> I need to add a fibonacci function. Let me explore first.
 plan >> read_file({ path: "src/math.ts" })
 [System reads the file]
 
-plan >> grep({ pattern: "fibonacci" })
+plan >> bash({ command: "rg -n fibonacci src --glob '!**/node_modules/**'", intent: "FIND SOURCE pattern=fibonacci TO locate references" })
 [System searches — no results]
 
 plan >> Let me check the project structure.

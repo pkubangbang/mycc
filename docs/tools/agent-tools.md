@@ -51,7 +51,7 @@ interface ToolDefinition {
 - Tools with `['child']` only available to teammate agents (e.g., `question`)
 
 **Summary:**
-- **Lead (main)**: All 49 built-in tools except `question` (child-only)
+- **Lead (main)**: All 47 built-in tools except `question` (child-only)
 - **Teammate (child)**: Cannot use `broadcast`, `tm_create`, `tm_remove`, `tm_await`, `hand_over`, `plan_on`, `plan_off`, `peer_list`, `peer_connect`, `peer_disconnect`, `todo_pinning`, `mycc_title`, `read_read`. `question` is child-only. (`git_commit` IS available to teammates — it is `['main', 'child']`.)
 
 ---
@@ -178,42 +178,18 @@ interface ToolDefinition {
 
 ---
 
-### grep (REMOVED — use `bash`)
+### Searching (no `grep` tool — use `bash`)
 
-**Status**: no longer a built-in tool. `grep` was removed from `builtInTools` to free a schema slot; `src/tools/grep.ts` is deleted, and `src/utils/grep-search.ts` remains as a library used by the mindmap explorer agent.
-
-**Alternative**: search through `bash`, in this order of preference:
+There is no search tool in the agent toolset: no `grep` entry in `builtInTools`, no schema, no scope. Search is a `bash` job, in this order of preference:
 
 - `rg -n "pattern" src --glob "*.ts" --glob "!**/node_modules/**"` — ripgrep, fastest, respects `.gitignore`
 - `rg --files | rg pattern` or `git ls-files | rg pattern` — locate a file by path
 - `grep -rn --exclude-dir=node_modules pattern .` (Unix) / `Get-ChildItem -Recurse -File | Select-String pattern` (Windows, bounded with `-Depth` and a `node_modules` filter)
 - `read_file` when the target lives outside the workspace — it raises the external-path grant prompt that a bash search would skip
 
-The agent learns this from the `[System - Search]` project-context populator (`buildToolAlternativesMessages()` in `src/loop/prompt-populators.ts`), registered for both the lead and teammates. It PROBES the machine (`spawnSync` on `rg --version`, then `git --version`, cached per process) and emits a single sentence naming the best search tool available here — `rg` when installed, `git ls-files` + `Select-String`/`grep` (bounded to 100 lines) when only git is, `read_file` when neither is — instead of a fallback catalogue.
+`src/utils/grep-search.ts` remains as a library, and its only caller is the mindmap Explorer Agent (`src/mindmap/explorer-agent.ts`), which exposes a private `grep` tool to itself — not part of the agent toolset.
 
-
-**Scope**: `['main', 'child']`
-
-**Description**: Search for a pattern in files. Automatically excludes `node_modules` and respects `.gitignore` when using ripgrep. Searching a directory outside the workspace requires user grant (session-scoped).
-
-**Parameters**:
-| Name | Type | Required | Description |
-|------|------|----------|-------------|
-| pattern | string | yes | The search pattern (regex compatible) |
-| path | string | no | Directory to search (default: workspace root) |
-| include | string | no | File glob pattern to include (e.g., `*.ts`) |
-| exclude | string | no | File glob pattern to exclude (e.g., `*.min.js`) |
-| maxResults | number | no | Maximum results to return (default: 200, max: 500) |
-
-**Behavior**:
-- Hierarchical fallback: native `rg` → ripgrep WASM → system grep/PowerShell
-- If output exceeds 20,000 chars, summarizes via LLM
-- External directory search requires session-scoped grant
-
-**Example**:
-```json
-{ "pattern": "ToolDefinition", "include": "*.ts" }
-```
+The agent learns the replacement from the `[System - Search]` project-context populator (`buildToolAlternativesMessages()` in `src/loop/prompt-populators.ts`), registered for both the lead and teammates. It PROBES the machine (`spawnSync` on `rg --version`, then `git --version`, cached per process) and emits a single sentence naming the best search tool available here — `rg` when installed, `git ls-files` + `Select-String`/`grep` (bounded to 100 lines) when only git is, `read_file` when neither is.
 
 ---
 

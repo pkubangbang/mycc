@@ -35,7 +35,7 @@ describe('backslashPolicy', () => {
   });
 
   it('goes verbatim for path-bearing tool messages', () => {
-    for (const label of ['read', 'write', 'edit', 'grep', 'bash', 'bg_create']) {
+    for (const label of ['read', 'write', 'edit', 'bash', 'bg_create']) {
       for (const type of ['log', 'warn', 'error']) {
         expect(backslashPolicy({ type, label })).toBe('verbatim');
       }
@@ -70,7 +70,17 @@ describe('backslashPolicy', () => {
   });
 
   it('covers every file/shell tool the brief emits', () => {
-    for (const label of ['read', 'write', 'edit', 'grep']) {
+    for (const label of ['read', 'write', 'edit']) {
+      expect(PATH_TOOL_LABELS.has(label)).toBe(true);
+    }
+  });
+
+  it('keeps the removed grep/glob labels renderable for replayed transcripts', () => {
+    // There is no `grep` (or `glob`) tool in builtInTools — search is a bash
+    // command. The labels survive ONLY so a journal replay of a pre-removal
+    // session still renders its raw path verbatim instead of showing the
+    // `mycc.mycc` corruption.
+    for (const label of ['grep', 'glob']) {
       expect(PATH_TOOL_LABELS.has(label)).toBe(true);
     }
   });

@@ -43,7 +43,7 @@ These guards prevent false triggers from:
 - **Plan-mode confidence** ("confident about my plan" is not task completion)
 - **Defensive confusion gaming** (confidence=10 reduces confusion index by 2; the LLM may use it just to lower confusion)
 - **Premature optimism** (reporting confidence=10 after 1-2 calls)
-- **Read-only sessions** (only read/grep/recall used — nothing to summarize)
+- **Read-only sessions** (only read/search/recall used — nothing to summarize)
 
 > **Why session-scoped, not turn-scoped:** the confidence=10 brief that marks
 > task completion often happens in a turn with NO work tools (e.g. a turn that

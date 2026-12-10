@@ -106,7 +106,7 @@ LLM 收到计划模式的系统提示词后，调整了自己的行为。
 LLM 不写代码，而是专注于探索：
 
 1. **读取文件** 使用 `read_file` 理解现有代码
-2. **搜索** 使用 `grep` 查找模式和引用
+2. **搜索** 使用 `bash` + `rg` 查找模式和引用
 3. **探索** mindmap 使用 `recall` 获取项目知识
 4. **搜索网络** 使用 `web_search` 查找文档
 5. **创建 todo** 使用 `todo_create` 跟踪规划项
@@ -182,7 +182,7 @@ if (mode === 'plan') {
 read_file({ path: "src/math.ts" })
 
 // 搜索——工作
-grep({ pattern: "fibonacci" })
+bash({ command: "rg -n fibonacci src --glob '!**/node_modules/**'", intent: "FIND SOURCE pattern=fibonacci TO locate references" })
 
 // 知识——工作
 recall({ path: "/" })
@@ -216,7 +216,7 @@ bash({ command: "npm install lodash", intent: "INSTALL DEPENDENCY TO add lodash"
 
 TOOL 状态也会贡献困惑评分：
 
-- **探索工具**（`read_file`、`grep`、`web_search` 等）：困惑值不变
+- **探索工具**（`read_file`、`web_search`、`recall` 等）：困惑值不变
 - **行动工具**（`todo_create`、`issue_create` 等）：减少困惑（有进展）
 - **重复操作**：反复使用同一工具 → +1 困惑
 - **错误**：工具返回错误 → +2 困惑
@@ -279,7 +279,7 @@ plan >> 我需要添加一个斐波那契函数。让我先探索一下。
 plan >> read_file({ path: "src/math.ts" })
 [系统读取文件]
 
-plan >> grep({ pattern: "fibonacci" })
+plan >> bash({ command: "rg -n fibonacci src --glob '!**/node_modules/**'", intent: "FIND SOURCE pattern=fibonacci TO locate references" })
 [系统搜索——没有结果]
 
 plan >> 让我看看项目结构。

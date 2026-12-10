@@ -25,7 +25,7 @@ across 28 templates — that is the baseline to improve against.
 - The current template inventory. Enumerate every callsite:
 
 ```powershell
-# All note() callsites in src/ (excludes node_modules via the grep tool)
+# All note() callsites in src/ (excludes node_modules via --glob)
 Select-String -Path src/**/*.ts -Pattern '\.note\(' | Where-Object { $_.Path -notmatch 'node_modules' }
 ```
 

@@ -87,7 +87,7 @@ Rules:
 This ensures that:
 - Same tool + same args → near-identical embedding → high similarity
 - Same tool + different but related args → similar embedding → moderate similarity
-- Different tools with same intent (e.g., `read_file` + `grep` for the same topic) → similar embedding
+- Different tools with same intent (e.g., `read_file` + `bash` for the same topic) → similar embedding
 
 #### Similarity Detection Algorithm
 

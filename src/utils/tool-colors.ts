@@ -58,6 +58,9 @@ const TOOL_COLORS: Record<string, (text: string) => string> = {
   edit_file: chalk.magenta,
 
   // Search / Web
+  // `grep:` is a LEGACY LABEL KEY, not a live tool: a replay of a pre-0158e324
+  // transcript can still call brief('…','grep',…) and would otherwise fall back
+  // to _default (white).
   grep: chalk.cyanBright,
   web_search: chalk.cyanBright,
   web_fetch: chalk.cyanBright,
