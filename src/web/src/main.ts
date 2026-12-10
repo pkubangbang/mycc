@@ -32,7 +32,7 @@ import type { DispatchState } from './message-dispatch';
 import { registerDebugSeam } from './debug';
 import { ensureHighlighterReady } from './highlight';
 import { useChatStore } from './stores/chat-store';
-import { maxSeqOf, advanceCursor, adoptSnapshot, isAlreadyRendered, withoutClearedRows } from './display-cursor';
+import { maxSeqOf, advanceCursor, adoptHistorySnapshot, isAlreadyRendered, withoutClearedRows } from './display-cursor';
 import {
   FrameRing,
   recordFrame,
@@ -237,7 +237,13 @@ function persistChatlog(): void {
   if (!key) return;
   // Slice to snapshot the current arrays — the I/O is async and the store
   // may keep mutating; we want to persist the state AT this call site.
-  const messages = store.messages.slice();
+  // Optimistic echoes are page-owned, not history: they carry no journal seq
+  // and exist only until the journal replaces them (reconcileOptimisticUserRow).
+  // Persisting one would hydrate a lost send back on every reload and keep it
+  // in the cache forever. `adoptHistorySnapshot` already dropped every
+  // not-yet-journaled echo from the store; this filter is the second line of
+  // defence for a send that happens between the adoption and this write.
+  const messages = store.messages.filter((m) => m.optimistic !== true);
   const teammateMessages = store.teammateMessages.slice();
   // Chain this write after the previous one. `.catch(() => {})` on the
   // predecessor guarantees a prior failure can never reject this chain.
@@ -467,26 +473,34 @@ async function fetchHistory(): Promise<boolean> {
     // MONOTONIC advance, never a bare assignment: a frame we already rendered
     // before this snapshot must still count as rendered afterwards.
     lastRenderedSeq = advanceCursor(lastRenderedSeq, snapshotMax);
-    // Split teammate messages from the main chat log by the @-prefix label
-    // convention. Teammate messages (@name/tool) go to teammateMessages for
-    // the accordion UI; everything else stays in messages. See the
-    // "@-prefix teammate label convention" section in MYCC.md.
-    const teammateMsgs = snapshotRows.filter((m) => m.label?.startsWith('@'));
-    // THE MAIN LOG: adopt the snapshot through production's one decision —
-    // filter the clear out of BOTH sides, then merge the live tail. Filtering
-    // the LIVE side is what kills the hydration BLOCKER: a page that never saw
-    // the `clear-history` frame holds the pre-clear conversation in
-    // `store.messages`, and otherwise it would be re-appended as "the live
-    // tail" and persisted back to the cache. See adoptSnapshot().
+    // TEAMMATE SPLIT + ADOPTION ARE ONE DECISION for both surfaces.
     //
-    // ONE SURFACE PER ROW: the teammate rows are extracted above, so the main
-    // log must adopt the body WITHOUT them. Passing the unfiltered body rendered
-    // every '@' line twice after a reload (ChatLog shows any labelled row, and
+    // The body is split by the @-prefix label convention: teammate rows
+    // (@name/tool) belong to the accordion, everything else to the chat log. ONE
+    // SURFACE PER ROW: the main log must adopt the body WITHOUT them, or every
+    // '@' line renders twice after a reload (ChatLog shows any labelled row and
     // TeammateCard shows the same row from teammateMessages) while the live path
     // routes it to the accordion only.
-    const mainRows = visible.filter((m) => !m.label?.startsWith('@'));
-    store.messages.splice(0, store.messages.length, ...adoptSnapshot(mainRows, store.messages, boundary));
-    store.teammateMessages.splice(0, store.teammateMessages.length, ...teammateMsgs);
+    //
+    // Both surfaces then go through adoptHistorySnapshot — the same function the
+    // debug harness replays. Before this, the main log adopted through
+    // adoptSnapshot while the accordion was replaced wholesale: a teammate frame
+    // arriving during the ws.onopen re-fetch was spliced away, and the clear
+    // boundary was never applied to its live side. Filtering the LIVE side of the
+    // main log is what kills the hydration BLOCKER (a page that never saw the
+    // `clear-history` frame holds the pre-clear conversation, which would be
+    // re-appended as "the live tail" and persisted back to the cache).
+    const adopted = adoptHistorySnapshot({
+      bodyMain: visible.filter((m) => !m.label?.startsWith('@')),
+      bodyTeam: snapshotRows.filter((m) => m.label?.startsWith('@')),
+      liveMain: store.messages,
+      liveTeam: store.teammateMessages,
+      boundarySeq: boundary
+    });
+    // In-place splice, not re-assignment: `store.messages` is a reactive array
+    // other modules (chatlog-cache, dump) hold references to.
+    store.messages.splice(0, store.messages.length, ...adopted.messages);
+    store.teammateMessages.splice(0, store.teammateMessages.length, ...adopted.teammateMessages);
     // Bump the history revision so the ChatLog collapse watcher resets its
     // x/t/trackingTail window — a 200 is an AUTHORITATIVE replacement, and
     // the new history may have the same filtered length as the old (e.g. the
@@ -516,21 +530,6 @@ async function fetchHistory(): Promise<boolean> {
     // server's version of the same user input is in the snapshot; a lost
     // optimistic message is correctly absent).
     if (etag) lastHistoryEtag = etag;
-    // KEEP THE PENDING ECHO ACROSS A 200. `adoptSnapshot` drops every live row
-    // without a seq (a row the server cannot position is not the snapshot's to
-    // keep), and since the `input` frame no longer echoes, the sender's own
-    // bubble is the ONLY copy until the journal catches up one turn later. A
-    // 200 that lands in that window (historyDirty forces one after a reconnect)
-    // would therefore erase the line the user just sent — it came back at the
-    // tail later, or never. Re-appending the optimistic rows restores them at
-    // the end, which is exactly where a not-yet-journaled submission belongs;
-    // the journaled row then replaces it in place (reconcileOptimisticUserRow).
-    for (const echo of store.messages.filter((m) => m.optimistic === true)) {
-      store.messages.splice(
-        store.messages.findIndex((m) => m === echo),
-        1
-      );
-    }
     historyDirty = false;
     // Persist the authoritative snapshot to the cache so the next lock-screen
     // wake hydrates from it. Only on a 200 (we returned early on 304 above,

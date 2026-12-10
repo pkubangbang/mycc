@@ -5,7 +5,9 @@
  * replayed by feeding its steps to the SAME functions the live WebUI uses:
  *
  *   frame    → applyServerMessage(store, msg, ctx)      (message-dispatch.ts)
- *   snapshot → adoptSnapshot(body, live, boundary)      (display-cursor.ts)
+ *   snapshot → adoptHistorySnapshot(body, live, boundary) (display-cursor.ts)
+ *              (one call for both surfaces: dedupe by seq, merge by identity,
+ *              apply the clear boundary, re-attach pending echoes)
  *              + re-adopt the merged list into the store, dropping the local
  *              optimistic echoes the server has now superseded
  *   echo     → the optimistic push of sendInput (main.ts): a `user` row with
@@ -23,7 +25,7 @@
 
 import type { ChatMessage } from '../types';
 import { applyServerMessage, type DispatchContext, type DispatchState } from '../message-dispatch';
-import { adoptSnapshot, advanceCursor, isAlreadyRendered, withoutClearedRows } from '../display-cursor';
+import { adoptHistorySnapshot, advanceCursor, isAlreadyRendered } from '../display-cursor';
 import { messageKey } from '../message-key';
 import type { DebugCase, Step } from './chat-debug-cases';
 
@@ -100,9 +102,8 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
       const boundary = step.clearBoundarySeq ?? 0;
       // PRODUCTION-ORDERED ADOPTION. A /history body is read into a fresh list
       // and every row gets an id before adoption (main.ts assigns one to each
-      // projected row), the main log is adopted with `mergeSnapshot`, and the
-      // accordion is REPLACED wholesale — main.ts never merges the teammate
-      // log against a live tail.
+      // projected row), then BOTH surfaces go through `adoptHistorySnapshot`
+      // — the same single call main.ts makes, so the harness cannot drift.
       //
       // THE COPY IS LOAD-BEARING. Cases are generated from shared ChatMessage
       // objects, and applyServerMessage/insertRow MUTATE `msg.id`. Adopting the
@@ -113,47 +114,54 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
         const copy: ChatMessage = { ...r, id: ctx.nextId() };
         return copy;
       });
-      // fetchHistory's body filters (main.ts): a state frame is never a row.
-      const chatRows = body.filter((r) => r.type !== 'steer-state' && r.type !== 'question-state' && !r.synthetic);
-
-      const bodyMain = chatRows.filter((r) => !r.label?.startsWith('@'));
-      const bodyTeam = chatRows.filter((r) => r.label?.startsWith('@'));
-
-      // A body must not render one record twice: `mergeSnapshot` dedupes the
-      // overlap between body and live tail, but a duplicate INSIDE the body
-      // reaches the store twice. The contract (c25, r158–r162) is one row per
-      // journal seq, so the body is deduped by seq before adoption.
-      const dedupeBySeq = (rows: readonly ChatMessage[]): ChatMessage[] => {
-        const seen = new Set<number>();
-        const out: ChatMessage[] = [];
-        for (const r of rows) {
-          if (typeof r.seq === 'number') {
-            if (seen.has(r.seq)) continue;
-            seen.add(r.seq);
-          }
-          out.push(r);
-        }
-        return out;
-      };
+      // PRODUCTION'S BODY FILTERS, clause for clause (main.ts fetchHistory): an
+      // empty prompt is a "waiting for input" signal, a steer-state belongs in
+      // the buffer bar, a file row is transport chatter, and a synthetic row is
+      // machine-originated. A harness with its own set renders rows the browser
+      // hides — and hides nothing the browser shows only if the sets are equal.
+      const chatRows = body.filter(
+        (r) =>
+          !(r.type === 'prompt' && !r.content) &&
+          r.type !== 'steer-state' &&
+          r.type !== 'file-upload' &&
+          r.type !== 'file-flush' &&
+          !r.synthetic
+      );
+      // The ADOPTION takes the body the server sent, exactly like main.ts: the
+      // clear boundary is applied INSIDE adoptHistorySnapshot (to both the body
+      // and the live side), so pre-filtering here would apply it twice and, worse,
+      // would hand the boundary rule to the harness instead of the function under
+      // test.
+      const snapshotRows = chatRows;
 
       // THE ONE decision fetchHistory makes, taken from display-cursor so the
-      // page and the test drive the production function, not a lookalike.
-      const merged = adoptSnapshot(dedupeBySeq(bodyMain), state.messages, boundary);
-      state.messages.splice(0, state.messages.length, ...merged);
+      // page and the test drive the production function, not a lookalike. It
+      // dedupes each body by seq, merges it against the live tail by identity,
+      // applies the clear boundary to BOTH surfaces, and re-attaches the
+      // page-owned optimistic echoes at the tail (a not-yet-journaled send is
+      // not the snapshot's to erase).
+      const adopted = adoptHistorySnapshot({
+        bodyMain: snapshotRows.filter((r) => !r.label?.startsWith('@')),
+        bodyTeam: snapshotRows.filter((r) => r.label?.startsWith('@')),
+        liveMain: state.messages,
+        liveTeam: state.teammateMessages,
+        boundarySeq: boundary
+      });
+      state.messages.splice(0, state.messages.length, ...adopted.messages);
       // THE WATERMARK COMES FROM THE BODY THE SERVER SENT, NOT FROM THE ROWS
-      // THAT SURVIVED FILTERING. main.ts advances with
-      // `maxSeqOf(snapshotRows)` over the body it read; deriving it from the
-      // adopted rows instead loses the whole cut range when a body lies
-      // entirely below its own `clearBoundarySeq` (nothing survives, the mark
-      // stays 0) — and every replayed pre-clear frame then resurrects the rows
-      // the user cleared.
+      // THAT SURVIVED FILTERING. main.ts advances with `maxSeqOf(snapshotRows)`
+      // over the body it read — NOT the body with the last /clear already cut
+      // out. Deriving it from the adopted rows (or from a pre-cut body) loses the
+      // whole cut range when a body lies entirely below its own
+      // `clearBoundarySeq`: the mark stays 0, and every replayed pre-clear frame
+      // then resurrects the rows the user cleared.
       for (const r of body) {
         if (typeof r.seq === 'number') cursor.value = advanceCursor(cursor.value, r.seq);
       }
-      // The accordion adopts the body the same way, by identity: a teammate row
-      // the body restates is the row already on screen, not a second line.
-      const teamMerged = adoptSnapshot(dedupeBySeq(bodyTeam), state.teammateMessages, boundary);
-      state.teammateMessages.splice(0, state.teammateMessages.length, ...teamMerged);
+      // The accordion takes the SAME ad hoc decision (already merged by
+      // adoptHistorySnapshot, by identity): a teammate row the body restates
+      // is the row already on screen, not a second line.
+      state.teammateMessages.splice(0, state.teammateMessages.length, ...adopted.teammateMessages);
       return;
     }
     case 'clear': {

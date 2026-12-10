@@ -17,6 +17,7 @@
  */
 
 import type { ChatMessage } from './types';
+import { normalizeSubmittedText, sameSubmittedText } from './submitted-text';
 
 /**
  * Highest journal `seq` in a row set, or 0 when none carry one.
@@ -274,4 +275,142 @@ export function mergeSnapshot<T extends { seq?: number }>(snapshot: readonly T[]
     return true;
   });
   return [...snapshot, ...outran];
+}
+
+/**
+ * Collapse rows that share a journal `seq` — including a duplicate INSIDE one
+ * body. {@link mergeSnapshot} removes the body-versus-live overlap; it cannot
+ * help when the body itself repeats a record (a corrupt read), which would
+ * render the same bubble twice. The FIRST occurrence wins: the projection is a
+ * pure function of each record, so both copies are the same row.
+ *
+ * Rows without a `seq` carry no identity and are all kept, in order.
+ */
+export function dedupeBySeq<T extends { seq?: number }>(rows: readonly T[]): T[] {
+  const seen = new Set<number>();
+  const out: T[] = [];
+  for (const r of rows) {
+    const seq = r.seq;
+    if (typeof seq === 'number' && Number.isFinite(seq)) {
+      if (seen.has(seq)) continue;
+      seen.add(seq);
+    }
+    out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Re-attach the PAGE-OWNED rows a snapshot cannot represent.
+ *
+ * `mergeSnapshot` drops every seq-less live row ("no seq ⇒ not mine to keep"),
+ * which is right for the merge but wrong for the caller that owns one: the
+ * sender's optimistic echo has no journal identity until the server broadcasts
+ * the journaled row, so a /history 200 landing in that window would erase the
+ * line the user just sent.
+ *
+ * DROP RULE — ONE ECHO PER DURABLE ROW, counted. An echo is represented when the
+ * adopted rows already carry a non-optimistic `user` row with the same submitted
+ * text AND fewer echoes of that text than those rows: a repeated submission
+ * ("did it work?") must keep its own echo, otherwise the pending second send is
+ * consumed by the first send's durable row and vanishes. The text comparison is
+ * projection-aware ({@link sameSubmittedText}): the server strips ANSI and the
+ * registered end keywords, so a raw echo never equals its journaled row.
+ *
+ * CLEAR RULE: a `/clear` that came AFTER the echo was typed takes the echo with
+ * the conversation it belonged to; a clear issued before typing must not swallow
+ * the new send (see {@link horizonOfEchoes}).
+ *
+ * Everything still pending is appended at the tail, in send order, which is where
+ * a not-yet-journaled submission belongs.
+ */
+export function reattachPendingEchoes<
+  T extends { type?: string; content?: string; optimistic?: boolean; seq?: number }
+>(adopted: readonly T[], pending: readonly T[], boundarySeq = 0, echoHorizonSeq = 0): T[] {
+  if (boundarySeq > 0 && boundarySeq >= echoHorizonSeq) return [...adopted];
+  const durableByText = new Map<string, number>();
+  for (const row of adopted) {
+    if (row.type !== 'user' || row.optimistic === true || row.content === undefined) continue;
+    const key = normalizeSubmittedText(row.content);
+    durableByText.set(key, (durableByText.get(key) ?? 0) + 1);
+  }
+  const out = [...adopted];
+  for (const echo of pending) {
+    if (echo.content === undefined) {
+      out.push(echo);
+      continue;
+    }
+    const key = normalizeSubmittedText(echo.content);
+    const remaining = durableByText.get(key) ?? 0;
+    if (remaining > 0) {
+      durableByText.set(key, remaining - 1);
+      continue;
+    }
+    out.push(echo);
+  }
+  return out;
+}
+
+/**
+ * The journal `seq` the page had rendered when its OLDEST pending echo was
+ * pushed.
+ *
+ * An echo has no seq of its own, so this is the only datum a later adoption can
+ * use to decide whether a `/clear` came AFTER the submission (and must take the
+ * echo with the conversation) or BEFORE it (and must leave the new send alone).
+ * A clear that came before typing must not swallow the new send, so the horizon
+ * is the OLDEST echo's: `boundarySeq >= horizon` means the clear covered it.
+ */
+export function horizonOfEchoes<T extends { seq?: number }>(echoes: readonly T[]): number {
+  if (echoes.length === 0) return 0;
+  let horizon = Number.POSITIVE_INFINITY;
+  for (const echo of echoes) {
+    const seq = typeof echo.seq === 'number' && Number.isFinite(echo.seq) ? echo.seq : 0;
+    if (seq < horizon) horizon = seq;
+  }
+  return Number.isFinite(horizon) ? horizon : 0;
+}
+
+/**
+ * THE ONE DECISION a `/history` 200 makes — for BOTH rendered surfaces.
+ *
+ * `fetchHistory` used to take this decision inline for the main log and replace
+ * the teammate accordion wholesale. The accordion therefore had no live-tail
+ * merge (a teammate frame arriving during the `ws.onopen` re-fetch was spliced
+ * away) and no clear-boundary filter on its live side. The debug harness, which
+ * had to replay "production", grew its OWN version.
+ *
+ * Main log: dedupe the body by seq, merge it against the live tail by identity
+ * (the server's copy wins for a shared seq), then re-attach the page-owned
+ * optimistic echoes the merge cannot represent. The clear boundary is applied
+ * by {@link adoptSnapshot} to the body AND the live side, and again to the
+ * echoes via their horizon (see {@link reattachPendingEchoes}).
+ *
+ * Teammate accordion: the same two steps plus its own live tail. A teammate
+ * frame that arrived DURING the ws.onopen re-fetch is a legitimate tail row, not
+ * something a snapshot may splice away.
+ */
+export function adoptHistorySnapshot<
+  T extends { type?: string; content?: string; seq?: number; optimistic?: boolean }
+>(input: {
+  bodyMain: readonly T[];
+  bodyTeam: readonly T[];
+  liveMain: readonly T[];
+  liveTeam: readonly T[];
+  boundarySeq: number;
+}): { messages: T[]; teammateMessages: T[]; pendingEchoes: T[] } {
+  const { bodyMain, bodyTeam, liveMain, liveTeam, boundarySeq } = input;
+  // Captured BEFORE the merge: after it, the merge has already dropped these
+  // rows from the live side ("no seq ⇒ not mine to keep").
+  const pendingEchoes = liveMain.filter((r) => r.optimistic === true);
+  const messages = reattachPendingEchoes(
+    adoptSnapshot(dedupeBySeq(bodyMain), liveMain, boundarySeq),
+    pendingEchoes,
+    boundarySeq,
+    // The watermark the page had rendered when the OLDEST pending echo was
+    // pushed: a clear at or above it came after the submission was typed.
+    horizonOfEchoes(pendingEchoes)
+  );
+  const teammateMessages = adoptSnapshot(dedupeBySeq(bodyTeam), liveTeam, boundarySeq);
+  return { messages, teammateMessages, pendingEchoes };
 }
