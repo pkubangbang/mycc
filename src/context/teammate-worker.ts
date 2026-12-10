@@ -20,6 +20,7 @@ import {
   buildPlatformCalendarMessages,
   buildNodeModulesReminderMessages,
   buildWikiDomainsMessages,
+  buildSkillJargonMessages,
   buildToolAlternativesMessages
 } from '../loop/prompt-populators.js';
 import { loadDomains } from './parent/wiki-utils.js';
@@ -201,6 +202,13 @@ function createPersistentTriologue(name: string, assignedPath?: string): Triolog
   // loadDomains() at each rebuild boundary, keeping the prompt-cache prefix
   // stable between rebuilds; a zero-message no-op when no domain is registered.
   triologue.registerProjectContextPopulator(() => buildWikiDomainsMessages(loadDomains()));
+  // skill jargons — the words skills declare with a trailing `*` (`backlog*`),
+  // which carry a project-specific meaning. Published as a plain word list so
+  // the teammate searches the skills instead of guessing the word's sense.
+  // Read through silentLoader.getSkillJargons() at each rebuild boundary
+  // (loadAll() runs before the triologue is built), keeping the prompt-cache
+  // prefix stable; a zero-message no-op when no skill declares a jargon.
+  triologue.registerProjectContextPopulator(() => buildSkillJargonMessages(silentLoader.getSkillJargons()));
   // Skill keywords are NO LONGER injected here as a project-context
   // populator. The available skill-keyword list is now passed into the
   // extractKeywords() LLM call (suggestSkill in collect.ts step 6) as

@@ -66,6 +66,7 @@ import {
   buildWikiDomainsMessages,
   buildCollaborationMessages,
   buildToolAlternativesMessages,
+  buildSkillJargonMessages,
   buildProjectDocMessages
 } from './prompt-populators.js';
 import { loadDomains } from '../context/parent/wiki-utils.js';
@@ -497,6 +498,15 @@ export async function main(): Promise<void> {
   //      boundary, not on every LLM call, so the prompt-cache prefix stays
   //      stable between rebuilds; a zero-message no-op when no domain exists.
   triologue.registerProjectContextPopulator(() => buildWikiDomainsMessages(loadDomains()));
+
+  // (3d2) Skill jargons — the words skills declare with a trailing `*`
+  //       (`backlog*`), which carry a project-specific meaning. Published as
+  //       a plain word list (no owning skill name, uncapped) so the agent
+  //       searches the skills instead of guessing the word's sense. Read
+  //       through loader.getSkillJargons() at each rebuild boundary, keeping
+  //       the prompt-cache prefix stable; a zero-message no-op when no skill
+  //       declares a jargon.
+  triologue.registerProjectContextPopulator(() => buildSkillJargonMessages(loader.getSkillJargons()));
 
   // (3e) Collaboration mechanisms — LEAD-ONLY. Explains the four ways agents
   //      collaborate (teammate / peer / remote / compose) and names the

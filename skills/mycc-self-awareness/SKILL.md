@@ -45,6 +45,13 @@ keywords: [mycc, runtime, environment, tutor, glossary, letterbox, webui, serve,
 >   compose into a local two-instance simulation test. Read when the user
 >   asks "how do I test something that spans two mycc instances?" or wants to
 >   see the collaboration primitives used together in practice.
+>
+> For DEVELOPER-level vocabulary inside the mycc checkout (crossroad, autofly,
+> hint round, slash command, hook, triologue, livelog, backlog, letterbox,
+> context populator, brief(), teammate, lead, goal, peer, filesync, hand-over,
+> daemon, DSML, pitfall), load the `mycc-jargon-*` built-in skills instead of
+> this file — this skill stays the end-user tutor for people working in a
+> different project.
 
 This skill exists for one situation: **you are running mycc inside some
 other project** (not the mycc codebase), and the user starts asking about

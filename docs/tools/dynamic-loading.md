@@ -107,12 +107,29 @@ Git is a distributed version control system...
 interface Skill {
   name: string;        // Unique identifier
   description: string; // Short description
-  keywords: string[];  // Keywords for matching
+  keywords: string[];  // Keywords for matching (a value ending in `*` is a jargon)
   content: string;     // Full skill content (markdown)
   when?: string;       // Natural language hook condition (optional)
   sourceFile?: string; // Source file path (format: "layer:path")
 }
 ```
+
+### Jargon keywords (`word*`)
+
+A keyword whose whole value ends in `*` (e.g. `backlog*`) is a **jargon**: a
+word that carries a project-specific meaning. `loader.getSkillJargons()`
+collects them (deduplicated, sorted) and
+`buildSkillJargonMessages()` publishes them as a `[System - Skill Jargon]`
+projectContext block for the lead and every teammate, so the agent searches the
+skills instead of assuming the word's plain-English sense.
+
+The list is **uncapped** and carries **no owning skill name** — it is a
+vocabulary declaration, not a directory.
+
+The scorer still compares keywords literally, so `skill_search("backlog")` does
+not score a skill that only declared `backlog*`. Declare the plain word as well
+(and at least two matching keywords, since one keyword at weight 10 does not
+clear the strict `score > 10` gate).
 
 ## Hot-Reload
 

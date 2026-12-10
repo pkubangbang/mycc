@@ -27,6 +27,7 @@ import {
   buildWikiDomainsMessages,
   buildCollaborationMessages,
   buildToolAlternativesMessages,
+  buildSkillJargonMessages,
   describeBestSearchTool,
   buildProjectDocMessages,
   resolveProjectDoc
@@ -345,5 +346,49 @@ describe('buildCollaborationMessages', () => {
 
   it('is byte-stable across invocations (no dynamic content)', () => {
     expect(buildCollaborationMessages()).toEqual(buildCollaborationMessages());
+  });
+});
+
+describe('buildSkillJargonMessages', () => {
+  it('returns no messages when no skill declares a jargon', () => {
+    expect(buildSkillJargonMessages([])).toEqual([]);
+  });
+
+  it('returns exactly one user + one assistant message', () => {
+    const messages = buildSkillJargonMessages(['backlog*']);
+    expect(messages).toHaveLength(2);
+    expect(messages[0].role).toBe('user');
+    expect(messages[1].role).toBe('assistant');
+  });
+
+  it('labels the block and prints each jargon verbatim', () => {
+    const [user] = buildSkillJargonMessages(['backlog*', 'triologue*']);
+    expect(user.content).toContain('[System - Skill Jargon]');
+    expect(user.content).toContain('- backlog*');
+    expect(user.content).toContain('- triologue*');
+  });
+
+  it('carries the instruction to search the skills instead of assuming', () => {
+    const [user] = buildSkillJargonMessages(['backlog*']);
+    expect(user.content).toContain('search the skills');
+  });
+
+  it('names no owning skill', () => {
+    const [user] = buildSkillJargonMessages(['backlog*']);
+    expect(user.content).not.toContain('skill "');
+    expect(user.content).not.toContain('→');
+  });
+
+  it('does not truncate a long list (100 entries → 100 bullets)', () => {
+    const jargons = Array.from({ length: 100 }, (_, i) => `jargon${i}*`);
+    const [user] = buildSkillJargonMessages(jargons);
+    const bullets = user.content.split('\n').filter((line) => line.startsWith('- '));
+    expect(bullets).toHaveLength(100);
+    expect(user.content).toContain('- jargon99*');
+  });
+
+  it('is byte-stable across invocations (no dynamic content)', () => {
+    const jargons = ['backlog*', 'crossroad*'];
+    expect(buildSkillJargonMessages(jargons)).toEqual(buildSkillJargonMessages(jargons));
   });
 });

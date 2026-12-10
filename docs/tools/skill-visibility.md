@@ -50,6 +50,24 @@ This tells the LLM:
 - ❌ No skill descriptions or keywords are injected
 - ❌ No skill content is pre-loaded
 
+### The one exception: jargon keywords
+
+A skill keyword that ends in `*` (`backlog*`) is a **jargon** — a word with a
+project-specific meaning. Those words ARE published, in a `[System - Skill
+Jargon]` projectContext block (`buildSkillJargonMessages`, registered for the
+lead and for every teammate):
+
+```
+- backlog*
+- triologue*
+- crossroad*
+```
+
+Only the WORDS are published. Skill names and skill content stay opaque, so the
+agent still reaches the owning skill through `skill_search` / `skill_load`. The
+block is rebuilt at compact/clear boundaries like every other populator, so a
+jargon added mid-session appears at the next rebuild.
+
 ## The Two Skill Tools
 
 ### `skill_search` (`src/tools/skill_search.ts`)

@@ -102,6 +102,12 @@ when: trigger condition (only for hookish skills)
 
 - `description` is for **RAG search**, not a brief summary. Cover concepts and use cases, include related keywords naturally, stay under 800 tokens.
 - `keywords` aid discoverability via `skill_search`.
+- A keyword ending in `*` (`backlog*`) is a **jargon**: it declares a word with a
+  project-specific meaning, and every jargon is published to the agent as a
+  vocabulary list at startup. Use it for a term the agent must notice when the
+  user says it; still declare the plain word for `skill_search`, and never star
+  a generic English word (`tool*`, `plan*`) — the published list would match
+  ordinary conversation and bury the real vocabulary.
 
 > **⚠️ Lead with FUNCTION, not mechanics.** The `description` is surfaced to
 > the agent (and the user) in `[HINT] New relevant skills:` nudges, so its

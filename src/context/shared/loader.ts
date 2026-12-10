@@ -691,6 +691,32 @@ export class Loader implements DynamicLoader, SkillModule {
   }
 
   /**
+   * Get the JARGON keywords declared by the loaded skills.
+   *
+   * A jargon is a keyword whose whole value ends with `*` (e.g. `backlog*`):
+   * it declares vocabulary that carries a project-specific meaning. Jargons
+   * are published to the agent as a word list by the `[System - Skill Jargon]`
+   * projectContext populator; the scorer still compares keywords literally, so
+   * a jargon is a declaration, not a matching rule.
+   *
+   * Deduplicated and sorted: the caller runs this at projectContext rebuild
+   * boundaries, and an unstable order would churn the prompt-cache prefix for
+   * no benefit. Not cached — the rebuild cadence makes recomputation cheaper
+   * than owning a cache and its invalidation points.
+   *
+   * @returns the distinct jargon strings, sorted ascending.
+   */
+  getSkillJargons(): string[] {
+    const jargons = new Set<string>();
+    for (const [, entry] of this.skills) {
+      for (const kw of entry.skill.keywords) {
+        if (/.+\*$/.test(kw)) jargons.add(kw);
+      }
+    }
+    return [...jargons].sort();
+  }
+
+  /**
    * Get tools formatted for Ollama API, filtered by scope
    * From merged ToolLoader interface
    */
