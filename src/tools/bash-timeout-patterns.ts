@@ -11,7 +11,7 @@
  * 1. Recursive enumeration + post-filter  — `Get-ChildItem -Recurse` piped
  *    through `Where-Object`/`Select-String` exclusion. Post-filtering never
  *    prunes the walk; deep trees blow past any timeout. Remedy: rg with
- *    `-g` globs, git ls-files, or the dedicated grep tool.
+ *    `-g` globs, git ls-files, or ripgrep (`rg`) with exclusion globs.
  * 2. Unbounded loops — `for(...)` / `while(...)` / `for(...) {...}`
  *    with a condition that cannot become false (e.g. `$i -ge 1`, `while($true)`
  *    without an inner break that is provably reachable... we only flag the
@@ -52,7 +52,7 @@ export function detectRecursivePostFilter(command: string): TimeoutPattern | nul
     category: 1,
     name: 'recursive-walk-with-post-filter',
     guidance:
-      'This command walks the whole tree with -Recurse and applies its exclusion filter AFTER the walk (Where-Object -notmatch / Select-String). Post-filtering prunes nothing, so deep trees exceed any timeout. Instead: use rg with -g exclusion globs (rg -n --glob "!**/node_modules/**" pattern), git ls-files, or the dedicated grep tool. If you must enumerate, add -Depth to bound the walk and prefer -Filter over post-filtering.'
+      'This command walks the whole tree with -Recurse and applies its exclusion filter AFTER the walk (Where-Object -notmatch / Select-String). Post-filtering prunes nothing, so deep trees exceed any timeout. Instead: use rg with -g exclusion globs (rg -n --glob "!**/node_modules/**" pattern), git ls-files, or ripgrep. If you must enumerate, add -Depth to bound the walk and prefer -Filter over post-filtering.'
   };
 }
 

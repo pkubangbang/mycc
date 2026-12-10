@@ -46,7 +46,6 @@ import { wikiPutTool } from '../../tools/wiki_put.js';
 import { wikiGetTool } from '../../tools/wiki_get.js';
 import { handOverTool } from '../../tools/hand_over.js';
 import { gitCommitTool } from '../../tools/git_commit.js';
-import { grepTool } from '../../tools/grep.js';
 import { skillCompileTool } from '../../tools/skill_compile.js';
 import { skillSearchTool } from '../../tools/skill_search.js';
 import { planOnTool } from '../../tools/plan_on.js';
@@ -100,7 +99,6 @@ export const builtInTools: ToolDefinition[] = [
   wikiGetTool,
   handOverTool,
   gitCommitTool,
-  grepTool,
   skillCompileTool,
   skillSearchTool,
   planOnTool,

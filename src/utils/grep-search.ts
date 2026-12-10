@@ -1,8 +1,9 @@
 /**
  * grep-search.ts - Core grep/search utility with hierarchical fallback
  *
- * Zero agent-system dependencies — usable by both the grep tool
- * and the explorer agent without circular imports.
+ * Zero agent-system dependencies — shared by the mindmap explorer agent,
+ * the bash tool's search hints, and the grep-search tests without circular
+ * imports.
  *
  * Fallback chain:
  *   1. Native ripgrep (rg) — fastest, respects .gitignore by default

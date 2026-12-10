@@ -250,7 +250,7 @@ To de-minify, run in bash: npx prettier --write ${filePath}  (for JS/TS/JSON/CSS
         // Build suggestions
         const suggestions = `
 ${remainingLines} more lines not shown. To continue:
-  • grep tool — find "pattern" with line numbers (auto-excludes node_modules, respects .gitignore)
+  • search — no dedicated tool: rg -n <pattern> via bash (--glob "!**/node_modules/**"); rg --files to locate a file by path
   • read_read — summarize with a focus topic (if file in .mycc/longtext/)`;
 
         result = `${header}\n${limitedLines.join('\n')}${suggestions}`;

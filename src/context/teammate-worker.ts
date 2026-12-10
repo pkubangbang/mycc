@@ -19,7 +19,8 @@ import { buildNormalModePrompt } from '../loop/prompts/lead.js';
 import {
   buildPlatformCalendarMessages,
   buildNodeModulesReminderMessages,
-  buildWikiDomainsMessages
+  buildWikiDomainsMessages,
+  buildToolAlternativesMessages
 } from '../loop/prompt-populators.js';
 import { loadDomains } from './parent/wiki-utils.js';
 import { getTokenThreshold, getSessionContext, getSessionDir, setSessionContext, isVerbose } from '../config.js';
@@ -187,10 +188,14 @@ function createPersistentTriologue(name: string, assignedPath?: string): Triolog
   // the environment info at the boundary where the prefix changes anyway.
   triologue.registerProjectContextPopulator(() => buildPlatformCalendarMessages());
   // node_modules reminder — detects node_modules/ in cwd and reminds the
-  // teammate to exclude it from ls/grep (the bash tool does not auto-exclude
-  // like the grep tool does). Same stable-prefix pattern as above: re-checked
+  // teammate to exclude it from ls/search (the bash tool does not auto-exclude
+  // like `rg` does). Same stable-prefix pattern as above: re-checked
   // only at rebuild boundaries, zero messages when no node_modules/ exists.
   triologue.registerProjectContextPopulator(() => buildNodeModulesReminderMessages());
+  // tool alternatives — the toolset has NO grep tool, so every teammate needs
+  // the bash replacements (rg first) spelled out. Static content, stable across
+  // rebuilds.
+  triologue.registerProjectContextPopulator(() => buildToolAlternativesMessages());
   // wiki domains — surfaces the live registered domain names so the teammate
   // passes a real domain to wiki_get instead of inventing one. Read through
   // loadDomains() at each rebuild boundary, keeping the prompt-cache prefix

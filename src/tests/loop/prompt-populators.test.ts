@@ -26,6 +26,8 @@ import {
   buildNodeModulesReminderMessages,
   buildWikiDomainsMessages,
   buildCollaborationMessages,
+  buildToolAlternativesMessages,
+  describeBestSearchTool,
   buildProjectDocMessages,
   resolveProjectDoc
 } from '../../loop/prompt-populators.js';
@@ -107,11 +109,13 @@ describe('buildNodeModulesReminderMessages', () => {
     });
   });
 
-  it('mentions that the grep tool already auto-excludes node_modules', () => {
+  it('names the bash search alternatives with an explicit node_modules exclusion', () => {
     withTempCwd(() => {
       fs.mkdirSync(path.join(process.cwd(), 'node_modules'));
       const [user] = buildNodeModulesReminderMessages();
-      expect(user.content).toContain('grep tool already auto-excludes');
+      expect(user.content).toContain('no dedicated search tool');
+      expect(user.content).toContain('!**/node_modules/**');
+      expect(user.content).not.toContain('the grep tool already auto-excludes');
     });
   });
 });
@@ -253,6 +257,57 @@ describe('buildProjectDocMessages', () => {
       expect(ack.content).toContain('AGENTS.md');
       expect(ack.content).toContain('Rulebook');
     });
+  });
+});
+
+describe('buildToolAlternativesMessages', () => {
+  it('returns a user + assistant message pair naming the best search tool', () => {
+    const messages = buildToolAlternativesMessages();
+    expect(messages).toHaveLength(2);
+    expect(messages[0].role).toBe('user');
+    expect(messages[1].role).toBe('assistant');
+    expect(messages[0].content).toContain('[System - Search]');
+    expect(messages[0].content).toContain('Best search tool on this machine');
+  });
+
+  it('stays short — one verdict, not a fallback catalogue', () => {
+    const [user] = buildToolAlternativesMessages();
+    expect(user.content.split('\n\n')).toHaveLength(2);
+    expect(user.content).not.toContain('Never call a');
+  });
+
+  it('no longer advertises a grep tool', () => {
+    const [user] = buildToolAlternativesMessages();
+    expect(user.content).not.toContain('[System - Tool Alternatives]');
+  });
+});
+
+describe('describeBestSearchTool', () => {
+  it('names rg first when ripgrep is installed', () => {
+    const line = describeBestSearchTool({ rg: true, git: true }, true);
+    expect(line).toContain('Best search tool on this machine');
+    expect(line).toContain('rg (ripgrep)');
+    expect(line).toContain('--glob "!**/node_modules/**"');
+    expect(line).toContain('no grep tool');
+  });
+
+  it('falls back to git with a bounded content search when rg is missing', () => {
+    const line = describeBestSearchTool({ rg: false, git: true }, true);
+    expect(line).toContain('no rg installed');
+    expect(line).toContain('Select-Object -First 100');
+    expect(line).not.toContain('rg (ripgrep)');
+  });
+
+  it('uses the POSIX head bound on non-Windows shells', () => {
+    const line = describeBestSearchTool({ rg: false, git: true }, false);
+    expect(line).toContain('head -n 100');
+    expect(line).not.toContain('Select-Object');
+  });
+
+  it('recommends read_file when neither tool exists', () => {
+    const line = describeBestSearchTool({ rg: false, git: false }, true);
+    expect(line).toContain('No search tool detected');
+    expect(line).toContain('read_file');
   });
 });
 

@@ -65,6 +65,7 @@ import {
   buildNodeModulesReminderMessages,
   buildWikiDomainsMessages,
   buildCollaborationMessages,
+  buildToolAlternativesMessages,
   buildProjectDocMessages
 } from './prompt-populators.js';
 import { loadDomains } from '../context/parent/wiki-utils.js';
@@ -476,12 +477,19 @@ export async function main(): Promise<void> {
   triologue.registerProjectContextPopulator(() => buildPlatformCalendarMessages());
 
   // (3b) node_modules reminder — detects node_modules/ in cwd and reminds the
-  //      agent to exclude it from ls/grep. The grep tool already auto-excludes
-  //      node_modules, but the bash tool (used for ls) does NOT. Re-checked at
-  //      every rebuild boundary (compact/clear) so the prompt-cache prefix
-  //      stays stable between rebuilds; a zero-message no-op when no
-  //      node_modules/ exists (non-Node.js projects).
+  //      agent to exclude it from ls/search. Searching is a bash job (there is
+  //      no grep tool), so the exclusion has to be spelled out per command.
+  //      Re-checked at every rebuild boundary (compact/clear) so the
+  //      prompt-cache prefix stays stable between rebuilds; a zero-message
+  //      no-op when no node_modules/ exists (non-Node.js projects).
   triologue.registerProjectContextPopulator(() => buildNodeModulesReminderMessages());
+
+  // (3b2) Tool alternatives — the toolset has NO grep tool, so this map names
+  //       the replacement per need (rg via bash first, rg --files for paths,
+  //       Select-String/grep bounded and node_modules-excluded, read_file for
+  //       outside-workspace grants). Static content, so the prompt-cache
+  //       prefix stays byte-stable between rebuilds.
+  triologue.registerProjectContextPopulator(() => buildToolAlternativesMessages());
 
   // (3d) Live wiki domains — surfaces the actual registered domain names so the
   //      agent calls wiki_get with a real domain instead of inventing one. The

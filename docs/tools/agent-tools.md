@@ -1,6 +1,8 @@
 ---
 updated_at: 2026-10-13
 changelog:
+  - "2026-12-10 (round 2): the populator's content was cut to a single verdict — it now PROBES the machine (`spawnSync` on `rg --version`, then `git --version`, cached per process via `probeSearchTools()`) and emits `[System - Search]` + one sentence from the pure `describeBestSearchTool()`: `rg` when installed, `git ls-files` + `Select-String`/`grep` bounded to 100 lines when only git is, `read_file` when neither is. The previous ranked four-step catalogue is gone."
+  - "2026-12-10: `grep` tool REMOVED (tool count 48 → 47) to free a schema slot; `src/tools/grep.ts` deleted, `src/utils/grep-search.ts` kept as a library for the mindmap explorer agent. Search is now a `bash` job (`rg` first), and the new `buildToolAlternativesMessages()` project-context populator tells the lead AND teammates the replacement per need. The `'grep'` member is also gone from the `requestExternalPathAccess` tool unions and the directory-aware grant branch in `parent/core.ts`. Count corrected to 47 by recounting `builtInTools` directly — the previous 50/49 figures were stale."
   - "2026-10-13: Refined against src — fixed renamed/nonexistent peer tools (`peers` → `peer_list` + `peer_connect` + `peer_disconnect`); tool count 48 → 50"
   - "2026-08-13: Updated tool count from 45 to 48, version from v0.7.0 to v0.10.1"
   - "2026-08-13: Removed nonexistent tools: wt_create, wt_remove, wt_enter, wt_leave, wt_print, todo_write, order, time"
@@ -18,7 +20,7 @@ changelog:
 
 This document describes the built-in tools available to the coding agent. Tools are implemented in `src/tools/` and registered in `src/context/shared/registry.ts`, loaded at startup via `src/context/shared/loader.ts`.
 
-**Current tool count**: 50 built-in tools (source: `src/context/shared/registry.ts` `builtInTools`)
+**Current tool count**: 47 built-in tools (source: `src/context/shared/registry.ts` `builtInTools`)
 
 ## Tool Interface
 
@@ -78,7 +80,7 @@ interface ToolDefinition {
 - Enforces grant system: respects plan mode and intent validation
 - Blocks direct `git commit` — must use `git_commit` tool instead
 - On timeout, suggests using `bg_create` for long-running commands
-- Post-timeout diagnosis (`src/tools/bash-timeout-patterns.ts`): after a command actually times out, the tool analyzes its shape — recursive walk + post-filter (use `rg -g` / `git ls-files` / the `grep` tool instead), never-terminating loop (`for($i=1;$i -ge 1;...)`, `while($true)` without `break`, `for(;;)`), blocking `.Wait()/.Result` over async socket calls with `CancellationToken.None`, unbounded network polling without a total deadline — and appends targeted remediation to the timeout result. Deliberately NOT a pre-execution block: prediction is unreliable and would interfere with normal bash usage. Deeper case studies live in the `environment-detection` skill's PowerShell cheat sheet §15 (injected by hooks/skills when needed).
+- Post-timeout diagnosis (`src/tools/bash-timeout-patterns.ts`): after a command actually times out, the tool analyzes its shape — recursive walk + post-filter (use `rg -g` / `git ls-files` / ripgrep with exclusion globs instead), never-terminating loop (`for($i=1;$i -ge 1;...)`, `while($true)` without `break`, `for(;;)`), blocking `.Wait()/.Result` over async socket calls with `CancellationToken.None`, unbounded network polling without a total deadline — and appends targeted remediation to the timeout result. Deliberately NOT a pre-execution block: prediction is unreliable and would interfere with normal bash usage. Deeper case studies live in the `environment-detection` skill's PowerShell cheat sheet §15 (injected by hooks/skills when needed).
 
 **Example**:
 ```json
@@ -176,9 +178,19 @@ interface ToolDefinition {
 
 ---
 
-### grep
+### grep (REMOVED — use `bash`)
 
-**File**: `src/tools/grep.ts`
+**Status**: no longer a built-in tool. `grep` was removed from `builtInTools` to free a schema slot; `src/tools/grep.ts` is deleted, and `src/utils/grep-search.ts` remains as a library used by the mindmap explorer agent.
+
+**Alternative**: search through `bash`, in this order of preference:
+
+- `rg -n "pattern" src --glob "*.ts" --glob "!**/node_modules/**"` — ripgrep, fastest, respects `.gitignore`
+- `rg --files | rg pattern` or `git ls-files | rg pattern` — locate a file by path
+- `grep -rn --exclude-dir=node_modules pattern .` (Unix) / `Get-ChildItem -Recurse -File | Select-String pattern` (Windows, bounded with `-Depth` and a `node_modules` filter)
+- `read_file` when the target lives outside the workspace — it raises the external-path grant prompt that a bash search would skip
+
+The agent learns this from the `[System - Search]` project-context populator (`buildToolAlternativesMessages()` in `src/loop/prompt-populators.ts`), registered for both the lead and teammates. It PROBES the machine (`spawnSync` on `rg --version`, then `git --version`, cached per process) and emits a single sentence naming the best search tool available here — `rg` when installed, `git ls-files` + `Select-String`/`grep` (bounded to 100 lines) when only git is, `read_file` when neither is — instead of a fallback catalogue.
+
 
 **Scope**: `['main', 'child']`
 
@@ -1208,7 +1220,6 @@ All three are `['main']` (lead only — child processes use NoopPeerModule). Rea
 | read_file | main, child | File Operations |
 | write_file | main, child | File Operations |
 | edit_file | main, child | File Operations |
-| grep | main, child | File Operations |
 | brief | main, child | Communication |
 | question | child | Communication |
 | mail_to | main, child | Communication |
