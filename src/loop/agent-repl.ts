@@ -43,7 +43,8 @@ import { tryGetServeHub, onServeHubReady } from '../serve/serve-registry.js';
 import { loopEvents } from './loop-events.js';
 import type { StateTransitionPayload } from './loop-events.js';
 import { activateServe } from '../serve/activate.js';
-import { handlePrompt, setInitialQuery } from './states/prompt.js';
+import { handlePrompt } from './states/prompt.js';
+import { setInitialQuery } from './await-park.js';
 import { handleSlash } from './states/slash.js';
 import { handleCollect, reconcileServeStateAfterClear } from './states/collect.js';
 import { handleLlm } from './states/llm.js';
@@ -578,15 +579,18 @@ export async function main(): Promise<void> {
   wireServeCallbacks(ctx);
 
   // ── Build state handlers ──
+  // Every state is a uniform `StateHandler` and is injected the same way. Some
+  // handlers do not need all three inputs (AWAIT reads only the env) and name
+  // the unused parameters with a leading underscore.
   const handlers: Record<string, StateHandler> = {
-    prompt: handlePrompt as StateHandler,
-    slash: handleSlash as StateHandler,
-    collect: handleCollect as StateHandler,
-    llm: handleLlm as StateHandler,
-    hook: handleHook as StateHandler,
-    tool: handleTool as StateHandler,
-    stop: handleStop as StateHandler,
-    await: handleWait as StateHandler
+    prompt: handlePrompt,
+    slash: handleSlash,
+    collect: handleCollect,
+    llm: handleLlm,
+    hook: handleHook,
+    tool: handleTool,
+    stop: handleStop,
+    await: handleWait
   };
 
   // ── Create state machine ──

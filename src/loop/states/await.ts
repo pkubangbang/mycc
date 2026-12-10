@@ -34,12 +34,21 @@
  */
 
 import { AgentState } from '../state-machine.js';
-import type { MachineEnv, TurnVars, ChatData, HandlerResult } from '../state-machine.js';
+import type { StateHandler } from '../state-machine.js';
 import { autoState } from '../auto-state.js';
 import { exitAutoMode } from '../exit-auto.js';
 import { agentIO } from '../agent-io.js';
 
-export async function handleWait(env: MachineEnv, _turn: TurnVars, _chat: ChatData): Promise<HandlerResult> {
+/**
+ * AWAIT reads neither the per-turn vars nor the chat data.
+ *
+ * Nothing here reads them, and AWAIT is entered from PROMPT (or re-entered
+ * after a bounded wait) rather than resuming mid-turn work. The signature is
+ * still the runner's uniform `StateHandler` so every state is injectable the
+ * same way — the parameters are named with a leading underscore to state that
+ * this handler does not use them.
+ */
+export const handleWait: StateHandler = async (env, _turn, _chat) => {
   const { ctx } = env;
 
   // AWAIT is a STATE the user must be able to see: "waiting for an event" and
@@ -92,4 +101,4 @@ export async function handleWait(env: MachineEnv, _turn: TurnVars, _chat: ChatDa
 
   // Programmatic auto-off (setAuto(false) without ESC) → PROMPT.
   return AgentState.PROMPT;
-}
+};

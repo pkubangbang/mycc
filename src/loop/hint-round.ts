@@ -323,7 +323,7 @@ export class HintRound {
     // Use escAware for ESC-interruptible hint generation
     const result = await ctx.core.escAware(
       async (abortController) => {
-        return await this.generate(abortController, turn, pendingSkills);
+        return await this.generate(abortController, pendingSkills);
       },
       () => {
         // ESC pressed during hint generation — return 'aborted' so the
@@ -383,7 +383,6 @@ export class HintRound {
    */
   private async generate(
     abortController: AbortController,
-    turn: TurnVars,
     pendingSkills?: string[]
   ): Promise<'aborted' | 'failed' | { status: 'success'; focusOn: string }> {
     const env = this.env;
@@ -451,7 +450,7 @@ export class HintRound {
     const duplicationReport = env.requestEmbeddingTracker.getDuplicationReport();
 
     const userPrompt = [
-      ...buildStateSections(env, turn),
+      ...buildStateSections(env),
       '## Conversation Context',
       compactContext,
       '',
@@ -920,42 +919,39 @@ function sanitizeField(value: string): string {
 }
 
 /**
- * One held STOP guard, as read from the turn state.
+ * One LIVE STOP guard, as read from the todo store.
+ *
+ * NOT a record of what blocked the turn: a guard here may never have fired.
+ * The actual hold (its cause, the evaluator's grounds, whether it was a stall)
+ * is the `[STOP BLOCKED]` / `[STALL PREVENTED]` / `[PARTIAL RESULT]` note in the
+ * transcript — this section supplies only the guard's CONDITION, which the
+ * transcript cannot reconstruct.
  */
-interface HeldGuardLine {
+interface LiveGuardLine {
   id: number;
   name: string;
   condition: string;
-  holds: number;
-  /** True when the hold is a STALL (backward-ask with the goal unmet). */
-  stall: boolean;
 }
 
 /**
- * Read the guards that blocked the turn, or [] when none did.
+ * Read the LIVE guards that can block the turn, or [] when none can.
  *
- * The hold counters live on `TurnVars.preventStopHolds` (a hold does not end
- * the turn, so nothing clears it mid-turn); the names and conditions live on
- * the todo items themselves. A guard whose todo was released between the hold
- * and this round is skipped — the section reports LIVE guards only, so it can
- * never claim something the todo store no longer says.
+ * Sourced entirely from the todo store — the same authority the STOP gate
+ * itself reads, so the section can never name a guard the store no longer has.
+ * Each item's own `preventStop` IS the condition. This deliberately reports an
+ * INVENTORY, not a verdict: it must never claim a guard "blocked" the turn,
+ * because a turn can be held with zero guards (the zero-guard partial-result
+ * path), and reporting a live guard as a past block is exactly the kind of
+ * invented evidence the analyzer must not be handed.
  *
  * Duck-typed on purpose: the hint round stays decoupled from the state
- * machine's TurnVars shape (same reason `readRecentDenials` duck-types core).
+ * machine's TurnVars shape.
  */
-function readHeldGuards(env: MachineEnv, turn: TurnVars): HeldGuardLine[] {
-  const holds = turn.preventStopHolds;
-  if (!holds) return [];
-  const out: HeldGuardLine[] = [];
-  for (const [idStr, count] of Object.entries(holds)) {
-    const id = Number(idStr);
-    if (!Number.isFinite(id) || !count) continue;
-    const todo = env.ctx.todo.getItems().find((i) => i.id === id);
-    if (!todo || !todo.preventStop) continue;
-    const stall = turn.preventStopStalls?.[id] === true;
-    out.push({ id, name: todo.name, condition: todo.preventStop, holds: count, stall });
-  }
-  return out.sort((a, b) => a.id - b.id);
+function readLiveGuards(env: MachineEnv): LiveGuardLine[] {
+  return env.ctx.todo
+    .getPreventStopTodos()
+    .map((todo) => ({ id: todo.id, name: todo.name, condition: todo.preventStop ?? '' }))
+    .sort((a, b) => a.id - b.id);
 }
 
 /**
@@ -969,7 +965,7 @@ function readHeldGuards(env: MachineEnv, turn: TurnVars): HeldGuardLine[] {
  * Every section self-omits when it has nothing to say, so a quiet session adds
  * little beyond `## Todo List`.
  */
-function buildStateSections(env: MachineEnv, turn: TurnVars): string[] {
+function buildStateSections(env: MachineEnv): string[] {
   const parts: string[] = [];
 
   // ── Todo List ──
@@ -1031,22 +1027,20 @@ function buildStateSections(env: MachineEnv, turn: TurnVars): string[] {
   const permissionEvidence = formatDenials(readRecentDenials(env) ?? []);
   if (permissionEvidence) parts.push(permissionEvidence);
 
-  // ── Stop Guards (held) ──
-  // Out-of-band evidence the transcript CANNOT reconstruct: a held guard is a
-  // system-side verdict that blocked the turn, and the agent's retry text does
-  // not say how many times it was already bounced. Without this section the
-  // analyzer sees a repeated "I`m done" and invents a generic blocker instead
-  // of telling the agent what the guard is actually waiting for.
-  const heldGuards = readHeldGuards(env, turn);
-  if (heldGuards.length > 0) {
-    const guardLines = ['## Stop Guards (held)'];
-    guardLines.push('A pinned-todo guard blocked the turn. Repeating the same claim will not release it:');
-    for (const g of heldGuards) {
-      const cause = g.stall
-        ? 'STALL (backward-ask with the goal unmet) — act on a stated assumption or declare a hard blocker'
-        : 'goal unmet — satisfy the guard with concrete, verifiable evidence';
+  // ── Stop Guards (live) ──
+  // An INVENTORY of guards that COULD block, never a claim that one did: the
+  // actual hold is the note in the transcript. Each guard's condition is not
+  // echoed there, so without this section the analyzer sees a repeated "I'm
+  // done" and invents a generic blocker instead of naming what the guard waits
+  // for. Neither a hold count nor the last hold's cause is duplicated here.
+  const liveGuards = readLiveGuards(env);
+  if (liveGuards.length > 0) {
+    const guardLines = ['## Stop Guards (live — may not have fired)'];
+    guardLines.push('These guards CAN block the turn. Repeating the same claim will not release one:');
+    for (const g of liveGuards) {
       guardLines.push(
-        `- #${g.id} "${sanitizeField(g.name)}" — guard: ${sanitizeField(g.condition)} — held ${g.holds}× — ${cause}`
+        `- #${g.id} "${sanitizeField(g.name)}" — guard: ${sanitizeField(g.condition)} — satisfy it with concrete, ` +
+          'verifiable evidence, or release it with todo_pinning(pinned=false) once it no longer applies'
       );
     }
     parts.push(guardLines.join('\n'));

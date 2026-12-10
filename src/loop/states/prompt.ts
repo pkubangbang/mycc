@@ -118,12 +118,12 @@ Output ONLY the synthesized user prompt — no preamble, no sign-off, no quotes.
 /** Captured once per machine lifetime */
 let bookmarkCaptured = false;
 
-/** Restored session initial query (consumed on first prompt) */
-let initialQuery: string | null = null;
-
-export function setInitialQuery(query: string | null): void {
-  initialQuery = query;
-}
+/**
+ * Seeded-first-query + park predicates live in `await-park.ts` (a leaf module:
+ * the STOP gate reads the same decision without importing this module's
+ * dependency graph). See await-park.ts for the three parking cases.
+ */
+import { hasSeededFirstQuery as seededFirstQueryPending, takeInitialQuery } from '../await-park.js';
 
 export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatData): Promise<HandlerResult> {
   const { triologue, inputProvider, sessionFilePath } = env;
@@ -142,10 +142,9 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
   // human-typed first query does. After that first turn, initialQuery is null
   // and the gates behave normally.
   //
-  // This is a LOOP-native predicate (initialQuery is this module's own
-  // singleton) — the loop must NOT learn about `--from`; it only knows a
-  // first query is pending.
-  const hasSeededFirstQuery = initialQuery !== null;
+  // This is a LOOP-native predicate (await-park.ts owns the singleton) — the
+  // loop must NOT learn about `--from`; it only knows a first query is pending.
+  const hasSeededFirstQuery = seededFirstQueryPending();
 
   // ── Auto-mode engagement gate ──
   // PROMPT is the single decision point for whether the loop should skip
@@ -174,6 +173,12 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
   // Both gates are skipped when a seeded first query is pending
   // (hasSeededFirstQuery): the restored query must not be swallowed by auto
   // redirection — see the hoisted predicate above.
+  //
+  // `willParkInAwait()` (await-park.ts) is the SAME decision asked by the STOP
+  // gate's inferred zero-guard check, which arms on it. The two must stay in
+  // lockstep: changing either engagement condition here means changing that
+  // predicate too, or the gate arms on a superset/subset of the turns that
+  // actually park.
   if (autoState.getAuto() && !hasSeededFirstQuery) {
     autoState.setAuto(true); // idempotent re-sync (no-op, keeps onAutoChange calm)
     return AgentState.AWAIT;
@@ -326,9 +331,8 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
     console.log(chalk.gray(`Loaded query: ${query.slice(0, 50)}${query.length > 50 ? '...' : ''}`));
   }
   // Priority 2: restored session initial query (first turn only)
-  else if (initialQuery !== null) {
-    query = initialQuery;
-    initialQuery = null;
+  else if (seededFirstQueryPending()) {
+    query = takeInitialQuery()!;
     console.log(chalk.gray(`Restored query: ${query.slice(0, 50)}${query.length > 50 ? '...' : ''}`));
   }
   // Priority 3: ask the input provider (with optional pre-fill from editor reload)

@@ -67,7 +67,7 @@ verdict carrying the copied hash verifies. What it detects is staleness: a
 guard released, re-pinned or edited between the prompt and the verdict has a
 different hash, so its verdict is discarded instead of holding the turn on a
 deadline that no longer exists. The defences against confabulation are the
-EVIDENCE rule in the prompt and the hold escalation in `stop.ts`. The gate never mutates the todo: releasing a guard is the
+EVIDENCE rule in the prompt and the three-part verified-complete test. The gate never mutates the todo: releasing a guard is the
 agent's job (`todo_pinning(..., pinned=false)`), which keeps one authority over
 the item's state.
 
@@ -139,37 +139,38 @@ The hold note branches on the cause, because the fix differs:
   explicitly**, or — if genuinely blocked — declare the blocker as a
   STATEMENT and call `brief` with low confidence."
 
-Escalation from the 2nd consecutive hold is likewise cause-specific: a stall
-that repeats means the agent kept re-asking, so the note names the count and
-both exits (act on an assumption / declare a blocker / release the guard).
-`TurnVars.preventStopStalls` records the cause per todo id so the hint round
-can label it.
+The note is cause-specific: a stall that repeats means the agent kept
+re-asking, so `[STALL PREVENTED]` names both exits (act on an assumption /
+declare a blocker / release the guard) on EVERY hold, not from the second one.
+There is no separate escalation stage and no per-id cause bookkeeping: the
+newest `[STALL PREVENTED]` note in the transcript already carries the cause, and
+the hint round does not restate it — its section is an inventory of LIVE guards
+read from the todo store (see §Observability), never a claim about which one
+fired or how often.
 
-### Escalation, and the accepted spin risk
-
-
-`TurnVars.preventStopHolds` counts consecutive holds per todo id. It lives on
-TurnVars precisely because a hold does not end the turn, so nothing that
-normally clears state runs. From the SECOND hold the note escalates: it names
-the count and the only two ways out (satisfy the guard with verifiable
-evidence, or release it).
+### No cap, and no counter
 
 There is deliberately **no hard cap**. A cap would need a policy for "what
 happens after N holds" — silently releasing the guard would defeat the feature,
 and forcing PROMPT would turn a user-visible gate into a silent escape. The
 residual risk is that an evaluator never accepts the evidence and the loop
-keeps working; that is visible (the note and the brief both report the hold,
-the hint round names it) and bounded in practice by the agent releasing the
-guard. If this ever spins in the field, the fix belongs in the evaluator's
-prompt (demand concrete evidence) or in an opt-in cap — not in silently
-ignoring a guard.
+keeps working; that is visible (the note and the brief both report the hold)
+and bounded in practice by the agent releasing the guard. If this ever spins in
+the field, the fix belongs in the evaluator's prompt (demand concrete
+evidence) — not in silently ignoring a guard.
+
+There is also **no hold counter**. Nothing in the escalation wording needs
+"which attempt this is": "repeating the same claim will not clear it" is true
+on the first hold, and the evaluator already sees the previous hold note in
+the context. Removing the counters removed the only state a hold had to persist
+across a turn that deliberately does not end.
 
 The same no-cap stance covers the VERIFIED ENDING general check below: a
 counter-based exit was proposed and rejected (it converts "goal unmet" into
 "abandoned at an arbitrary count", which in auto mode parks the loop with the
 goal unmet — the exact stall this gate exists to prevent). Every hold is
-VISIBLE; the count exists so the user can see the spin, not so the machine
-can stop it.
+VISIBLE — the note and the brief report it each round — and that visibility, not
+a counter, is what lets the user intervene.
 
 ## Verified Ending (the zero-guards general check)
 
@@ -184,11 +185,22 @@ check covers the *request itself*.
 - `MYCC_VERIFIED_ENDING` / `--verified-ending`, default **ON**, read per call
   (`isVerifiedEnding()` in `src/config.ts`). OFF restores the legacy
   guards-only behavior byte-for-byte.
-- **Declared end keyword only.** The branch arms when `chat.assistantContent`
-  parses to `#requestContinuation` (see
-  [end-keyword.md](end-keyword.md)) — the model itself declares "not finished";
-  a reply without the keyword ends the turn with no extra fork. The system
-  audits a declaration; it never infers one on every turn end.
+- **Arms whenever the turn end PARKS the loop in AWAIT.** The predicate is
+  `willParkInAwait()` (`src/loop/await-park.ts`), the SAME one PROMPT uses to
+  choose AWAIT over prompting, so the two cannot drift: auto mode already on, OR
+  the autofly trigger armed (--debug-autofly / a joined channel with a fresh
+  peer) with the streak at threshold — where `getAuto()` is still FALSE because
+  PROMPT engages it only afterwards. There an inferred "unfinished" is the only
+  thing that can still push the agent back to work. Crucially it does NOT depend
+  on the model's own verdict about its reply — a model that believes it is done
+  never declares "not finished", and that belief is exactly what this check
+  audits. A seeded first query is the exception: PROMPT runs that query instead,
+  so the turn is not parked.
+- **Declared end keyword when the turn does NOT park.** There PROMPT blocks on
+  a human who is about to judge the same report, so the branch arms only when
+  `chat.assistantContent` closes with `#requestContinuation`
+  ([end-keyword.md](end-keyword.md)). Without it the turn ends with no extra
+  fork.
 - **Main scope only.** Children (teammates) never run the general check: they
   mail the lead, which is their completion channel, and TriologueLite's note
   merging makes child-side hold evidence merge-drop-unsafe.
@@ -210,8 +222,11 @@ One batched fork per STOP still — the zero-guards case reuses the same
   effect), and COVERAGE (every deliverable named in the ask has an artifact).
   An UNVERIFIED complete is held as partial — claims without artifacts are
   not evidence.
-- `delta?: 'new-artifacts' | 'restated-only' | 'no-change'` — self-audit
-  against the previous stop attempt.
+- `requestKind?: 'action' | 'conversational'` — what the USER asked for.
+  `conversational` (explain, summarize, compare, "why…", "what is…") means a
+  direct answer IS complete, so the ACT+CHECK+COVERAGE test does not apply;
+  `action` (write, fix, run, migrate) keeps it. Optional and strictly ADDITIVE:
+  an absent or unrecognized value keeps the strict rule.
 
 ### Action matrix (stop.ts)
 
@@ -219,28 +234,36 @@ One batched fork per STOP still — the zero-guards case reuses the same
 |---|---|
 | `blocked` | Allow stop (a declared hard blocker is a legitimate ending) |
 | `complete` + verified | Allow stop |
-| `complete` + unverified | Hold as partial |
+| `complete` + `requestKind: "conversational"` | Allow stop — an ANSWER has no ACT to show, so the three-part test cannot apply |
+| `complete` + unverified (action ask, or no `requestKind`) | Hold as partial |
 | `partial` | Hold: `[PARTIAL RESULT]` note → COLLECT without `markTurnBoundary()` |
 | `question` (goal unmet) | Hold as stall: the stall path reuses the `[STALL PREVENTED]` wording family |
 | malformed / non-JSON / throw | Fail-open: allow stop |
 
+The `conversational` row is what keeps arming on every parked turn from
+spinning: without it EVERY ordinary reply in auto mode would be held (an answer
+has no tool act, so "verified" is unreachable) and a hold returns COLLECT, so the
+loop would cycle COLLECT↔STOP with no counter and no cap. It is strictly
+additive — an absent or unrecognized `requestKind` keeps the strict ACT-required
+rule, and the `ending` must still be `complete` (a `partial` or `question`
+reading of a conversational request still holds).
+
 The `[PARTIAL RESULT]` note says: continue and complete with concrete
 artifacts — **do not ask, do not wait for approval** — or declare a hard
-blocker as a statement. From the 2nd consecutive hold it names the count and
-the previous attempt's reason (from `TurnVars.verifiedEndingLastReason`,
-which is compaction-proof — TurnVars is never summarized, so the loop cannot
-retry forgotten failures), plus the exits: new tool results, a declared
-blocker, ESC, or the flag.
+blocker as a statement. It names the exits (new tool results, a declared
+blocker, ESC, or the flag) and states that restating the same claim will not
+clear it.
 
-### No cap, and what bounds it instead
+### No cap, and no counter either
 
-`TurnVars.verifiedEndingHolds` counts consecutive general holds for ESCALATION
-WORDING only — there is no threshold, no abandonment, no forced exit. The
-exits are: finish with evidence, declare a hard blocker, ESC (checked before
-the gate every round), fail-open on evaluator malfunction, or the flag. The
-hold count and last reason are injected INTO the evaluator prompt as state,
-so the `blocked` valve can fire on repetition (an undecidable request
-retried N times reads as impossible) — that is state injection, not a cap.
+There is no threshold, no abandonment, no forced exit, and NO hold counter: a
+hold does not end the turn, so TurnVars is not the place to remember one, and
+every fact an escalation would name is already present in the conversation —
+the newest `preventstop` note carries the evaluator's grounds (the gate's
+EVIDENCE requirement lives in the prompt), and the live guards are always
+readable from the todo store. The exits are: finish with evidence, declare a
+hard blocker, ESC (checked before the gate every round), fail-open on
+evaluator malfunction, or the flag.
 
 ### Observability
 
@@ -326,21 +349,28 @@ Fail-open is the rule: a broken evaluator must never trap the agent.
 
 ## Observability
 
-- `[STOP BLOCKED]` SYSTEM note: todo id + name, guard text, grounds, hold count
-  from the 2nd hold, and the release call.
+- `[STOP BLOCKED]` SYSTEM note: todo id + name, the guard text, and the release
+  call. The evaluator's one-sentence `reason` is printed only by the
+  `[PARTIAL RESULT]` (zero-guard) note, whose verdict has no guard to quote.
 - `[STALL PREVENTED]` SYSTEM note: same fields, plus the fact that the last
   message was a question and the remedy (state an assumption and act, or
-  declare a hard blocker as a statement). Escalating holds name the stall
-  count.
-- `ctx.core.brief('info', 'stop', ...)` on every hold — `Stop guard held
-  (#<id>, hold <n>)` or `Stall prevented (#<id>, hold <n>) — backward-ask
-  deflected`.
-- The hint round's OUT-OF-BAND sections gain `## Stop Guards (held)`, so a
-  confused analyzer sees the guard, the hold count AND the cause
-  (`STALL (backward-ask with the goal unmet) — act on a stated assumption or
-  declare a hard blocker` vs `goal unmet — satisfy the guard with concrete,
-  verifiable evidence`) instead of inventing a blocker from repeated "I'm
-  done" claims.
+  declare a hard blocker as a statement).
+- `ctx.core.brief('info', 'stop', ...)` on every hold — `Stop guard held (#<id>)`
+  or `Stall prevented (#<id>) — backward-ask deflected`. A hold emits one line
+  each time, so a spin is visible without any counter.
+  The hold note is emitted with the `preventstop` topic and the producer retires
+  its own predecessor (`blankNotesByTopic('preventstop', 0)`) before writing the
+  new one — STOP is not a COLLECT producer, so the COLLECT-owned sweep would
+  never see it. The newest note is therefore the ONLY one in context, which is
+  what bounds a long uncapped hold now that the counter is gone.
+- The hint round's OUT-OF-BAND sections gain
+  `## Stop Guards (live — may not have fired)`, read from `getPreventStopTodos()`:
+  an INVENTORY of guards that could block, never a claim that one did. The
+  analyzer sees each live guard's condition instead of inventing a blocker from
+  repeated "I'm done" claims, while the actual hold stays attributable to the
+  note in the transcript. This matters because a turn CAN be held with zero
+  guards (the partial-result path), so "guard present" and "guard blocked" are
+  not the same statement.
 - The gate draws the spinner `Checking stop guards...` for the duration of its
   own fork — the terminal is otherwise blank at exactly the moment the turn
   was NOT allowed to end (see the spinner comment in
@@ -354,17 +384,18 @@ Fail-open is the rule: a broken evaluator must never trap the agent.
 | `src/types.ts` | `TodoItem.reactivate` → `preventStop`; `TodoModule.pinTodo` param; `getReactivationCandidates` → `getPreventStopTodos` |
 | `src/context/shared/todo.ts` | guard storage, annotation, `getPreventStopTodos`, `hasOpenTodo` |
 | `src/tools/todo_pinning.ts` | `preventStop` parameter + lead-facing description |
-| `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` classification + `stall` flag; zero-guard branch armed by the trailing `#requestContinuation` keyword (`chat.assistantContent`) |
-| `src/loop/states/stop.ts` | gate placement, `[STOP BLOCKED]` / `[STALL PREVENTED]` notes, escalation, `preventStopStalls`; passes `chat.assistantContent` to the gate |
-| `src/utils/end-keyword.ts` | NEW — `END_KEYWORDS` registry, `parseEndKeyword`, `stripEndKeywords` |
-| `src/utils/letter-box.ts` | `displayLetterBox` strips end keywords before terminal draw |
-| `src/loop/agent-io.ts` | `brief()` strips end keywords from `text` / `detail` |
-| `src/serve/serve-history.ts` | `projectDisplayRecord` strips end keywords from every WebUI row |
-| `src/loop/state-machine.ts` | `TurnVars.preventStopHolds`, `TurnVars.preventStopStalls` |
+| `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` + `requestKind` classification and the `stall` flag; zero-guard branch armed by `willParkInAwait(env)` (`src/loop/await-park.ts`) or, when the turn will not park, by the trailing `#requestContinuation` keyword |
+| `src/loop/await-park.ts` | `willParkInAwait(env)` — the ONE "will this turn end park in AWAIT" decision, shared by PROMPT and the STOP gate; owns the seeded-first-query singleton (`setInitialQuery` / `takeInitialQuery`), re-exported by `prompt.ts` |
+| `src/loop/states/stop.ts` | gate placement, `[STOP BLOCKED]` / `[STALL PREVENTED]` / `[PARTIAL RESULT]` notes; passes `chat.assistantContent` to the gate; retires its own previous hold note (`blankNotesByTopic('preventstop', 0)`) and writes the new one under the `preventstop` topic |
+| `src/utils/end-keyword.ts` | NEW — `END_KEYWORDS` registry, `parseEndKeyword`, `splitEndKeyword`; nothing is deleted from a display surface |
+| `src/utils/letter-box.ts` | `displayLetterBox` prints the reply verbatim (internal markup aside); no keyword strip |
+| `src/loop/agent-io.ts` | `brief()` relays `text` / `detail` verbatim; no keyword strip |
+| `src/serve/serve-history.ts` | `projectDisplayRecord` keeps the row text verbatim and sets `endKeyword` for a CLOSING keyword on AGENT rows, which the WebUI draws as a capsule; nothing is deleted |
+| `src/loop/state-machine.ts` | reactivation field removed from TurnVars; hold state deliberately absent (a held turn holds nothing) |
 | `src/loop/states/collect.ts` | reactivation pass removed from the nudge cycle |
 | `src/loop/prompts/common.ts` | Prevent-Stop Guards section replaces Reactivation |
-| `src/loop/hint-round.ts` | `## Stop Guards (held)` out-of-band section, with the hold cause (stall vs goal-unmet) |
-| `src/tests/**` | todo/pinning tool tests rewritten; parser + gate tests added; stall cases added to `loop/states/stop-prevent-stop.test.ts` |
+| `src/loop/hint-round.ts` | `## Stop Guards (live — may not have fired)` out-of-band section, an inventory read from the todo store (never a claim that a guard blocked) |
+| `src/tests/**` | todo/pinning tool tests rewritten; parser + gate tests added; zero-guard arming cases (auto / interactive / flag off) in `loop/states/stop-prevent-stop.test.ts` |
 
 ## Usage Example
 

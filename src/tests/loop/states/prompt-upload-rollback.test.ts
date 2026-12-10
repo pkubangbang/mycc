@@ -169,7 +169,8 @@ vi.mock('../../../utils/multiline-input.js', () => ({
 }));
 
 // --- Import after mocks ------------------------------------------------------
-import { handlePrompt, setInitialQuery } from '../../../loop/states/prompt.js';
+import { handlePrompt } from '../../../loop/states/prompt.js';
+import { setInitialQuery } from '../../../loop/await-park.js';
 import { getSteeringManager } from '../../../loop/steering-manager.js';
 import { AgentState } from '../../../loop/state-machine.js';
 import { Triologue } from '../../../loop/triologue.js';

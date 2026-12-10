@@ -18,8 +18,9 @@ Implemented in `src/utils/end-keyword.ts`.
 | Case | case-sensitive (registry keys are exact) |
 | Word boundary | a token immediately preceded by `\w` or `#` (e.g. `foo#requestContinuation`, `##x`) is NOT a keyword |
 
-`parseEndKeyword(text)` returns the trailing keyword's descriptor or `null`.
-A token in the middle of the body carries no meaning.
+`parseEndKeyword(text)` returns `{ name }` — `name` is present only when the text
+closes with a registered keyword, and the result is `{}` otherwise (never
+`null`). A token in the middle of the body carries no meaning.
 
 ## Registered keywords
 
@@ -33,13 +34,31 @@ A token in the middle of the body carries no meaning.
 
 1. `isVerifiedEnding()` — `MYCC_VERIFIED_ENDING !== 'false'` (`src/config.ts`),
 2. `env.scope === 'main'` (teammates never run the general check),
-3. the turn's final assistant message (`chat.assistantContent`) parses to
+3. **either** `willParkInAwait(env)` — this turn end PARKS the loop in AWAIT,
+   **or** the turn's final assistant message (`chat.assistantContent`) parses to
    `#requestContinuation`.
 
-With no keyword the branch does not run: the model is treated as having
-declared the turn complete, and the turn ends normally — no extra forkChat.
-With the keyword the verdict schema, the `ending` enum and the `[PARTIAL
-RESULT]` escalation all behave as described in
+The park predicate is not "the lead is in auto mode". `willParkInAwait()`
+(`src/loop/await-park.ts`) is the ONE decision PROMPT also uses to choose AWAIT
+over prompting, so the two cannot drift. It returns true when auto is already
+on, OR when the autofly trigger is armed (`--debug-autofly`, or a joined channel
+with a fresh peer) and the turn reached `autoflyThreshold` LLM stages — where
+`getAuto()` is still FALSE, because PROMPT engages auto only afterwards. A
+seeded first query (`--from`) is the exception: PROMPT must run that query, so
+the turn is not parked and the predicate returns false.
+
+When the turn parks, the keyword is irrelevant: the check runs on every such
+turn end. The model's own verdict about its reply must not decide whether that
+reply gets audited — a model that believes it is done never declares "not
+finished", and that belief is exactly what the check exists to test. When the
+loop parks, nothing else pushes the agent back to work, so an inferred
+"unfinished" is the only remaining correction.
+
+When the turn does NOT park (a human is about to judge the same report), the
+branch runs only with the keyword: an unconditional forkChat on every turn end
+is not worth its cost. Without the keyword the turn ends normally — no extra
+forkChat. With it, the verdict schema, the `ending` enum and the
+`[PARTIAL RESULT]` note all behave as described in
 [pinned-todo-prevent-stop.md](pinned-todo-prevent-stop.md) §"Verified Ending".
 
 A DECLARED `preventStop` guard on a pinned todo is independent of the keyword:
@@ -48,30 +67,41 @@ guards hold in every mode and never require it.
 Interaction notes:
 
 - **crossroad** — when crossroad truncates `chat.assistantContent` to a prefix
-  in the same turn, the keyword is gone with it; crossroad already returns
+  in the same turn, the keyword is gone with it; that matters only in
+  interactive mode (auto arms regardless), and crossroad already returns
   COLLECT, so the two mechanisms do not double-hold.
 - **ESC / flag** — ESC wins before the gate, and `MYCC_VERIFIED_ENDING=false`
   disables the whole general branch.
 - **fail-open** — every failure path (no fork, throw, non-JSON, malformed
   verdict) allows the stop.
 
-## Display strip vs journal fidelity
+## Display: render, never delete
 
-The keyword is filtered out **before display only**:
+The keyword is **never removed** from any surface. Only the CLOSING occurrence
+is display machinery, and every surface shows the text exactly as the model
+wrote it:
 
-| Surface | Keyword visible? | Site |
+| Surface | The closing keyword | A NON-closing occurrence |
 |---|---|---|
-| Terminal letter box | no | `displayLetterBox` in `src/utils/letter-box.ts` |
-| Terminal brief (text + detail) | no | `brief()` in `src/loop/agent-io.ts` |
-| WebUI (live socket, `/history`, refresh) | no | `projectDisplayRecord` in `src/serve/serve-history.ts` |
-| Journal (`transcript-*.jsonl`) | YES | written raw |
-| `/load` (`--from`) summarizer | YES | reads the raw transcript |
+| Terminal letter box / brief | printed verbatim | printed verbatim (quoted prose) |
+| WebUI (live socket, `/history`, refresh) | the row keeps `content` verbatim AND carries `endKeyword` + `body`; the renderer draws `body` and then that one token as a capsule tag, so it appears once | rendered as ordinary text, no marker |
+| Journal (`transcript-*.jsonl`) | written raw | written raw |
+| `/load` (`--from`) summarizer | reads the raw transcript | reads the raw transcript |
 
-`stripEndKeywords(text)` removes every registered keyword occurrence (so a
-mid-body duplicate is stripped too) and leaves unknown `#hashtags` untouched.
-It is applied at the three display收口 points only; never at the journal
-write. Keeping the raw keyword in the transcript is deliberate — debugging
-must see exactly what the model emitted.
+Why not strip: a `#requestContinuation` quoted inside prose (an explanation of
+this very contract, a pasted prompt) is not a declaration, and deleting it
+mangles the sentence. `splitEndKeyword(text)` therefore returns
+`{ name, body }`: `name` is set ONLY for the closing declaration, `body` is the
+text with just that one occurrence removed. `body` is what the WebUI body
+renders; the capsule supplies the token, so the row shows it exactly once.
+
+Only AGENT rows are marked (`projectDisplayRecord` in
+`src/serve/serve-history.ts`): the capsule asserts "this turn is unfinished",
+which is a claim about an agent turn. A `#requestContinuation` a user typed stays
+in that row's `content` with no marker. The client never deletes anything;
+`sameSubmittedText` (src/web/src/submitted-text.ts) applies the same
+closing-only rule on both sides of the echo comparison, from its own copy of the
+registry.
 
 ## Adding another keyword
 
@@ -79,5 +109,9 @@ must see exactly what the model emitted.
    meaning and the state branch it drives.
 2. Wire the consumer (the STOP gate, a display surface, …) to
    `parseEndKeyword(...).name`.
-3. Cover it in `src/tests/utils/end-keyword.test.ts`; display behaviour in
+3. Add the name to `REGISTERED_KEYWORDS` in `src/web/src/submitted-text.ts` —
+   the client keeps its own copy of the registry for echo matching, and
+   `src/tests/web/end-keyword-registry-parity.test.ts` fails until the two
+   lists agree.
+4. Cover it in `src/tests/utils/end-keyword.test.ts`; display behaviour in
    `src/tests/loop/stop-display-strip.test.ts`.

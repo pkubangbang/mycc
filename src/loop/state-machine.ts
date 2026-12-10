@@ -109,44 +109,6 @@ export interface TurnVars {
    * TurnVars so the PROMPT/AWAIT turn boundary naturally clears it.
    */
   collectTransientRetries: number;
-  /**
-   * Consecutive STOP-guard holds per todo id, within the current turn.
-   *
-   * Lives on TurnVars because a hold does NOT end the turn (STOP→COLLECT skips
-   * `markTurnBoundary()`), so nothing that normally clears state runs. It lets
-   * the hold note escalate from the second hold onward (naming the count and
-   * the release call) instead of repeating the identical message. There is NO
-   * hard cap — a residual spin is possible if the evaluator never accepts the
-   * evidence; that risk is documented in docs/loop/pinned-todo-prevent-stop.md.
-   */
-  preventStopHolds?: Record<number, number>;
-
-  /**
-   * Ids whose most recent hold was a STALL (a backward-ask with the goal
-   * unmet), as opposed to a plain goal-unmet hold. Lives alongside
-   * `preventStopHolds` so the hint round can tag WHY the turn keeps
-   * continuing (act-on-assumption vs satisfy-the-guard) instead of inventing
-   * a generic blocker. Set/cleared by stop.ts on each hold.
-   */
-  preventStopStalls?: Record<number, true>;
-
-  /**
-   * VERIFIED ENDING: consecutive general (zero-guards) holds within the
-   * current turn. Same lifecycle as `preventStopHolds` (compaction-proof —
-   * TurnVars is never summarized) — drives the [PARTIAL RESULT] note's
-   * escalation wording from the 2nd hold onward. There is deliberately NO
-   * cap: the count exists so the user can SEE the hold, not so the machine
-   * can stop it (the value hierarchy — visibility over silent release).
-   */
-  verifiedEndingHolds?: number;
-
-  /**
-   * VERIFIED ENDING: the evaluator's one-sentence reason from the LAST
-   * general hold. Compaction-exempt (TurnVars survives summarization), so
-   * the next hold note can name what the previous attempt failed on instead
-   * of letting the loop retry forgotten failures. Cleared when the turn ends.
-   */
-  verifiedEndingLastReason?: string;
 }
 
 /** Pass lifetime — fresh at every COLLECT entry, flows LLM→HOOK→{TOOL|STOP} */
@@ -203,6 +165,7 @@ export interface ChatData {
 /** Returns the next state, or null to signal machine exit */
 export type HandlerResult = AgentState | null;
 
+/** A state handler. Args: environment, per-turn vars, chat data. */
 export type StateHandler = (env: MachineEnv, turn: TurnVars, chat: ChatData) => Promise<HandlerResult>;
 
 // ============================================================================

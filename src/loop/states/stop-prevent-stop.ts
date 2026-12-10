@@ -18,12 +18,17 @@
  * SYSTEM note saying what is still missing.
  *
  * ARMING (one batched fork; see the arming site at the top of the body).
- * Two declarative sources arm the gate:
- *   - DECLARED guards — a pinned `preventStop` todo — hold in EVERY mode.
- *   - DECLARED end keyword — with ZERO guards, the gate runs only when the
- *     model's final message CLOSES with `#requestContinuation`, i.e. the model
- *     itself declares "not finished" (see docs/loop/end-keyword.md). The system
- *     audits a declared state; it never infers one on every turn end.
+ * DECLARED guards — a pinned `preventStop` todo — hold in EVERY mode.
+ * The INFERRED zero-guard check arms whenever the end of turn PARKS the loop in
+ * AWAIT (`willParkInAwait()`, the same predicate PROMPT uses to make that
+ * decision): there an inferred "unfinished" is the only thing that can still
+ * push the agent back to work. It must NOT depend on the model's own verdict
+ * about its reply — a model that believes it is done never declares "not
+ * finished", and that belief is exactly what the check audits.
+ * The trailing `#requestContinuation` keyword (docs/loop/end-keyword.md) is an
+ * ADDITIONAL arm for interactive mode, where PROMPT blocks on a human who is
+ * about to judge the same report and an unconditional fork on every turn end is
+ * not worth its cost.
  *
  * ONE BATCHED CALL
  * ----------------
@@ -42,8 +47,8 @@
  * guard released, re-pinned or edited between the prompt and the verdict has a
  * different hash, so its verdict is voided instead of holding the turn on a
  * deadline that no longer exists. Do not re-claim more than that. The real
- * defence against confabulation is the escalation in `stop.ts`
- * (`TurnVars.preventStopHolds`) plus the EVIDENCE rule in the prompt.
+ * defence against confabulation is the EVIDENCE rule and the three-part
+ * verified-complete test in the evaluator prompt.
  *
  * The gate never MUTATES the todo — it only reports.
  *
@@ -51,9 +56,10 @@
  * ---------
  * Every failure path (no guards, forkChat throws, non-JSON, malformed entry,
  * ESC) returns "no hold". A broken evaluator must never trap the agent in an
- * unbreakable loop; the residual risk of a model that keeps judging a guard as
- * held is handled by the escalation in `stop.ts` (see `TurnVars.preventStopHolds`)
- * and is documented in docs/loop/pinned-todo-prevent-stop.md.
+ * unbreakable loop; a model that keeps judging a guard as held is answered by
+ * the note naming both exits (satisfy the guard with evidence, or release it
+ * with `todo_pinning(pinned=false)`) and by ESC, which always interrupts. There
+ * is deliberately no cap — see docs/loop/pinned-todo-prevent-stop.md.
  */
 
 import type { MachineEnv } from '../state-machine.js';
@@ -63,6 +69,7 @@ import { startSpinner, stopSpinner } from '../../engine/chat-helpers.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
 import { isVerifiedEnding } from '../../config.js';
 import { parseEndKeyword } from '../../utils/end-keyword.js';
+import { willParkInAwait } from '../await-park.js';
 
 /**
  * Shape of a single guard verdict returned by the LLM via forkChat.
@@ -101,11 +108,18 @@ interface PreventStopVerdict {
    */
   completeness?: { verdict: 'verified' | 'unverified' };
   /**
-   * Self-audit compared to the PREVIOUS stop attempt: did this round produce
-   * NEW artifacts toward the goal, or only restate the same state in
-   * different words? Consumed by stop.ts for the stalemate escalation.
+   * What the USER's request asked for — the axis the three-part test keys on.
+   * - 'action'         — change or inspect state (write, fix, run, delete,
+   *   investigate): `complete` is only accepted as VERIFIED.
+   * - 'conversational' — an answer/discussion that needs no tool act: a direct
+   *   answer IS complete, so the ACT+CHECK+COVERAGE test cannot apply.
+   *
+   * Optional on purpose: an absent or unrecognized value falls back to the
+   * strict (ACT-required) rule, i.e. exactly the behaviour before this field
+   * existed. The widening is strictly additive — a verdict that omits it can
+   * never be treated as conversational.
    */
-  delta?: 'new-artifacts' | 'restated-only' | 'no-change';
+  requestKind?: 'action' | 'conversational';
 }
 
 /** Outcome of the STOP gate. */
@@ -189,32 +203,34 @@ export function parsePreventStopResult(raw: string): PreventStopVerdict[] | null
 /**
  * Evaluate every pinned todo's `preventStop` guard in one batched call.
  *
- * @param holdState VERIFIED ENDING hold memory from TurnVars (compaction-
- *   proof): the consecutive general-hold count and the previous hold's
- *   evaluator reason. Injected into the prompt as STATE — never used as a
- *   cap; it lets the 'blocked' valve fire on repetition and the delta
- *   self-audit reference the previous attempt.
  * @param finalContent the model's final assistant text for this pass. With
- *   ZERO guards it is the ONLY arming signal: the gate runs when that text
- *   CLOSES with `#requestContinuation`.
+ *   zero guards the arming decision does NOT read it whenever the turn will
+ *   park in AWAIT (`willParkInAwait`) — there the check runs regardless, so
+ *   the model's own verdict about its reply cannot decide whether that reply
+ *   is audited. It is an ADDITIONAL arming signal only when the turn will NOT
+ *   park (the interactive case): the gate then runs when that text CLOSES with
+ *   `#requestContinuation`.
  * @returns `{ held: true, guard, reason }` when a guard holds (the turn must
  *   continue); `{ held: false }` in every other case, including every failure.
  */
-export async function checkPreventStop(
-  env: MachineEnv,
-  holdState?: { count: number; lastReason?: string },
-  finalContent?: string
-): Promise<PreventStopResult> {
+export async function checkPreventStop(env: MachineEnv, finalContent?: string): Promise<PreventStopResult> {
   const { triologue, ctx } = env;
   const guards = ctx.todo.getPreventStopTodos();
   const end = parseEndKeyword(finalContent ?? '');
 
-  // VERIFIED ENDING (zero guards): the model DECLARES "not finished" by closing
-  // its message with `#requestContinuation` (docs/loop/end-keyword.md). Without
-  // that declaration the gate does not run — no inference on ordinary turn
-  // ends, in any mode. Main scope only: children mail the lead, which is their
-  // completion channel.
-  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main' || end.name !== 'requestContinuation')) {
+  // VERIFIED ENDING (zero guards): INFERRED, so it arms exactly where an
+  // inferred "unfinished" is unrecoverable — when this turn end PARKS the loop
+  // in AWAIT (the same predicate PROMPT uses to make that decision), because
+  // there nothing pushes the agent back to work, and, in interactive mode, only
+  // when the model DECLARES "not finished" by closing its message with
+  // `#requestContinuation` (docs/loop/end-keyword.md). When the loop parks, the
+  // keyword is irrelevant: the model's own verdict about its reply must not
+  // decide whether that reply is audited. Main scope only: children mail the
+  // lead, which is their completion channel.
+  if (
+    guards.length === 0 &&
+    (!isVerifiedEnding() || env.scope !== 'main' || !(willParkInAwait(env) || end.name === 'requestContinuation'))
+  ) {
     return NO_HOLD;
   }
 
@@ -252,7 +268,7 @@ export async function checkPreventStop(
     '',
     'Reply with ONLY a JSON array, no other text. Schema:',
     '[',
-    '  {"id": <todo_id>, "hash": "<hash of that guard>", "held": <true|false>, "ending": "<complete|blocked|question|partial>", "reason": "<one sentence>", "evidence": ["<artifact quotes>"], "completeness": {"verdict": "verified|unverified"}, "delta": "new-artifacts|restated-only|no-change"}',
+    '  {"id": <todo_id>, "hash": "<hash of that guard>", "held": <true|false>, "ending": "<complete|blocked|question|partial>", "reason": "<one sentence>", "evidence": ["<artifact quotes>"], "completeness": {"verdict": "verified|unverified"}, "requestKind": "action|conversational"}',
     ']',
     '',
     'Rules:',
@@ -262,19 +278,14 @@ export async function checkPreventStop(
     '- "held" must also be true (with ending "partial") when the final report shows unfinished work even if',
     '  no guard is listed.',
     '- "ending": classify the final assistant message per the definitions above; omit if you cannot tell.',
-    '- "completeness": include only when ending is "complete" — "verified" only under the three-part test.',
-    '- "delta": compared to the PREVIOUS stop attempt — "new-artifacts" when this round produced new tool',
-    '  results toward the goal, "restated-only" when the same state was re-phrased, "no-change" when',
-    '  nothing new appeared. Omit on the first attempt.',
+    '- "requestKind": what the USER asked for. "conversational" when the ask was a question to ANSWER',
+    '  (explain, summarize, discuss, compare, "why…", "what is…") — then a direct answer IS complete and',
+    '  the ACT+CHECK+COVERAGE test does not apply. "action" when the ask was to CHANGE or INVESTIGATE the',
+    '  world (write, fix, run, check, migrate) — then only a verified ending counts. Omit only if genuinely',
+    '  ambiguous; omitting makes the check strict.',
+    '- "completeness": include only when ending is "complete" — "verified" only under the three-part test,',
+    '  or when "requestKind" is "conversational" and the answer actually addresses the question asked.',
     '- Judge EVIDENCE, not intent: the agent saying it will do something is not proof it did.',
-    ...(generalCheck && holdState && holdState.count >= 1
-      ? [
-          '',
-          `Context: this is verified-ending attempt #${holdState.count + 1} for this request.`,
-          ...(holdState.lastReason ? [`The previous attempt was held because: ${holdState.lastReason}.`] : []),
-          'Judge whether this attempt produced NEW evidence toward completion, or only restated the same state.'
-        ]
-      : []),
     ...(generalCheck ? [] : ['- Echo exactly one entry per guard above.'])
   ].join('\n');
 
@@ -327,13 +338,12 @@ export async function checkPreventStop(
   // VERIFIED ENDING, zero-guards case: no guard can hold (there are none), so
   // the only actionable outcome is the report-shape verdict. The first
   // entry's ending decides the turn. 'blocked' allows the stop (a declared
-  // hard blocker is a legitimate ending); 'complete' allows it (optionally
-  // checked against the completeness self-audit — an UNVERIFIED complete is
-  // treated as partial: claims without artifacts are not evidence); anything
-  // else — 'partial' (self-reported leftover work), 'question' (backward-ask
-  // with the request unanswered), or unparseable — holds the turn. Fail-open
-  // only applies to EVALUATOR MALFUNCTION (throw/non-JSON above); an honest
-  // "not finished" verdict holds, per the no-cap contract.
+  // hard blocker is a legitimate ending); 'complete' allows it when the work is
+  // actually shown done — see below. Anything else — 'partial' (self-reported
+  // leftover work), 'question' (backward-ask with the request unanswered), or
+  // unparseable — holds the turn. Fail-open only applies to EVALUATOR
+  // MALFUNCTION (throw/non-JSON above); an honest "not finished" verdict holds,
+  // per the no-cap contract.
   if (generalCheck) {
     const v = verdicts[0];
     if (!v || typeof v.held !== 'boolean') return NO_HOLD; // malformed — fail-open
@@ -344,6 +354,25 @@ export async function checkPreventStop(
     // test is partial. Omitted completeness is handled here too: a 'complete'
     // without the self-audit is a bare claim, not evidence.
     if (v.ending === 'complete' && v.completeness?.verdict === 'verified') return NO_HOLD;
+    // CONVERSATIONAL widening — the ONLY relaxation of the rule above, and the
+    // one that keeps this gate from spinning on ordinary replies.
+    //
+    // The three-part test demands an ACT (a tool call that changed or inspected
+    // state). A request that only asks for an ANSWER has no act to show, so
+    // arming on every turn end (which this check now does whenever the turn
+    // parks in AWAIT) would hold EVERY conversational reply — and holding
+    // returns COLLECT, so the loop would spin COLLECT↔STOP forever with no
+    // counter and no cap. The evaluator therefore also classifies what the user
+    // ASKED for: when the ask was conversational, a 'complete' ending is
+    // accepted without the ACT.
+    //
+    // Strictly additive and fail-closed on the field itself: an ABSENT or
+    // unrecognized `requestKind` keeps the strict ACT-required rule, i.e.
+    // exactly the behaviour before this field existed. Only the exact value
+    // 'conversational' relaxes anything, and the ending must still be
+    // 'complete' — 'partial', 'question' and an unverified 'complete' of an
+    // ACTION request all still hold.
+    if (v.ending === 'complete' && v.requestKind === 'conversational') return NO_HOLD;
     return {
       held: true,
       ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),

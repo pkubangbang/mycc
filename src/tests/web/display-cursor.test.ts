@@ -464,8 +464,10 @@ describe('adoptHistorySnapshot — one decision for BOTH surfaces', () => {
 
 
 describe('submitted-text — the echo must match the PROJECTED row', () => {
-  it('treats a stripped end keyword as the same submission (the duplicate-bubble P1)', () => {
-    // The page echoes the RAW text; serve-history projects stripAnsi+stripEndKeywords.
+  it('treats a closing end keyword as the same submission (the duplicate-bubble P1)', () => {
+    // The page echoes the RAW text; the projected row keeps it verbatim (the
+    // keyword is marked, not deleted), so the comparison key drops the closing
+    // token from BOTH sides.
     expect(sameSubmittedText('fix the flaky test', 'fix the flaky test #requestContinuation')).toBe(true);
     // An UNREGISTERED #token is user text and must stay in the comparison.
     expect(sameSubmittedText('see #123', 'see #123')).toBe(true);
@@ -477,16 +479,37 @@ describe('submitted-text — the echo must match the PROJECTED row', () => {
     expect(normalizeSubmittedText('\x1b[1mbold\x1b[0m  ')).toBe('bold');
   });
 
-  it('a pending echo whose durable row was keyword-stripped is NOT re-appended', () => {
-    const echo = { type: 'user' as const, content: 'fix the flaky test #requestContinuation', optimistic: true };
-    // Before the fix: the raw content never matched the projected row, so the
-    // echo came back at the tail — one send, two bubbles, on every 200.
-    const out = reattachPendingEchoes(
-      [{ type: 'user' as const, content: 'fix the flaky test', seq: 3 }],
-      [echo]
-    );
+  it('a pending echo whose durable row carries the SAME closing keyword is NOT re-appended', () => {
+    // The REACHABLE shape: the projection keeps the user's text verbatim (a user
+    // row is never marked, so nothing is deleted from `content`), which means the
+    // durable row and the raw echo both carry the closing token. The comparison
+    // key drops that ONE occurrence from BOTH sides — that is what makes the two
+    // collide instead of the echo re-appearing at the tail.
+    const withToken = 'fix the flaky test #requestContinuation';
+    const durable = { type: 'user' as const, content: withToken, seq: 3 };
+    const echo = { type: 'user' as const, content: withToken, optimistic: true };
+
+    // Both projections agree, and the key is the text with the declaration gone.
+    expect(normalizeSubmittedText(durable.content)).toBe('fix the flaky test');
+    expect(normalizeSubmittedText(echo.content)).toBe('fix the flaky test');
+    expect(sameSubmittedText(durable.content, echo.content)).toBe(true);
+
+    const out = reattachPendingEchoes([durable], [echo]);
     expect(out).toHaveLength(1);
-    expect(out[0].content).toBe('fix the flaky test');
+    expect(out[0].content).toBe(withToken); // verbatim, keyword included
+  });
+
+  it('treats every trailing-whitespace shape as the same submission', () => {
+    // The client's CLOSING_KEYWORD must accept the SAME tails as the server's
+    // CLOSING_RE, or one side strips the declaration and the other does not and
+    // the echo misses its durable row. A narrow tail class (`[ \t]*\n*[ \t]*`)
+    // silently failed on all six of these.
+    const TAILS = ['\r\n', '\r', ' \n \n', '\u00a0', '\u3000', '\f'];
+    for (const tail of TAILS) {
+      expect(sameSubmittedText('fix the test', `fix the test #requestContinuation${tail}`)).toBe(true);
+    }
+    // A tail carrying real content must still keep the texts apart.
+    expect(sameSubmittedText('fix the test', 'fix the test #requestContinuation.')).toBe(false);
   });
 
   it('drops a pending echo when the /clear came AFTER it was typed', () => {

@@ -6,6 +6,7 @@ import { highlightCode, highlightBash } from '../highlight';
 import { backslashPolicy } from '../backslash-policy';
 import { PLAN_SCOPE_LOG_LABEL } from '../plan-scope';
 import PlanScopeCard from './PlanScopeCard.vue';
+import { bodyWithoutEndKeyword, closingEndKeyword } from '../submitted-text';
 
 const props = defineProps<{
   message: ChatMessage;
@@ -18,6 +19,13 @@ const props = defineProps<{
 
 // User messages align right (WeChat self-bubble style); everything else left.
 const isUser = computed(() => props.message.type === 'user');
+
+/**
+ * Tooltip for the end-keyword capsule. The keyword is a DECLARATION about the
+ * reply ("more work is still coming"), so the pill explains itself instead of
+ * leaving the reader to decode machinery syntax.
+ */
+const END_KEYWORD_HINT = '结束标记：该回合尚未完成，mycc 会继续推进这一任务';
 
 const emit = defineEmits<{ (e: 'jump-prev-await'): void }>();
 
@@ -173,12 +181,37 @@ md.renderer.rules.table_open = (tokens, idx, opts, env, self): string =>
 md.renderer.rules.table_close = (tokens, idx, opts, env, self): string =>
   `${defaultTableClose(tokens, idx, opts, env, self)}\n</div>`;
 
+/**
+ * The end keyword this row DRAWS as a capsule, or null.
+ *
+ * Display-only: the row carries the model's text verbatim (no wire field), and
+ * the renderer decides here that a row ENDING with a registered keyword is a
+ * declaration about the reply rather than prose inside it. AGENT text only —
+ * the capsule says "this turn will continue", which is meaningless on a user
+ * bubble and false on a bash command, todo card or plan-scope block.
+ */
+const endKeyword = computed(() =>
+  isUser.value || isBashCommand.value || isTodoCard.value || isPlanScope.value
+    ? null
+    : closingEndKeyword(props.message.content ?? '')
+);
+
+/**
+ * The text the bubble DRAWS: the content minus its ONE closing declaration when
+ * the capsule is drawn, so the token appears exactly once (in the pill, not also
+ * in the prose). Every other row renders its content verbatim — a keyword quoted
+ * mid-prose, or one inside a bash command or a user message, stays as written.
+ */
+const displayText = computed(() =>
+  endKeyword.value ? bodyWithoutEndKeyword(props.message.content ?? '') : (props.message.content ?? '')
+);
+
 const rendered = computed(() => {
   if (!renderMarkdown.value) return '';
   // Per-message policy (backslash-policy.ts): tool messages that quote paths
   // render with backslashes verbatim; agent prose keeps markdown escapes.
   const renderer = backslashPolicy(props.message) === 'verbatim' ? mdVerbatim : md;
-  return renderer.render(props.message.content);
+  return renderer.render(displayText.value);
 });
 
 // Ref to the markdown-body element so the delegated click handler can bind
@@ -410,8 +443,20 @@ function quoteContent(): void {
           <div ref="markdownBodyEl" class="markdown-body" v-html="rendered"></div>
         </template>
         <template v-else>
-          {{ message.content }}
+          {{ displayText }}
         </template>
+        <!-- End-keyword capsule: the CLOSING `#requestContinuation` is a
+             declaration about the reply, not prose inside it. The row carries the
+             model's text verbatim (no wire field); this component detects the
+             closing keyword at render time and draws it as a small pill so the
+             reader sees "this turn will continue" without reading machinery
+             syntax. A non-closing occurrence draws no pill and renders as
+             ordinary text. `endKeyword` owns the AGENT-ONLY scope; the body above
+             is `displayText`, which drops the token when this pill is drawn, so it
+             is never printed twice. -->
+        <div v-if="endKeyword" class="end-keyword-row">
+          <span class="end-keyword-pill" :title="END_KEYWORD_HINT">#{{ endKeyword }}</span>
+        </div>
         <!-- Action toolbar — only on agent markdown replies (type:'result').
              Lives inside the bubble, below the markdown body, right-aligned,
              separated by a hairline divider. Download the raw markdown,
@@ -1029,5 +1074,31 @@ function quoteContent(): void {
 }
 .toolbar-btn:active {
   background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+/* End-keyword capsule — the CLOSING `#requestContinuation` drawn as a small
+   pill under the reply body. It states a fact about the turn (the reply is a
+   "not finished" declaration), so it is styled like the other status chips:
+   muted tint, rounded, no shadow. A block of its own (the body above it already
+   dropped the token), so the tag never shares a line with prose it contradicts. */
+.end-keyword-row {
+  margin-top: 8px;
+  line-height: 1.2;
+}
+.end-keyword-pill {
+  display: inline-block;
+  /* A registered keyword is one unbreakable token in a monospace face: without
+     a cap it overflows a narrow bubble instead of shrinking. The cap keeps it
+     inside the bubble and lets a long name break if it ever has to. */
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 11px;
+  cursor: default;
+  user-select: text;
 }
 </style>

@@ -31,6 +31,7 @@ vi.mock('../../../engine/chat-helpers.js', () => ({
 import { checkPreventStop } from '../../../loop/states/stop-prevent-stop.js';
 import { parsePreventStopResult } from '../../../loop/states/stop-prevent-stop.js';
 import { Todo } from '../../../context/shared/todo.js';
+import { autoState } from '../../../loop/auto-state.js';
 import type { MachineEnv } from '../../../loop/state-machine.js';
 
 /** Minimal MachineEnv: real Todo + a fake triologue/ctx surface. */
@@ -404,46 +405,70 @@ describe('checkPreventStop — STALL PREVENTION (ending classification)', () => 
   });
 });
 
-describe('checkPreventStop — END-KEYWORD trigger (`#requestContinuation`)', () => {
+describe('checkPreventStop — zero-guard arming (auto unconditional, keyword additional)', () => {
   let todo: Todo;
   let env: MachineEnv;
 
-  /** The closing declaration the gate arms on. */
+  /** The closing declaration that arms the check in INTERACTIVE mode. */
   const DECLARED = 'Still working on it. #requestContinuation';
 
   beforeEach(() => {
-    // Flag ON — the zero-guard check is live, so only the keyword decides.
+    // Flag ON — the zero-guard check is live; the MODE decides arming.
     delete process.env.MYCC_VERIFIED_ENDING;
     todo = new Todo();
     env = makeEnv(todo);
     forkChatMock.mockReset();
+    autoState.setAuto(false);
   });
 
   afterEach(() => {
+    autoState.setAuto(false);
     process.env.MYCC_VERIFIED_ENDING = 'false';
   });
 
-  it('does NOT arm without the keyword (no fork, no hold)', async () => {
-    const r = await checkPreventStop(env, undefined, 'All done, everything passes.');
+  it('ARMS in AUTO mode with no keyword — the regression lock', async () => {
+    // The audited party must not decide whether the reply is audited: a model
+    // that believes it is done answers "complete" with no keyword, and in auto
+    // that used to park the loop in AWAIT on a half-finished turn.
+    autoState.setAuto(true);
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: true, ending: 'partial' }]));
+
+    const r = await checkPreventStop(env, 'All done, everything passes.');
+
+    expect(forkChatMock).toHaveBeenCalledTimes(1);
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+  });
+
+  it('does NOT arm in INTERACTIVE mode without the keyword (no fork, no hold)', async () => {
+    const r = await checkPreventStop(env, 'All done, everything passes.');
     expect(r.held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('does NOT arm when the keyword is mid-body', async () => {
-    const r = await checkPreventStop(env, undefined, 'Use #requestContinuation if unfinished.');
+  it('does NOT arm in INTERACTIVE mode when the keyword is mid-body', async () => {
+    const r = await checkPreventStop(env, 'Use #requestContinuation if unfinished.');
     expect(r.held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('does NOT arm when no final content is supplied at all', async () => {
+  it('does NOT arm in INTERACTIVE mode when no final content is supplied at all', async () => {
     expect((await checkPreventStop(env)).held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('ARMS on the closing keyword in INTERACTIVE mode (auto mode is not required)', async () => {
-    // The regression lock for this change: the gate used to arm only in auto.
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: true, ending: 'partial' }]));
-    const r = await checkPreventStop(env, undefined, DECLARED);
+  it('ARMS on the closing keyword in INTERACTIVE mode', async () => {
+    const withPartial = () =>
+      forkChatMock.mockImplementation(async () =>
+        JSON.stringify([{ id: 0, hash: '', held: true, ending: 'partial' }])
+      );
+
+    // Baseline: no keyword → the gate must not even fork.
+    expect((await checkPreventStop(env, 'All done, everything passes.')).held).toBe(false);
+    expect(forkChatMock).not.toHaveBeenCalled();
+
+    withPartial();
+    const r = await checkPreventStop(env, DECLARED);
     expect(forkChatMock).toHaveBeenCalledTimes(1);
     expect(r.held).toBe(true);
     expect(r.partial).toBe(true);
@@ -451,27 +476,27 @@ describe('checkPreventStop — END-KEYWORD trigger (`#requestContinuation`)', ()
 
   it('ALLOWS the stop when the declared ending is verified complete', async () => {
     forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        { id: 0, hash: '', held: false, ending: 'complete', completeness: { verdict: 'verified' } }
-      ])
+      JSON.stringify([{ id: 0, hash: '', held: false, ending: 'complete', completeness: { verdict: 'verified' } }])
     );
-    expect((await checkPreventStop(env, undefined, DECLARED)).held).toBe(false);
+    expect((await checkPreventStop(env, DECLARED)).held).toBe(false);
   });
 
   it('ALLOWS the stop on a declared hard blocker', async () => {
     forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: true, ending: 'blocked' }]));
-    expect((await checkPreventStop(env, undefined, DECLARED)).held).toBe(false);
+    expect((await checkPreventStop(env, DECLARED)).held).toBe(false);
   });
 
-  it('does NOT arm for a teammate scope', async () => {
+  it('does NOT arm for a teammate scope, even in AUTO mode', async () => {
+    autoState.setAuto(true);
     const teammateEnv = { ...env, scope: 'teammate' } as unknown as MachineEnv;
-    expect((await checkPreventStop(teammateEnv, undefined, DECLARED)).held).toBe(false);
+    expect((await checkPreventStop(teammateEnv, DECLARED)).held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('does NOT arm when the VERIFIED_ENDING flag is off', async () => {
+  it('does NOT arm when the VERIFIED_ENDING flag is off, even in AUTO mode', async () => {
+    autoState.setAuto(true);
     process.env.MYCC_VERIFIED_ENDING = 'false';
-    expect((await checkPreventStop(env, undefined, DECLARED)).held).toBe(false);
+    expect((await checkPreventStop(env, DECLARED)).held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
@@ -479,9 +504,91 @@ describe('checkPreventStop — END-KEYWORD trigger (`#requestContinuation`)', ()
     const a = todo.createTodo('A');
     todo.pinTodo(a.id, a.hash, true, 'ga');
     reply(todo, a.id, true);
-    const r = await checkPreventStop(env, undefined, 'Everything is done.');
+    const r = await checkPreventStop(env, 'Everything is done.');
     expect(r.held).toBe(true);
     expect(r.guard?.id).toBe(a.id);
+  });
+});
+
+describe('checkPreventStop — conversational widening (the AUTO spin fix)', () => {
+  let todo: Todo;
+  let env: MachineEnv;
+
+  /** AUTO arms the zero-guard check; the verdict below is the subject. */
+  const AUTO = 'Here is the explanation you asked for.';
+
+  beforeEach(() => {
+    delete process.env.MYCC_VERIFIED_ENDING;
+    todo = new Todo();
+    env = makeEnv(todo);
+    forkChatMock.mockReset();
+    autoState.setAuto(true); // arms on every turn end — the spin-prone path
+  });
+
+  afterEach(() => {
+    autoState.setAuto(false);
+    process.env.MYCC_VERIFIED_ENDING = 'false';
+  });
+
+  /** One verdict, as the evaluator would return it. */
+  const verdict = (v: Record<string, unknown>) => {
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: false, ...v }]));
+  };
+
+  it('ALLOWS the stop for a conversational request answered without any tool act', async () => {
+    // The regression this widening exists for: an answer has no ACT to show, so
+    // the three-part test can never pass — holding here would spin
+    // COLLECT↔STOP forever (no counter, no cap) on every ordinary reply.
+    verdict({ ending: 'complete', requestKind: 'conversational' });
+
+    const r = await checkPreventStop(env, AUTO);
+
+    expect(forkChatMock).toHaveBeenCalledTimes(1);
+    expect(r.held).toBe(false);
+  });
+
+  it('STILL HOLDS an action request whose completion is unverified', async () => {
+    // The gate must keep auditing real work: 'action' + bare claim is a hold.
+    verdict({ ending: 'complete', requestKind: 'action', completeness: { verdict: 'unverified' } });
+
+    const r = await checkPreventStop(env, 'I ran the tests and everything passes.');
+
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+  });
+
+  it('ALLOWS the stop for an action request verified against artifacts', async () => {
+    verdict({ ending: 'complete', requestKind: 'action', completeness: { verdict: 'verified' } });
+    expect((await checkPreventStop(env, 'All green.')).held).toBe(false);
+  });
+
+  it('is STRICTLY ADDITIVE: an absent requestKind decides exactly as before', async () => {
+    // Pre-widening reply shape — unverified complete with no requestKind must
+    // still hold. If this ever passes through, the change stopped being additive.
+    verdict({ ending: 'complete', completeness: { verdict: 'unverified' } });
+    expect((await checkPreventStop(env, AUTO)).held).toBe(true);
+  });
+
+  it('does not relax an ACTION reading smuggled into a conversational request', async () => {
+    // Only the exact 'conversational' value relaxes; an unknown value falls back
+    // to the strict rule (fail-closed on the field itself).
+    verdict({ ending: 'complete', requestKind: 'chatty' });
+    expect((await checkPreventStop(env, AUTO)).held).toBe(true);
+  });
+
+  it('a conversational request that leaves work OPEN still holds', async () => {
+    // Widening keys on the ASK, never on the ending: a partial report holds.
+    verdict({ ending: 'partial', requestKind: 'conversational', reason: 'still to do: X' });
+    const r = await checkPreventStop(env, AUTO);
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+  });
+
+  it('a conversational request ending in a backward-ask is still a stall', async () => {
+    verdict({ ending: 'question', requestKind: 'conversational', held: true });
+    const r = await checkPreventStop(env, AUTO);
+    expect(r.held).toBe(true);
+    expect(r.stall).toBe(true);
   });
 });
 
