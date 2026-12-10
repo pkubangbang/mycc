@@ -28,34 +28,50 @@ import { setWrapUpStateReporter } from '../wrap-up-state.js';
 import { exitAutoMode } from '../exit-auto.js';
 import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
-import { checkPreventStop, type PreventStopResult } from './stop-prevent-stop.js';
+import { estimateTree, applyTreeEstimate } from './stop-prevent-stop.js';
 import { applyRoundRepulsion, evaluateGuard, resolveTree, writeTreeFile } from './stop-guard-tree.js';
 import { getSessionDir, getSessionContext } from '../../config.js';
+import { parseEndKeyword, stripEndKeywords } from '../../utils/end-keyword.js';
 import { getSteeringManager } from '../steering-manager.js';
 
 /**
- * Tree-based stop guard (docs/loop/stop-guard-mental-model.md).
+ * Consecutive rounds with NO node touched before the saturation valve releases
+ * the turn (option 丙). The valve is bound to "is the estimator doing any
+ * work", never to a distance ceiling: a working estimator can hold for as
+ * many rounds as it needs, and distances stay unbounded.
+ */
+const SATURATION_ROUNDS = 3;
+
+/**
+ * Tree-owned stop gate (docs/loop/stop-guard-mental-model.md).
  *
  * File-as-source-of-truth contract: the JSON tree under the session dir is
  * the ONLY data source. Every guard run READS it from disk at start (so
- * human edits between turns are always seen), applies round repulsion,
- * evaluates, and the caller WRITES it back atomically at end. In-memory
- * state is never the data source; the file is never a backup.
+ * human edits between turns are always seen), asks the estimator for this
+ * round's touches, applies round repulsion to every node the estimator did
+ * NOT touch, evaluates, and writes it back atomically. In-memory state is
+ * never the data source; the file is never a backup.
  *
- * Decision: release (allow stop) iff some node sits at d === 0. Repulsion
- * only ADDS (and skips nodes already at 0), so the value read here after
- * repulsion is identical to the value before it — the release signal is
- * honest either way. Otherwise hold and name the deterministic argmin-ed pick
- * (ed = d·(1−u) + 100·u) in the SYSTEM note.
+ * Order is fixed: estimate → apply touches → repulsion → evaluate → write.
+ * Repulsion must follow the touches (it skips the stamped nodes) and precede
+ * the evaluation (the write must persist exactly what was judged).
  *
- * Returns null when no pinned todo carries a preventStop guard (the
- * zero-guard / `#requestContinuation` path stays on the legacy LLM guard). A
+ * Decision: release (allow stop) iff `crowdDistance === 0` — some node sits at
+ * d === 0, and repulsion never moves a zero. Otherwise hold and name the
+ * deterministic argmin-ed pick (ed = d·(1−u) + 100·u).
+ *
+ * SATURATION VALVE (option 丙): when the estimator touches nothing for
+ * SATURATION_ROUNDS consecutive STOPs, the evaluator is not doing its job, so
+ * the tree is released and the release is briefed. The round counter of the
+ * untouched streak lives on the tree itself (`idleRounds`), so it survives
+ * compaction and a restart exactly like the distances do.
+ *
+ * Returns null when no pinned todo carries a preventStop guard (A1: the tree's
+ * life is bound to a pinned guard — no guard, no tree, no evaluation). A
  * missing or unreadable tree fails open (allow the stop); malformed tree
  * files are skipped LOUDLY (each one is briefed), never silently repaired.
  */
-function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | null {
-  // Tree guard engages ONLY when a pinned todo carries a preventStop guard
-  // (zero-guard / #requestContinuation path stays on the legacy LLM guard).
+async function evaluateTreeGuard(env: MachineEnv): Promise<{ held: boolean; note?: string } | null> {
   // Tree resolution rule (user-locked): if a tree file already exists in
   // this session, REUSE the latest well-formed one; otherwise CREATE a new
   // one rooted at the topmost guard's condition.
@@ -82,14 +98,48 @@ function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | 
   if (resolved.created) {
     env.ctx.core.verbose('stop-guard-tree', `created tree ${file} for guard #${topGuard.id}`);
   }
+  if (resolved.goalReset) {
+    // The guard text changed, so every estimate was made against a different
+    // goal: they were reset to the placeholder, and the user should know why
+    // the tree looks "unexplored" again.
+    env.ctx.core.brief(
+      'info',
+      'stop',
+      `Stop-guard goal changed to "${topGuard.preventStop}" — every node distance reset to the placeholder`
+    );
+  }
+
+  // ── 1. Estimate: the LLM writes distances; it never decides the stop. ──
+  const estimate = await estimateTree(env, tree, topGuard.preventStop);
+  const touched = applyTreeEstimate(tree, estimate);
+
+  // ── 2. Repulsion: every node the estimator did NOT touch drifts outward. ──
   applyRoundRepulsion(tree);
+
+  // ── 3. Evaluate: the script alone turns distances into the stop decision. ──
   const result = evaluateGuard(tree);
+
+  // ── 4. Saturation valve (option 丙) + persist. ──
+  if (touched.length === 0) {
+    tree.idleRounds = (tree.idleRounds ?? 0) + 1;
+  } else {
+    tree.idleRounds = 0;
+  }
+  const saturated = tree.idleRounds >= SATURATION_ROUNDS;
   writeTreeFile(file, tree); // atomic write-back to the SAME file that was read
   env.ctx.core.verbose(
     'stop-guard-tree',
-    `tree=${file} round=${tree.round} anyZero=${result.anyZero} pick=${result.pick ? `${result.pick.hash}(d=${result.pick.distance})` : 'none'} ties=${result.pickTies.length} selfCheck=${result.selfCheckFlags.length} nodes=${JSON.stringify([tree.root, ...tree.nodes].map((n) => ({ h: n.hash, d: n.distance, s: n.status, rd: n.updatedRound })))}`
+    `tree=${file} round=${tree.round} crowdDistance=${result.crowdDistance} touched=${touched.length} idle=${tree.idleRounds} pick=${result.pick ? `${result.pick.hash}(d=${result.pick.distance})` : 'none'} ties=${result.pickTies.length} selfCheck=${result.selfCheckFlags.length} nodes=${JSON.stringify([tree.root, ...tree.nodes].map((n) => ({ h: n.hash, d: n.distance, s: n.status, rd: n.updatedRound })))}`
   );
-  if (result.anyZero) return { held: false };
+  if (saturated) {
+    env.ctx.core.brief(
+      'warn',
+      'stop',
+      `Stop-guard tree saturated: the estimator touched no node for ${SATURATION_ROUNDS} rounds — releasing the turn`
+    );
+    return { held: false };
+  }
+  if (result.crowdDistance === 0) return { held: false };
   const pick = result.pick;
   const note = pick
     ? `Direction from the session tree: "${pick.approach ?? pick.hash}" (hash ${pick.hash}, d=${pick.distance})${result.selfCheckFlags.length ? `\nSelf-check flags: ${result.selfCheckFlags.join('; ')}` : ''}`
@@ -97,7 +147,7 @@ function evaluateTreeGuard(env: MachineEnv): { held: boolean; note?: string } | 
   return { held: true, note };
 }
 
-export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData): Promise<HandlerResult> {
+export async function handleStop(env: MachineEnv, _turn: TurnVars, chat: ChatData): Promise<HandlerResult> {
   const { triologue, ctx } = env;
 
   // ── Turn boundary (STOP→PROMPT) ──
@@ -187,138 +237,57 @@ export async function handleStop(env: MachineEnv, turn: TurnVars, chat: ChatData
       return AgentState.PROMPT;
     }
 
-    // STOP GUARD. Two declarative sources: a pinned todo's `preventStop`
-    // (DECLARED, holds in every mode) and the model's closing
-    // `#requestContinuation` keyword (DECLARED "not finished", the only arm
-    // for the zero-guard check — see stop-prevent-stop.ts and
-    // docs/loop/end-keyword.md). Placement still matters: in auto, STOP→PROMPT
-    // parks the loop, so the gate must fire before the `getAuto()` return
-    // below. ESC above always wins.
+    // STOP GATE. Two INDEPENDENT exits, mechanically decided before any LLM
+    // call (see docs/loop/stop-guard-mental-model.md):
+    //
+    //   1. the model CLOSED its message with `#requestContinuation` — it
+    //      declared "not finished" itself. The keyword is stripped on the
+    //      DISPLAY face only (journal and context keep it verbatim) and the
+    //      turn continues. No pinned todo is consulted and no tree runs.
+    //   2. no pinned todo carries a `preventStop` guard — the turn ends.
+    //
+    // Only when neither holds does the decision tree run, and there it is the
+    // ONLY judge: `crowdDistance === 0` releases, anything else holds. ESC
+    // above always wins; placement matters because in auto STOP→PROMPT parks
+    // the loop, so the gate must fire before the `getAuto()` return below.
     //
     // A hold returns COLLECT WITHOUT markTurnBoundary(): the turn continues, so
-    // turn.* events, hook dedup and totalTurns all persist. The SYSTEM note is
-    // all the LLM sees — the gate never mutates the todo (the agent must
-    // release the guard itself).
-    // Tree guard (file-as-source-of-truth) speaks only for the topmost
-    // preventStop guard, and it is ADVISORY: the guarded evaluator always runs
-    // and owns the hold, so the hold count, the stall deflection and the
-    // release call keep working even when the tree never releases. The tree
-    // contributes its pick (the most promising branch) to the hold note.
-    const treeResult = evaluateTreeGuard(env);
-    const guardResult: PreventStopResult = await checkPreventStop(
-      env,
-      {
-        count: turn.verifiedEndingHolds ?? 0,
-        lastReason: turn.verifiedEndingLastReason
-      },
-      chat.assistantContent
-    );
-    if (treeResult?.held && !(guardResult.held && (guardResult.guard || guardResult.partial))) {
-      ctx.core.verbose('stop-guard-tree', 'tree held but the guarded evaluator did not — allowing stop');
+    // turn.* events, hook dedup and totalTurns all persist. The gate never
+    // mutates the todo — only `todo_pinning` releases a guard. The keyword
+    // short-circuit keeps its pinned guards untouched: both paths mean
+    // "continue working", so the keyword only saves a fork.
+    const endKeyword = parseEndKeyword(chat.assistantContent ?? '').name;
+    if (endKeyword === 'requestContinuation') {
+      // Display-only strip: the keyword stays in the journal and in the model's
+      // own context (docs/loop/end-keyword.md). The turn continues, so no turn
+      // boundary is marked and no guard state changes.
+      const shown = stripEndKeywords(chat.assistantContent ?? '');
+      if (shown.trim()) agentIO.log(shown);
+      ctx.core.verbose(
+        'stop-guard',
+        `#requestContinuation short-circuit: COLLECT without touching the tree (pinned guards: ${ctx.todo.getPreventStopTodos().length})`
+      );
+      return AgentState.COLLECT;
     }
-    if (guardResult.held && (guardResult.guard || guardResult.partial)) {
-      const stall = guardResult.stall === true;
-      const isPartialHold = guardResult.partial === true && !guardResult.guard;
-      const held = guardResult.guard;
-
-      // VERIFIED ENDING (zero-guards general hold): track the count and the
-      // last failure reason on TurnVars — compaction-proof (TurnVars is
-      // never summarized), so the note can escalate from the 2nd hold and
-      // name what the previous attempt failed on. NO cap: the count exists
-      // so the user can SEE the hold, not so the machine can stop it.
-      let nth = 1;
-      let lastReason: string | undefined;
-      if (isPartialHold) {
-        turn.verifiedEndingHolds = (turn.verifiedEndingHolds ?? 0) + 1;
-        nth = turn.verifiedEndingHolds;
-        if (guardResult.reason) turn.verifiedEndingLastReason = guardResult.reason;
-        lastReason = turn.verifiedEndingLastReason;
-      } else if (held) {
-        const counts = (turn.preventStopHolds ??= {});
-        counts[held.id] = (counts[held.id] ?? 0) + 1;
-        nth = counts[held.id];
-      }
-      // Record the hold CAUSE for the hint round: a stall (backward-ask with
-      // the goal unmet) needs "act on an assumption / declare a blocker",
-      // not "satisfy the guard". Track per-id; cleared when the cause flips.
-      const stalls = (turn.preventStopStalls ??= {});
-      if (held) {
-        if (stall) {
-          stalls[held.id] = true;
-        } else {
-          delete stalls[held.id];
-        }
-      }
-
-      const lines = isPartialHold
-        ? [
-            `[PARTIAL RESULT] You ended with #requestContinuation — the turn may not end yet.`,
-            `Evaluator's grounds: ${guardResult.reason ?? 'the request is not fully addressed'}`,
-            ...(treeResult?.held && treeResult.note ? [treeResult.note] : []),
-            'Continue and complete the work with concrete artifacts (tool results): do not ask, do not wait for approval.',
-            'Or, if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, an',
-            'irreversible decision), declare the blocker as a STATEMENT and finish with that explanation.'
-          ]
-        : stall
-          ? [
-              `[STALL PREVENTED] Pinned todo #${held!.id} "${held!.name}" has an active stop-guard goal, ` +
-                `and your last message was a QUESTION to the user.`,
-              `Guard: "${held!.condition}"`,
-              ...(treeResult?.held && treeResult.note ? [treeResult.note] : []),
-              'The user is not available to answer preference/confirmation questions in auto mode. ' +
-                'Proceed with the most reasonable action toward the goal and state your assumption explicitly, ' +
-                'or — if you are genuinely blocked by a hard blocker (missing credential, destructive ambiguity, ' +
-                'an irreversible decision) — declare the blocker as a STATEMENT and call brief with low confidence.'
-            ]
-          : [
-              `[STOP BLOCKED] Pinned todo #${held!.id} "${held!.name}" prevents finishing this turn.`,
-              `Guard: "${held!.condition}"`,
-              ...(guardResult.reason ? [`Evaluator's grounds: ${guardResult.reason}`] : []),
-              ...(treeResult?.held && treeResult.note ? [treeResult.note] : [])
-            ];
-      if (nth >= 2) {
-        // Escalate from the 2nd hold: repeating the same message is what lets
-        // a held guard spin. Name the count and the ways out.
-        if (isPartialHold) {
-          lines.push(
-            `This is partial-result hold #${nth} in a row${lastReason ? ` — the previous attempt still left: ${lastReason}` : ''}.`,
-            'Restating the same state in different words will not clear it. Produce NEW tool results that cover',
-            'the unfinished part, or declare a hard blocker as a statement. Every hold is visible to the user; ESC',
-            'always interrupts.'
-          );
-        } else if (stall) {
-          lines.push(
-            `This is stall #${nth} in a row for this guard — the previous attempt still ended in a question.`,
-            `Stop asking and ACT on a stated assumption toward the goal, or declare a hard blocker as a ` +
-              `statement. If the goal genuinely no longer applies, release the guard with ` +
-              `todo_pinning(id=${held!.id}, hash=<current hash>, pinned=false).`
-          );
-        } else {
-          lines.push(
-            `This is hold #${nth} in a row for this guard — the previous attempt did not satisfy it.`,
-            `Either satisfy the guard with concrete, verifiable evidence, or release it with ` +
-              `todo_pinning(id=${held!.id}, hash=<current hash>, pinned=false) once it no longer applies.`
-          );
-        }
-      } else {
-        lines.push(
-          stall
-            ? 'Act toward the goal on a stated assumption, or declare a hard blocker — do not end with a question.'
-            : 'Satisfy the guard before finishing, or release it if it no longer applies.'
-        );
-      }
+    const treeResult = await evaluateTreeGuard(env);
+    if (treeResult?.held) {
+      const lines = [
+        `[STOP BLOCKED] The session decision tree has not reached the goal yet.`,
+        ...(treeResult.note ? [treeResult.note] : []),
+        'Continue with concrete, verifiable work toward the picked direction.',
+        'The turn is held until some node reaches distance 0, you release the pinned guard with',
+        'todo_pinning(id=<id>, hash=<current hash>, pinned=false), or the estimator saturates.'
+      ];
       triologue.note('SYSTEM', lines.join('\n'));
       ctx.core.brief(
         'info',
         'stop',
-        isPartialHold
-          ? `Partial result held (verified ending, hold ${nth}) — pushing to completion`
-          : stall
-            ? `Stall prevented (#${held!.id}, hold ${nth}) — backward-ask deflected`
-            : `Stop guard held (#${held!.id}, hold ${nth})`
+        'Stop guard held (decision tree has no node at distance 0) — pushing to completion'
       );
       return AgentState.COLLECT;
     }
+    // No keyword, no hold (no pinned guard, or the tree released): fall through
+    // to the normal turn-end path below.
 
     // Normal mode: wait for teammates to stop, responding to steering so the
     // WebUI chat is not blocked. The unified awaitTeammates polls teammate

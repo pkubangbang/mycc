@@ -25,25 +25,26 @@ A token in the middle of the body carries no meaning.
 
 | Name | Meaning at STOP |
 |---|---|
-| `#requestContinuation` | "I am not finished." With zero pinned guards, arms the zero-guard check in `stop-prevent-stop.ts` (see below). |
+| `#requestContinuation` | "I am not finished." A mechanical short-circuit: the turn continues to COLLECT without any LLM call. |
 
 ## What `#requestContinuation` does
 
-`checkPreventStop()` arms its general (zero-guard) branch when ALL of:
+In `handleStop`, BEFORE a pinned guard is consulted and before the decision
+tree is read:
 
-1. `isVerifiedEnding()` — `MYCC_VERIFIED_ENDING !== 'false'` (`src/config.ts`),
-2. `env.scope === 'main'` (teammates never run the general check),
-3. the turn's final assistant message (`chat.assistantContent`) parses to
-   `#requestContinuation`.
+1. `chat.assistantContent` is parsed with `parseEndKeyword`; only a CLOSING
+   keyword counts.
+2. On a hit, `stripEndKeywords` removes it for the DISPLAY surfaces only — the
+   journal and the model's own context keep it verbatim — and STOP returns
+   COLLECT. No `forkChat`, no tree file, no `markTurnBoundary()` (the turn
+   continues, so turn.* events and hook dedup persist).
+3. On a miss, the tree path runs if (and only if) a pinned `preventStop` guard
+   exists; with no pinned guard the turn ends with no LLM call.
 
-With no keyword the branch does not run: the model is treated as having
-declared the turn complete, and the turn ends normally — no extra forkChat.
-With the keyword the verdict schema, the `ending` enum and the `[PARTIAL
-RESULT]` escalation all behave as described in
-[pinned-todo-prevent-stop.md](pinned-todo-prevent-stop.md) §"Verified Ending".
-
-A DECLARED `preventStop` guard on a pinned todo is independent of the keyword:
-guards hold in every mode and never require it.
+There is no verdict schema, no `ending` classification and no `[PARTIAL
+RESULT]` hold: the keyword IS the declaration, and the system does not audit
+it. Pinned guards are untouched by the keyword — both paths mean "keep
+working", so the keyword only saves a fork.
 
 Interaction notes:
 

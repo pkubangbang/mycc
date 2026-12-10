@@ -1,16 +1,16 @@
-import { readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
 
 /**
- * Wiring tests for the tree guard inside handleStop.
+ * Wiring tests for the decision tree inside handleStop.
  *
- * The tree guard is ADVISORY for the hold (the guarded evaluator owns it) but
- * its state machine is real: the file appears at the first STOP, advances one
- * round per STOP, and releases on its own when a branch has reached distance
- * 0. Each case below pins ONE of those outputs and would go red if the tree
- * branch were gutted; none of them may pass through handleStop's catch block.
+ * The tree OWNS the hold: `crowdDistance === 0` releases, anything else keeps
+ * the turn in COLLECT. Two exits run BEFORE the tree and never touch it — the
+ * `#requestContinuation` short-circuit and "no pinned guard". Each case below
+ * pins ONE of those outputs and would go red if the branch were gutted; none
+ * of them may pass through handleStop's catch block.
  */
 
 const forkChatMock = vi.fn();
@@ -24,10 +24,11 @@ vi.mock('../../../engine/chat-helpers.js', () => ({
   startSpinner: vi.fn(),
   stopSpinner: vi.fn()
 }));
+const logMock = vi.fn();
 vi.mock('../../../loop/agent-io.js', () => ({
   agentIO: {
     isNeglectedMode: () => false,
-    log: vi.fn(),
+    log: (...args: unknown[]) => logMock(...args),
     flushOutput: vi.fn(),
     setNeglectedMode: vi.fn()
   }
@@ -48,24 +49,20 @@ interface Harness {
   todo: Todo;
   notes: string[];
   briefs: string[];
-  turn: { verifiedEndingHolds: number; preventStopHolds?: Record<number, number> };
+  turn: Record<string, never>;
 }
 
-describe('handleStop: the tree guard file is live, its hold is advisory', () => {
+describe('handleStop: the decision tree owns the hold', () => {
   let dir: string;
   let h: Harness;
-  let previousVerifiedEnding: string | undefined;
 
   beforeEach(() => {
-    previousVerifiedEnding = process.env.MYCC_VERIFIED_ENDING;
-    process.env.MYCC_VERIFIED_ENDING = 'false';
     dir = mkdtempSync(path.join(os.tmpdir(), 'sgw-'));
     vi.spyOn(config, 'getSessionContext').mockReturnValue('test-session');
     vi.spyOn(config, 'getSessionDir').mockReturnValue(dir);
     const todo = new Todo();
     const notes: string[] = [];
     const briefs: string[] = [];
-    const turn = { verifiedEndingHolds: 0 } as Harness['turn'];
     const env = {
       scope: 'main',
       triologue: {
@@ -84,17 +81,16 @@ describe('handleStop: the tree guard file is live, its hold is advisory', () => 
         }
       },
       sequence: { markPromptBoundary: vi.fn(), incrementTotalTurns: vi.fn() },
-      hookExecutor: { resetTurn: vi.fn() },
+      hookExecutor: { resetTurn: vi.fn() }
     } as unknown as MachineEnv;
-    h = { env, todo, notes, briefs, turn };
+    h = { env, todo, notes, briefs, turn: {} };
     forkChatMock.mockReset();
+    logMock.mockReset();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
-    if (previousVerifiedEnding === undefined) delete process.env.MYCC_VERIFIED_ENDING;
-    else process.env.MYCC_VERIFIED_ENDING = previousVerifiedEnding;
   });
 
   function pinGuard(): { id: number; hash: string } {
@@ -103,71 +99,99 @@ describe('handleStop: the tree guard file is live, its hold is advisory', () => 
     return { id: a.id, hash: h.todo.getItems().find((i) => i.id === a.id)!.hash };
   }
 
-  function verdict(v: Record<string, unknown>): void {
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([v]));
+  function estimate(v: Record<string, unknown>): void {
+    forkChatMock.mockResolvedValueOnce(JSON.stringify({ updates: [v] }));
   }
 
   function treeFile(): string {
     return path.join(dir, readdirSync(dir).find((f) => f.startsWith('stop-guard-tree_'))!);
   }
 
-  const chat = { assistantContent: 'done' } as never;
-
-  it('keeps the hold with the evaluator: COLLECT, no error brief, hold counted per guard', async () => {
-    const g = pinGuard();
-    verdict({ id: g.id, hash: g.hash, held: true, reason: 'test still fails', ending: 'partial' });
-    expect(await handleStop(h.env, h.turn as never, chat)).toBe(AgentState.COLLECT);
+  it('holds: an estimator that reports no node at distance 0 keeps the turn in COLLECT', async () => {
+    pinGuard();
+    estimate({ hash: 'g0', distance: 2, approach: 'still working' });
+    const r = await handleStop(h.env, h.turn as never, { assistantContent: 'done' } as never);
+    expect(r).toBe(AgentState.COLLECT);
     expect(h.briefs.filter((b) => b.includes('STOP state error'))).toHaveLength(0);
-    expect(h.turn.preventStopHolds?.[g.id]).toBe(1);
-    expect(h.notes.join('\n')).toContain('test still fails');
+    expect(h.notes.join('\n')).toContain('[STOP BLOCKED]');
+    expect(forkChatMock).toHaveBeenCalledTimes(1);
   });
 
-  it('lets the turn end when the evaluator releases, even though the tree holds', async () => {
-    const g = pinGuard();
-    verdict({ id: g.id, hash: g.hash, held: false, ending: 'complete', completeness: { verdict: 'verified' } });
-    expect(await handleStop(h.env, h.turn as never, chat)).not.toBe(AgentState.COLLECT);
-    expect(h.briefs.filter((b) => b.includes('STOP state error'))).toHaveLength(0);
-    // A hold owned ONLY by the tree is silent on purpose: no SYSTEM note, no
-    // brief. The tree is advisory (its anyZero has no authority over a
-    // human-declared guard), so a tree hold must not surface as a hold to the
-    // agent or the user — the evaluator's release ends the turn as if the tree
-    // did not exist. Pinned here so "invisible" stays a decision, not an
-    // accident; see docs/loop/stop-guard-mental-model.md (Status section).
+  it('releases when a node reaches distance 0', async () => {
+    pinGuard();
+    estimate({ hash: 'g0', distance: 0, artifacts: ['pnpm test: 3 passed'] });
+    const r = await handleStop(h.env, h.turn as never, { assistantContent: 'done' } as never);
+    expect(r).not.toBe(AgentState.COLLECT);
     expect(h.notes).toHaveLength(0);
-    expect(h.briefs).toHaveLength(0);
   });
 
-  it('creates the tree at the first STOP and advances exactly one round per STOP', async () => {
-    const g = pinGuard();
+  it('#requestContinuation short-circuits to COLLECT with NO fork and no tree', async () => {
+    const r = await handleStop(h.env, h.turn as never, {
+      assistantContent: 'still working on it\n#requestContinuation'
+    } as never);
+    expect(r).toBe(AgentState.COLLECT);
+    expect(forkChatMock).not.toHaveBeenCalled();
     expect(readdirSync(dir).filter((f) => f.startsWith('stop-guard-tree_'))).toHaveLength(0);
-    forkChatMock.mockResolvedValue(
-      JSON.stringify([
-        { id: g.id, hash: g.hash, held: false, ending: 'complete', completeness: { verdict: 'verified' } }
-      ])
+    // Display-only strip: the keyword never reaches the terminal line.
+    expect(logMock).toHaveBeenCalledWith('still working on it');
+  });
+
+  it('the keyword short-circuit leaves a pinned guard in place (the paths are independent)', async () => {
+    pinGuard();
+    expect(
+      await handleStop(h.env, h.turn as never, { assistantContent: 'more to do #requestContinuation' } as never)
+    ).toBe(AgentState.COLLECT);
+    expect(h.todo.getPreventStopTodos()).toHaveLength(1);
+    expect(forkChatMock).not.toHaveBeenCalled();
+  });
+
+  it('no keyword, no pinned guard: the turn ends with zero LLM calls and no tree file', async () => {
+    expect(await handleStop(h.env, h.turn as never, { assistantContent: 'done' } as never)).not.toBe(
+      AgentState.COLLECT
     );
-    await handleStop(h.env, h.turn as never, chat);
+    expect(forkChatMock).not.toHaveBeenCalled();
+    expect(readdirSync(dir).filter((f) => f.startsWith('stop-guard-tree_'))).toHaveLength(0);
+  });
+
+  it('creates the tree at the first held STOP and advances exactly one round per STOP', async () => {
+    pinGuard();
+    expect(readdirSync(dir).filter((f) => f.startsWith('stop-guard-tree_'))).toHaveLength(0);
+    forkChatMock.mockResolvedValue(JSON.stringify({ updates: [] }));
+    await handleStop(h.env, h.turn as never, { assistantContent: 'a' } as never);
     expect(JSON.parse(readFileSync(treeFile(), 'utf8')).round).toBe(1);
-    await handleStop(h.env, h.turn as never, chat);
+    await handleStop(h.env, h.turn as never, { assistantContent: 'b' } as never);
     expect(JSON.parse(readFileSync(treeFile(), 'utf8')).round).toBe(2);
   });
 
-  it('releases on a branch that already reached distance 0 (never re-pushed, no tree hold)', async () => {
-    const g = pinGuard();
+  it('saturation valve (option 丙): an estimator touching nothing for N rounds releases the turn', async () => {
+    pinGuard();
+    forkChatMock.mockResolvedValue(JSON.stringify({ updates: [] }));
+    expect(await handleStop(h.env, h.turn as never, { assistantContent: 'a' } as never)).toBe(AgentState.COLLECT);
+    expect(await handleStop(h.env, h.turn as never, { assistantContent: 'b' } as never)).toBe(AgentState.COLLECT);
+    expect(await handleStop(h.env, h.turn as never, { assistantContent: 'c' } as never)).not.toBe(AgentState.COLLECT);
+    expect(h.briefs.join('\n')).toContain('saturated');
+  });
+
+  it('a single touch resets the idle streak, so a working estimator is never cut off', async () => {
+    pinGuard();
+    forkChatMock.mockResolvedValue(JSON.stringify({ updates: [] }));
+    await handleStop(h.env, h.turn as never, { assistantContent: 'a' } as never);
+    await handleStop(h.env, h.turn as never, { assistantContent: 'b' } as never);
+    forkChatMock.mockResolvedValueOnce(JSON.stringify({ updates: [{ hash: 'g0', distance: 2 }] }));
+    expect(await handleStop(h.env, h.turn as never, { assistantContent: 'c' } as never)).toBe(AgentState.COLLECT);
+    expect(JSON.parse(readFileSync(treeFile(), 'utf8')).idleRounds).toBe(0);
+  });
+
+  it('releases on a branch that already reached distance 0 (never re-pushed)', async () => {
+    pinGuard();
     const { tree, file } = resolveTree(dir, 'the test passes');
     tree.root.distance = 0;
     writeTreeFile(file, tree);
-    verdict({ id: g.id, hash: g.hash, held: true, reason: 'evaluator reason', ending: 'partial' });
-    await handleStop(h.env, h.turn as never, chat);
+    forkChatMock.mockResolvedValue(JSON.stringify({ updates: [] }));
+    expect(await handleStop(h.env, h.turn as never, { assistantContent: 'done' } as never)).not.toBe(
+      AgentState.COLLECT
+    );
     expect(JSON.parse(readFileSync(treeFile(), 'utf8')).root.distance).toBe(0);
-    // The tree released (it never held), so its own note sentence is absent.
-    expect(h.notes.join('\n')).not.toContain('Direction from the session tree:');
     expect(h.briefs.filter((b) => b.includes('STOP state error'))).toHaveLength(0);
-    expect(h.notes.join('\n')).toContain('evaluator reason');
-  });
-
-  it('never runs the tree code without a pinned guard', async () => {
-    expect(await handleStop(h.env, h.turn as never, chat)).not.toBe(AgentState.COLLECT);
-    expect(h.briefs.filter((b) => b.includes('STOP state error'))).toHaveLength(0);
-    expect(readdirSync(dir).filter((f) => f.startsWith('stop-guard-tree_'))).toHaveLength(0);
   });
 });

@@ -5,6 +5,16 @@
 > since the stall-prevention extension, until the turn stops ENDING in a
 > backward-ask while that state is unmet.
 
+> STATUS: superseded in part. `checkPreventStop()` and its `ending`
+> classification (`complete` / `blocked` / `question` / `partial`) no longer
+> exist, so every section below that describes them — including the `blocked`
+> short-circuit and the stall flag — is history, kept only to explain why the
+> code looked that way. What runs today is the decision-tree gate described in
+> `stop-guard-mental-model.md`: `#requestContinuation` is a mechanical
+> short-circuit to COLLECT, no pinned guard means the turn ends with no LLM
+> call, and a pinned guard is released only when `crowdDistance === 0`, by
+> `todo_pinning`, or by the saturation valve.
+
 ## Motivation
 
 The todo system (`src/context/shared/todo.ts`) is a temporary checklist, kept
@@ -125,7 +135,7 @@ Because the ending classification rides in the SAME forkChat call as the guard
 verdicts, stall prevention costs **zero extra round-trips**. The
 `ending` field is optional in the schema and the prompt says "omit if you
 cannot tell": an absent or invalid `ending` degrades to the legacy
-`held`-only gate — fail-open is preserved.
+`held`-only gate — fail-open is preserved. (Historical: that gate no longer exists.)
 
 ### Two notes, two remedies
 
@@ -317,7 +327,7 @@ both causes, which is what keeps the branch above a single condition.
 | Malformed entry | `typeof` guards per entry; skip it, keep going. |
 | `id`/`hash` mismatch | Skip — hallucination / stale guard. |
 | ESC during the fork | `escAware` aborts → no hold; the interrupt is honoured. |
-| Missing / invalid `ending` | Verdict still applies to goal state; no stall flag — degrades to the legacy `held`-only gate. |
+| Missing / invalid `ending` | Verdict still applies to goal state; no stall flag — degrades to the legacy `held`-only gate. (Historical: `checkPreventStop` was removed.) |
 | `ending: 'blocked'` | Allow stop regardless of `held` — a declared hard blocker overrides the guard. |
 | Several guards held | Report the topmost (lowest id) — one actionable guard per STOP. |
 

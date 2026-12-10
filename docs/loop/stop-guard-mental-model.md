@@ -2,48 +2,67 @@
 
 > Starting-point write-up. Goal: agree on ONE mental model of the stop-guard
 > before touching code. Code references are the current implementation as of
-> this writing; the "proposed model" sections mark where the code does not yet
-> match the model.
+> this writing; the "Status" section below states what the code does today.
 
-## Status: this commit ships the persistence + evaluation layer only
+## Status: the tree owns the STOP gate
 
-The tree guard landed by `a424c271` persists, evaluates and reports; it does
-**not** decide. `handleStop` runs `evaluateTreeGuard()` first, then
-`checkPreventStop()`, and only `guardResult` can return COLLECT:
+`handleStop` decides mechanically, in this order, before any LLM call:
 
-| Tree result | Legacy LLM result | Actual behavior |
-|---|---|---|
-| hold | hold | COLLECT |
-| hold | release | STOP proceeds |
-| release (`anyZero`) | hold | COLLECT |
-| release (`anyZero`) | release | STOP proceeds |
+1. **`#requestContinuation` short-circuit.** If the message CLOSES with the
+   keyword, it is stripped on the DISPLAY face only (journal and model context
+   keep it verbatim), the turn returns COLLECT, and the tree is neither read nor
+   written. Pinned guards are untouched: both this path and a pinned guard mean
+   "keep working", so the keyword only saves a fork. This path is fully
+   independent of pinned guards.
+2. **No pinned `preventStop` guard.** The turn ends. No tree file is created,
+   no estimator runs.
+3. **The tree decides.** With a pinned guard present, the tree is the ONLY
+   judge:
 
-Two consequences follow, and both are deliberate for this layer:
+   | `crowdDistance(tree)` | behavior |
+   |---|---|
+   | `=== 0` | release — the turn may end |
+   | `> 0` | hold — COLLECT with the argmin-`ed` pick in a SYSTEM note |
 
-1. **`anyZero` has no authority.** A tree that reached its goal can still be
-   held by the evaluator. Authority over a *pinned* `preventStop` belongs to
-   the human who declared it (`todo_pinning` is the only release call), so the
-   tree may not release it — see the invariants below.
-2. **`anyZero` is currently unreachable in production.** The `tree_update`
-   writer round (section "Mock-up" below) is not implemented, so no LLM ever
-   stamps a node with a new `distance`. `applyRoundRepulsion` only *adds*
-   `+REPEL`, and the fresh root starts at `d = 1`: every node's distance grows
-   by one per STOP, and the evaluated `pick` has no consumer. The two
-   `release` rows above are therefore dead paths until the writer lands.
+   A pinned guard is released only by `todo_pinning(pinned=false)`; the gate
+   never mutates the todo.
 
-The decision described in the rest of this document (recompute `anyZero` /
-argmin-`ed`, and let them own the gate) is the **proposed** model: sections
-that describe it state the target, not the shipped behavior. The remaining
-work and its ordering is tracked in the follow-up issue on the stop-guard
-writer — writer first (make `anyZero` reachable), then a reader (`/tree`),
-then the zero-guard arming path moved into the tree schema, and only then a
-`stopGuardAuthority` switch with a specified release valve.
+Each STOP on step 3 runs, in this fixed order:
 
-**Wording contract for this layer.** A commit message or PR body describing it
-must say *advisory* / *persistence + evaluation layer* and must NOT say
-"replacement", "owns the gate", or "deterministic replacement". The tree does
-not decide; `checkPreventStop` does. Claiming otherwise makes the document the
-only place where the promise matches the code.
+1. **estimate** — one `forkChat` (the DISTANCE ESTIMATOR, `estimateTree`): it
+   writes each node's `distance`, stamps `updatedRound = tree.round`, may
+   attach one child direction, and never decides the stop;
+2. **repulsion** — every node the estimator did NOT touch drifts `+REPEL`;
+3. **evaluate** — `crowdDistance === 0` releases, otherwise the argmin-`ed`
+   pick is named;
+4. **persist** — atomic write-back to the same file, after a pre-write
+   structural validation (a tree that would fail the next read is never
+   written).
+
+### The escape valve (option 丙)
+
+`crowdDistance > 0` is the hold, but a tree nobody grows must not hold forever.
+`DecisionTree.idleRounds` counts consecutive STOPs on which the estimator
+touched NO node; at `SATURATION_ROUNDS` (3) the turn is released and the
+release is briefed. The valve is bound to "is the estimator doing any work",
+never to a distance ceiling, so distances stay unbounded and a working
+estimator may hold for as many rounds as it needs.
+
+### Reliability (A7)
+
+- **Pre-write validation**: `writeTreeFile` runs
+  `validateStructure` + `validateDistances` before touching the disk; a
+  malformed tree throws instead of replacing the last good file.
+- **Salvage before fail-open**: a reply that is not usable JSON is retried once
+  inside the same abort scope; thrown errors are retried by the tight budget
+  (10s first token / 30s response / 1 retry). Only then does the round count as
+  "no touches".
+
+### Wording contract
+
+Code, commit messages and PR bodies describe the tree as the gate. Do not
+describe it as advisory, as a hint, or as a second opinion — it is the only
+judge once a pinned guard exists.
 
 ## The analogy: buoyancy
 
@@ -58,10 +77,6 @@ The stop-guard is to mycc what buoyancy is to a plane:
   turn alive.
 
 ## The decision: effective distance over per-node (distance, uncertainty)
-
-**Status note:** the paragraphs below describe the *proposed* decision. The
-shipped layer evaluates the tree and reports a direction, but the evaluator
-still owns the hold (see "Status" above).
 
 The guard's two decisions are computed by pure script over the decision tree,
 where **EVERY node carries its own `distance`**, and its `uncertainty` `u` is
@@ -151,7 +166,7 @@ node's effective distance closes in on 0.
   function effectiveDistance(d: number, u: number): number { return d * (1 - u) + 100 * u; }
 
   // The two decisions, deterministic over all nodes, AFTER applyRoundRepulsion:
-  //   anyZero = ∃n: d(n) === 0          → stop (release the guard)
+  //   crowdDistance(tree) === 0       → stop (release the guard)
   //     (repulsion NEVER pushes a node that is already at d=0: the goal is
   //      reached, so the release cannot be starved by the aging step)
   //   pick    = argmin_n ed(n)          → most promising direction (hold note);
@@ -164,10 +179,10 @@ node's effective distance closes in on 0.
   // note; never rewrite the estimate.
   ```
 
-  // stop iff anyZero (some node's d === 0); else hold note names the argmin-ed pick (+ties) + selfCheckFlags → COLLECT without markTurnBoundary()
+  // stop iff crowdDistance === 0; else hold note names the argmin-ed pick (+ties) + selfCheckFlags → COLLECT without markTurnBoundary()
 
   **Stop rule**: after round repulsion, the guard lets go only when the
-  distance has hit **0 on any branch** — `anyZero = ∃n: d(n) === 0`. Repulsion
+  distance has hit **0 on any branch** — `crowdDistance(tree) = Math.min d(n)`, so `=== 0` means ∃n: d(n) = 0. Repulsion
   never pushes a node that is already at 0 (the goal is reached; the aging
   step must not starve the release), so an unreached branch keeps drifting
   outward while a reached one holds the gate open → the turn may stop (STOP →
@@ -186,7 +201,7 @@ node's effective distance closes in on 0.
   ESC / fail-open, consistent with no-hard-cap) the note must name the picked
   argmin-ed leaves explicitly.
 
-  **Recompute rule**: `u`/`ed`/pick/anyZero are recomputed from scratch
+  **Recompute rule**: `u`/`ed`/pick/crowdDistance are recomputed from scratch
   from the persisted tree on EVERY load and EVERY STOP — pure function, no
   cache, no hidden state outside the tree — so human edits between turns
   take effect immediately and can never desync from the gate. `d` values are
@@ -274,7 +289,7 @@ The user's proposed split of responsibility:
    direction nodes (sub-goals / workarounds) under an existing node via
    its `parentHash` — it does not emit free-form advice. The updated tree
    is what the next STOP evaluation reads as the status-quo, closing the
-   loop: script evaluates (anyZero? argmin-ed pick?) from the stored per-node
+   loop: script evaluates (crowdDistance === 0? argmin-ed pick?) from the stored per-node
    estimates → LLM grows the tree and re-estimates distances → repeat.
 
 ## Mapping to the current code
@@ -290,14 +305,14 @@ The user's proposed split of responsibility:
 | No-op action | `{held: false}` → fall through to `presentResult()` → PROMPT/AWAIT |
 | Fail-open | Every evaluator malfunction (throw, non-JSON, ESC) returns NO_HOLD — a broken guard never traps the agent |
 
-## Where the code deviates from the proposed model (open questions)
+## Where the code still deviates from the model
 
 1. **Distance is currently implicit in the LLM verdict, not persisted
    per-node data.** Today `checkPreventStop` asks the LLM directly "is the
    guard still held?" over the raw conversation. The proposed model wants
    each node of the persisted decision tree to carry its OWN LLM-estimated
    `distance` (validated but never computed by script); the script then
-   evaluates `anyZero` (∃n: d=0 → stop) and otherwise picks the argmin-`ed`
+   evaluates `crowdDistance === 0` and otherwise picks the argmin-`ed`
    node (`ed = d·(1−u) + 100·u`) deterministically. The LLM call receives the
    tree + pick and proposes distance-reducing actions by attaching new
    direction nodes and re-estimating distances (like the hint round). This
@@ -348,7 +363,7 @@ The user's proposed split of responsibility:
    writes): no binary format, no hidden state — the file IS the tree, so
    `read_file`/`edit_file` (or any text editor) can inspect and hand-edit it
    between turns.
-2. **Recompute-from-scratch is what makes edits live**: `u`/`ed`/pick/anyZero
+2. **Recompute-from-scratch is what makes edits live**: `u`/`ed`/pick/crowdDistance
    are pure functions of the persisted tree (see the TS above), recomputed
    on every load and every STOP with no cache, so a hand edit (add/prune a
    direction node, mark a leaf verified with artifacts) takes effect on the
@@ -485,7 +500,7 @@ array wrapper is removed and batching happens at the `tool_calls` level:
 
 - Validate each `parentHash` exists and is not blocked; assign new node hashes
   (`a3`, `a4`), append to the persisted tree JSON, write to the session dir.
-- Re-evaluate `anyZero` and the argmin-`ed` pick from the stored per-node
+- Re-evaluate `crowdDistance` and the argmin-`ed` pick from the stored per-node
   distances; if no branch has d === 0, the hold note injected at COLLECT
   names the PICKED node (argmin ed, from the tree — not from free text) plus
   any self-check flags.
@@ -523,7 +538,7 @@ STOP runs one guard evaluation.
 - **Baseline (current)**: `checkPreventStop` — the LLM verdict over the raw
   conversation decides hold/stop (modeled as a noisy binary classifier with
   fixed error rates ε_hold / ε_stop);
-- **New model**: `anyZero = ∃n d(n)=0` → stop; else pick `argmin ed`
+- **New model**: `crowdDistance = min_n d(n) === 0` → stop; else pick `argmin ed`
   (`ed = d·(1−u) + 100·u`) after per-round repulsion (+REPEL to nodes the LLM
   did not update this round, u unchanged), LLM re-estimates `d` of touched
   nodes each round (modeled with estimation noise σ).
@@ -619,9 +634,9 @@ function uncertaintyOf(n: TreeNode, childrenOf: (h: string) => TreeNode[]): numb
 // direction (argmin ed), NEVER to gate the stop.
 function effectiveDistance(d: number, u: number): number { return d * (1 - u) + 100 * u; }
 
-interface GuardResult { anyZero: boolean; pick: TreeNode | null; pickTies: TreeNode[]; selfCheckFlags: string[] }
+interface GuardResult { crowdDistance: number; pick: TreeNode | null; pickTies: TreeNode[]; selfCheckFlags: string[] }
 function evaluateGuard(tree: DecisionTree | null): GuardResult {
-  if (!tree || !tree.root) return { anyZero: false, pick: null, pickTies: [], selfCheckFlags: [] }; // empty tree → guard fires, never NaN
+  if (!tree || !tree.root) return { crowdDistance: Infinity, pick: null, pickTies: [], selfCheckFlags: [] }; // empty tree → guard holds, never NaN
   validateStructure(tree);
   validateDistances(tree); // LLM-estimated d values validated, never defaulted
   const all = [tree.root, ...tree.nodes];
@@ -642,7 +657,7 @@ function evaluateGuard(tree: DecisionTree | null): GuardResult {
     if (flag) selfCheckFlags.push(`${n.hash}: ${flag}`);
   }
   // decision 1 — stop only when the distance hit 0 on ANY branch
-  const anyZero = all.some((n) => ds.get(n)! === 0);
+  const crowd = crowdDistance(tree);
   // decision 2 — deterministic pick of the most promising direction: argmin ed
   let best = Infinity; const pickTies: TreeNode[] = [];
   for (const n of all) {
@@ -654,8 +669,8 @@ function evaluateGuard(tree: DecisionTree | null): GuardResult {
   const byHash = new Map(all.map((n) => [n.hash, n]));
   const depth = (n: TreeNode): number => (n.parentHash ? 1 + depth(byHash.get(n.parentHash)!) : 0);
   pickTies.sort((a, b) => (depth(b) - depth(a)) || (us.get(a)! - us.get(b)!));
-  return { anyZero, pick: pickTies[0] ?? null, pickTies, selfCheckFlags };
+  return { crowdDistance: crowd, pick: pickTies[0] ?? null, pickTies, selfCheckFlags };
 }
-// stop iff anyZero (some node's d === 0); else hold note names the argmin-ed
+// stop iff crowdDistance === 0; else hold note names the argmin-ed
 // pick (+ties) + selfCheckFlags → COLLECT without markTurnBoundary()
 ```

@@ -1,12 +1,14 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
+import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 
 /**
- * STOP-guard gate tests: `checkPreventStop()` and its escalation in STOP.
+ * Estimator tests: `estimateTree()` / `parseTreeEstimate()` /
+ * `applyTreeEstimate()`.
  *
- * The gate is a forkChat boundary, so forkChat and the loader are mocked; the
- * todo store is the REAL `Todo` class so the id+hash verification runs against
- * live items (a stub would let a wrong hash pass and hide the
- * anti-hallucination property this gate depends on).
+ * This module no longer decides the stop — it reports per-node distances and
+ * the caller turns them into `crowdDistance === 0`. So the contracts pinned
+ * here are the ESTIMATOR's: one batched fork, one spinner pair owned by the
+ * caller, the tight retry budget, fail-open on every malfunction, and the
+ * touch semantics the saturation valve in stop.ts relies on.
  */
 
 const forkChatMock = vi.fn();
@@ -18,9 +20,8 @@ vi.mock('../../../context/shared/loader.js', () => ({
   loader: { getToolsForScope: vi.fn(() => []) }
 }));
 
-// The guard fork now owns a caller-side spinner pair. Unmocked, the real
-// module would start an 80ms interval writing cursor escapes into the test
-// process's stdout. Mocking it also pins the ownership contract.
+// The fork owns a caller-side spinner pair. Unmocked, the real module would
+// start an interval writing cursor escapes into the test process's stdout.
 const startSpinnerMock = vi.fn();
 const stopSpinnerMock = vi.fn();
 vi.mock('../../../engine/chat-helpers.js', () => ({
@@ -28,20 +29,29 @@ vi.mock('../../../engine/chat-helpers.js', () => ({
   stopSpinner: (...args: unknown[]) => stopSpinnerMock(...args)
 }));
 
-import { checkPreventStop } from '../../../loop/states/stop-prevent-stop.js';
-import { parsePreventStopResult } from '../../../loop/states/stop-prevent-stop.js';
-import { Todo } from '../../../context/shared/todo.js';
+import {
+  applyTreeEstimate,
+  estimateTree,
+  parseTreeEstimate
+} from '../../../loop/states/stop-prevent-stop.js';
+import type { DecisionTree } from '../../../loop/states/stop-guard-tree.js';
 import type { MachineEnv } from '../../../loop/state-machine.js';
 
-/** Minimal MachineEnv: real Todo + a fake triologue/ctx surface. */
-function makeEnv(todo: Todo): MachineEnv {
+/** Minimal MachineEnv: a fake triologue/ctx surface (the todo is not read). */
+function makeEnv(esc = false): MachineEnv {
   return {
     scope: 'main',
-    triologue: { getMessages: () => [] },
+    triologue: {
+      getMessages: () => [],
+      getMessagesRaw: () => [],
+      getLastRole: () => 'assistant',
+      note: vi.fn()
+    },
     ctx: {
-      todo,
+      todo: { getPreventStopTodos: () => [] },
       core: {
-        escAware: async (op: (ac: AbortController) => Promise<string>) => op(new AbortController()),
+        escAware: async (op: (ac: AbortController) => Promise<string>) =>
+          esc ? '' : op(new AbortController()),
         verbose: vi.fn(),
         brief: vi.fn()
       }
@@ -49,445 +59,162 @@ function makeEnv(todo: Todo): MachineEnv {
   } as unknown as MachineEnv;
 }
 
-/** Reply with a single verdict for `todo`, echoing its real hash. */
-function reply(todo: Todo, id: number, held: boolean, reason?: string): void {
-  const item = todo.getItems().find((i) => i.id === id)!;
-  forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id, hash: item.hash, held, ...(reason ? { reason } : {}) }]));
+function tree(): DecisionTree {
+  return {
+    round: 3,
+    root: { hash: 'g0', goal: 'tests pass', distance: 2, status: 'open', updatedRound: 2 },
+    nodes: [
+      { hash: 'a1', parentHash: 'g0', approach: 'fix flaky', distance: 3, updatedRound: 2 },
+      { hash: 'a2', parentHash: 'g0', approach: 'rerun', distance: 1, updatedRound: 3 }
+    ]
+  };
 }
 
-describe('checkPreventStop', () => {
-  let todo: Todo;
+describe('estimateTree', () => {
   let env: MachineEnv;
 
   beforeEach(() => {
-    // Pin the LEGACY guards-only behavior for this suite's zero-guard tests:
-    // the Verified Ending flag defaults ON (zero guards then judge the final
-    // report), so "no guard → no fork" holds only with the flag off. The
-    // verified-ending-on cases get their own describe block below.
-    process.env.MYCC_VERIFIED_ENDING = 'false';
-    todo = new Todo();
-    env = makeEnv(todo);
+    env = makeEnv();
     forkChatMock.mockReset();
+    startSpinnerMock.mockReset();
+    stopSpinnerMock.mockReset();
   });
 
-  it('does nothing (no LLM call) when no todo carries a guard', async () => {
-    todo.createTodo('plain task');
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
-  });
-
-  it('ignores a guard on a non-pinned todo', async () => {
-    const a = todo.createTodo('unpinned');
-    todo.pinTodo(a.id, a.hash, false, 'should be cleared');
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
-  });
-
-  it('HELDS the turn and reports the guard when the evaluator says held', async () => {
-    const a = todo.createTodo('Fix the flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    reply(todo, a.id, true, 'the test still fails');
-
-    const r = await checkPreventStop(env);
-
-    expect(r.held).toBe(true);
-    expect(r.guard).toEqual({ id: a.id, name: 'Fix the flaky test', condition: 'the test passes' });
-    expect(r.reason).toBe('the test still fails');
-  });
-
-  it('allows the stop when the evaluator says not held', async () => {
-    const a = todo.createTodo('Fix the flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    reply(todo, a.id, false);
-
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('batches ALL guards into ONE call', async () => {
-    const a = todo.createTodo('A');
-    const b = todo.createTodo('B');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    todo.pinTodo(b.id, b.hash, true, 'gb');
+  it('sends ONE batched fork and returns the parsed touches', async () => {
     forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        { id: a.id, hash: todo.getItems()[0].hash, held: false },
-        { id: b.id, hash: todo.getItems()[1].hash, held: false }
-      ])
+      JSON.stringify({ updates: [{ hash: 'a1', distance: 0, artifacts: ['pnpm test: 3 passed'] }] })
     );
-
-    await checkPreventStop(env);
-
+    const estimate = await estimateTree(env, tree(), 'tests pass');
     expect(forkChatMock).toHaveBeenCalledTimes(1);
+    expect(estimate.updates).toHaveLength(1);
+    // The tree, its round and the goal are all carried in the prompt.
+    const prompt = forkChatMock.mock.calls[0][2] as string;
+    expect(prompt).toContain('"hash": "a2"');
+    expect(prompt).toContain('Working round: 3');
+    expect(prompt).toContain('"tests pass"');
   });
 
-  it('reports the TOPMOST (lowest id) held guard when several hold', async () => {
-    const a = todo.createTodo('A');
-    const b = todo.createTodo('B');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    todo.pinTodo(b.id, b.hash, true, 'gb');
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        { id: b.id, hash: todo.getItems()[1].hash, held: true, reason: 'b' },
-        { id: a.id, hash: todo.getItems()[0].hash, held: true, reason: 'a' }
-      ])
-    );
-
-    const r = await checkPreventStop(env);
-    expect(r.guard?.id).toBe(a.id);
-    expect(r.reason).toBe('a');
-  });
-
-  it('discards a verdict whose HASH does not match (hallucination)', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([{ id: a.id, hash: 'deadbeef', held: true, reason: 'fabricated' }])
-    );
-
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('discards a verdict for an unknown id', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 999, hash: 'x', held: true }]));
-
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('skips malformed entries but honours a valid sibling', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        { id: 'nope', hash: 'x', held: true },
-        { id: a.id, hash: todo.getItems()[0].hash, held: true }
-      ])
-    );
-
-    expect((await checkPreventStop(env)).held).toBe(true);
-  });
-
-  it('FAILS OPEN when forkChat throws', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    forkChatMock.mockRejectedValueOnce(new Error('endpoint down'));
-
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('FAILS OPEN on non-JSON output', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    forkChatMock.mockResolvedValueOnce('the guard is HELD, trust me');
-
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('FAILS OPEN when ESC aborts the fork (escAware clean-up path)', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    // Simulate the escAware clean-up branch: the operation never resolves to
-    // text, the wrapper returns ''.
-    (env.ctx.core as unknown as { escAware: unknown }).escAware = async (_op: unknown, onCleanUp: () => string) =>
-      onCleanUp();
-    forkChatMock.mockResolvedValueOnce('[]');
-
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it("never mutates the todo (releasing a guard is the agent's job)", async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    const before = JSON.stringify(todo.getItems());
-    reply(todo, a.id, true);
-
-    await checkPreventStop(env);
-
-    expect(JSON.stringify(todo.getItems())).toBe(before);
-  });
-
-  it('PAINTS the wait: one spinner pair around the guard fork, start → fork → stop', async () => {
-    const a = todo.createTodo('guarded');
-    todo.pinTodo(a.id, a.hash, true, 'condition met');
-    reply(todo, a.id, true);
-    startSpinnerMock.mockClear();
-    stopSpinnerMock.mockClear();
-
-    await checkPreventStop(env);
-
-    // forkChat is permanently noSpinner and retryChat stopped its own spinner
-    // before STOP, so the guard was judged against a completely blank terminal.
-    // A held guard deliberately does not return to the prompt, so a silent wait
-    // here reads as a hang.
+  it('paints the wait: one spinner pair, start → fork → stop', async () => {
+    forkChatMock.mockResolvedValueOnce(JSON.stringify({ updates: [] }));
+    await estimateTree(env, tree(), 'tests pass');
     expect(startSpinnerMock).toHaveBeenCalledTimes(1);
     expect(stopSpinnerMock).toHaveBeenCalledTimes(1);
-    const startedAt = startSpinnerMock.mock.invocationCallOrder[0];
-    const forkedAt = forkChatMock.mock.invocationCallOrder[0];
-    const stoppedAt = stopSpinnerMock.mock.invocationCallOrder[0];
-    expect(startedAt).toBeLessThan(forkedAt);
-    expect(forkedAt).toBeLessThan(stoppedAt);
   });
 
   it('stops the spinner on a FAILING fork (no leaked line at STOP)', async () => {
-    const a = todo.createTodo('guarded');
-    todo.pinTodo(a.id, a.hash, true, 'condition met');
-    forkChatMock.mockRejectedValueOnce(new Error('provider down'));
-    startSpinnerMock.mockClear();
-    stopSpinnerMock.mockClear();
-
-    expect((await checkPreventStop(env)).held).toBe(false); // fail-open
-    expect(startSpinnerMock).toHaveBeenCalledTimes(1);
+    forkChatMock.mockRejectedValueOnce(new Error('endpoint down'));
+    await estimateTree(env, tree(), 'tests pass');
     expect(stopSpinnerMock).toHaveBeenCalledTimes(1);
   });
 
-  it('spends NO spinner when there is nothing to judge', async () => {
-    todo.createTodo('plain task');
-    startSpinnerMock.mockClear();
-    stopSpinnerMock.mockClear();
-
-    await checkPreventStop(env);
-
-    expect(startSpinnerMock).not.toHaveBeenCalled();
-    expect(stopSpinnerMock).not.toHaveBeenCalled();
+  it('runs on the tight budget, not the loop defaults', async () => {
+    forkChatMock.mockResolvedValueOnce(JSON.stringify({ updates: [] }));
+    await estimateTree(env, tree(), 'tests pass');
+    const retry = forkChatMock.mock.calls[0][5] as Record<string, unknown>;
+    expect(retry['firstTokenTimeoutMs']).toBe(10_000);
+    expect(retry['responseTimeoutMs']).toBe(30_000);
+    expect(retry['maxRetries']).toBe(1);
   });
 
-  it('runs the guard fork on the tight budget, not the loop defaults', async () => {
-    const a = todo.createTodo('guarded');
-    todo.pinTodo(a.id, a.hash, true, 'condition met');
-    reply(todo, a.id, true);
+  it('FAILS OPEN to no touches when forkChat throws', async () => {
+    forkChatMock.mockRejectedValueOnce(new Error('endpoint down'));
+    expect((await estimateTree(env, tree(), 'g')).updates).toEqual([]);
+  });
 
-    await checkPreventStop(env);
+  it('FAILS OPEN to no touches on non-JSON output', async () => {
+    forkChatMock.mockResolvedValueOnce('not json at all');
+    expect((await estimateTree(env, tree(), 'g')).updates).toEqual([]);
+  });
 
-    // Minutes of held STOP on a hung endpoint would be indistinguishable from
-    // a dead process, and every failure path is fail-open anyway.
-    const cfg = forkChatMock.mock.calls[0][5] as Record<string, number>;
-    expect(cfg).toBeDefined();
-    expect(cfg.firstTokenTimeoutMs).toBeLessThanOrEqual(10_000);
-    expect(cfg.responseTimeoutMs).toBeLessThanOrEqual(30_000);
-    expect(cfg.maxRetries).toBeLessThanOrEqual(1);
+  it('FAILS OPEN when ESC aborts the fork (escAware path)', async () => {
+    const escEnv = makeEnv(true);
+    expect((await estimateTree(escEnv, tree(), 'g')).updates).toEqual([]);
+    expect(forkChatMock).not.toHaveBeenCalled();
+  });
+
+  it('never mutates the todo (releasing a guard is the agent\'s job)', async () => {
+    const todo = { getPreventStopTodos: vi.fn(() => []) };
+    const stub = { ...makeEnv(), ctx: { ...makeEnv().ctx, todo } } as unknown as MachineEnv;
+    forkChatMock.mockResolvedValueOnce(JSON.stringify({ updates: [] }));
+    await estimateTree(stub, tree(), 'g');
+    expect(todo.getPreventStopTodos).not.toHaveBeenCalled();
   });
 });
 
-describe('checkPreventStop — STALL PREVENTION (ending classification)', () => {
-  let todo: Todo;
-  let env: MachineEnv;
-
-  /** Reply with a single verdict carrying an `ending` classification. */
-  function replyEnding(
-    t: Todo,
-    id: number,
-    held: boolean,
-    ending?: 'complete' | 'blocked' | 'question',
-    reason?: string
-  ): void {
-    const item = t.getItems().find((i) => i.id === id)!;
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        {
-          id,
-          hash: item.hash,
-          held,
-          ...(ending ? { ending } : {}),
-          ...(reason ? { reason } : {})
-        }
-      ])
-    );
-  }
-
-  beforeEach(() => {
-    process.env.MYCC_VERIFIED_ENDING = 'false';
-    todo = new Todo();
-    env = makeEnv(todo);
-    forkChatMock.mockReset();
+describe('parseTreeEstimate', () => {
+  it('drops entries without a usable hash/distance and keeps the rest', () => {
+    const parsed = parseTreeEstimate(
+      JSON.stringify({
+        updates: [
+          { hash: 'a1', distance: 2.5 },
+          { hash: 'a2' },
+          { distance: 1 },
+          { hash: 'a3', distance: -1 },
+          { hash: 'a4', distance: 0, child: { approach: 'new direction' } }
+        ]
+      })
+    )!;
+    expect(parsed.updates.map((u) => u.hash)).toEqual(['a1', 'a4']);
+    expect(parsed.updates[1].child).toEqual({ approach: 'new direction' });
   });
 
-  it('STALLS: question-ending with the goal unmet holds the turn (stall:true)', async () => {
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated and tests pass');
-    // Evaluator cannot affirm the goal met (held:true) AND the final message
-    // is a backward-ask → this is the stall the feature exists to prevent.
-    replyEnding(todo, a.id, true, 'question', 'asked which migration to run');
-
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(true);
-    expect(r.stall).toBe(true);
-    expect(r.guard?.id).toBe(a.id);
+  it('extracts the object out of surrounding prose', () => {
+    const parsed = parseTreeEstimate('here you go {"updates": [{"hash": "g0", "distance": 0}]} done')!;
+    expect(parsed.updates).toHaveLength(1);
   });
 
-  it('STALLS when the goal is not verifiably met and the ending is a question', async () => {
-    // The critical regression case: a question-ending must not slip through
-    // when the goal is unmet. held:true (not verifiably met) + question → stall.
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated');
-    replyEnding(todo, a.id, true, 'question');
-    expect((await checkPreventStop(env)).stall).toBe(true);
-  });
-
-  it('ALLOWS the stop: question-ending WITH the goal verifiably met (held:false)', async () => {
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated');
-    // Goal met (held:false) → a trailing question is fine; no stall.
-    replyEnding(todo, a.id, false, 'question');
-
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(false);
-    expect(r.stall).toBeUndefined();
-  });
-
-  it('ALLOWS the stop: blocked-ending (hard blocker) is a legitimate stop even with the goal unmet', async () => {
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated');
-    // Goal unmet (held:true) but the agent declared a HARD blocker → the turn
-    // MUST be allowed to end: 'blocked' short-circuits and overrides held.
-    replyEnding(todo, a.id, true, 'blocked', 'need the production DB password');
-
-    const r = await checkPreventStop(env);
-    // held:false (stop allowed), no stall — the gate does not deflect a real blocker.
-    expect(r.held).toBe(false);
-    expect(r.stall).toBeUndefined();
-  });
-
-  it('a blocked guard does not release OTHER guards that still hold', async () => {
-    const a = todo.createTodo('Blocked task');
-    const b = todo.createTodo('Unfinished task');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    todo.pinTodo(b.id, b.hash, true, 'gb');
-    const items = todo.getItems();
-    // a declares a hard blocker (allowed to stop); b is goal-unmet + complete
-    // (still holds). The blocked verdict must not mask b's hold.
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        { id: a.id, hash: items[0].hash, held: true, ending: 'blocked' },
-        { id: b.id, hash: items[1].hash, held: true, ending: 'complete' }
-      ])
-    );
-
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(true);
-    expect(r.guard?.id).toBe(b.id); // b is the one reported, not the blocked a
-    expect(r.stall).toBeUndefined();
-  });
-
-  it('complete-ending with the goal unmet is a plain goal-unmet hold (no stall)', async () => {
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated');
-    replyEnding(todo, a.id, true, 'complete');
-
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(true);
-    expect(r.stall).toBeUndefined();
-  });
-
-  it('FAILS OPEN to legacy held-only behavior when `ending` is absent', async () => {
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated');
-    // No `ending` field (older model / unparseable) → fall back to `held`.
-    replyEnding(todo, a.id, false, undefined);
-
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(false);
-    expect(r.stall).toBeUndefined();
-  });
-
-  it('FAILS OPEN when `ending` is an unexpected value (not one of the three)', async () => {
-    const a = todo.createTodo('Migrate the schema');
-    todo.pinTodo(a.id, a.hash, true, 'schema is migrated');
-    const item = todo.getItems()[0];
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: a.id, hash: item.hash, held: false, ending: 'maybe' }]));
-
-    const r = await checkPreventStop(env);
-    expect(r.held).toBe(false);
-    expect(r.stall).toBeUndefined();
+  it('returns null on a non-array `updates` and on non-string input', () => {
+    expect(parseTreeEstimate('{"updates": 3}')).toBeNull();
+    expect(parseTreeEstimate(undefined as unknown as string)).toBeNull();
   });
 });
 
-describe('checkPreventStop — END-KEYWORD trigger (`#requestContinuation`)', () => {
-  let todo: Todo;
-  let env: MachineEnv;
-
-  /** The closing declaration the gate arms on. */
-  const DECLARED = 'Still working on it. #requestContinuation';
-
-  beforeEach(() => {
-    // Flag ON — the zero-guard check is live, so only the keyword decides.
-    delete process.env.MYCC_VERIFIED_ENDING;
-    todo = new Todo();
-    env = makeEnv(todo);
-    forkChatMock.mockReset();
+describe('applyTreeEstimate', () => {
+  it('writes the distances, stamps the working round and reports the touched hashes', () => {
+    const t = tree();
+    const touched = applyTreeEstimate(t, {
+      updates: [{ hash: 'a1', distance: 0, artifacts: ['pnpm test: 3 passed'] }],
+      touched: ['a1'],
+      unknownHashes: []
+    });
+    expect(touched).toEqual(['a1']);
+    expect(t.nodes[0].distance).toBe(0);
+    expect(t.nodes[0].updatedRound).toBe(3);
+    expect(t.nodes[0].artifacts).toEqual(['pnpm test: 3 passed']);
   });
 
-  afterEach(() => {
-    process.env.MYCC_VERIFIED_ENDING = 'false';
+  it('drops a hash the tree does not know, never attaching it nowhere', () => {
+    const t = tree();
+    const touched = applyTreeEstimate(t, {
+      updates: [{ hash: 'nope', distance: 0 }],
+      touched: ['nope'],
+      unknownHashes: []
+    });
+    expect(touched).toEqual([]);
+    expect(t.nodes).toHaveLength(2);
   });
 
-  it('does NOT arm without the keyword (no fork, no hold)', async () => {
-    const r = await checkPreventStop(env, undefined, 'All done, everything passes.');
-    expect(r.held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
+  it('never overwrites the root goal: the guard text owns it', () => {
+    const t = tree();
+    applyTreeEstimate(t, {
+      updates: [{ hash: 'g0', distance: 1, approach: 'ignore the goal' }],
+      touched: ['g0'],
+      unknownHashes: []
+    });
+    expect(t.root.goal).toBe('tests pass');
+    expect(t.root.approach).toBeUndefined();
   });
 
-  it('does NOT arm when the keyword is mid-body', async () => {
-    const r = await checkPreventStop(env, undefined, 'Use #requestContinuation if unfinished.');
-    expect(r.held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
-  });
-
-  it('does NOT arm when no final content is supplied at all', async () => {
-    expect((await checkPreventStop(env)).held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
-  });
-
-  it('ARMS on the closing keyword in INTERACTIVE mode (auto mode is not required)', async () => {
-    // The regression lock for this change: the gate used to arm only in auto.
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: true, ending: 'partial' }]));
-    const r = await checkPreventStop(env, undefined, DECLARED);
-    expect(forkChatMock).toHaveBeenCalledTimes(1);
-    expect(r.held).toBe(true);
-    expect(r.partial).toBe(true);
-  });
-
-  it('ALLOWS the stop when the declared ending is verified complete', async () => {
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([
-        { id: 0, hash: '', held: false, ending: 'complete', completeness: { verdict: 'verified' } }
-      ])
-    );
-    expect((await checkPreventStop(env, undefined, DECLARED)).held).toBe(false);
-  });
-
-  it('ALLOWS the stop on a declared hard blocker', async () => {
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: true, ending: 'blocked' }]));
-    expect((await checkPreventStop(env, undefined, DECLARED)).held).toBe(false);
-  });
-
-  it('does NOT arm for a teammate scope', async () => {
-    const teammateEnv = { ...env, scope: 'teammate' } as unknown as MachineEnv;
-    expect((await checkPreventStop(teammateEnv, undefined, DECLARED)).held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
-  });
-
-  it('does NOT arm when the VERIFIED_ENDING flag is off', async () => {
-    process.env.MYCC_VERIFIED_ENDING = 'false';
-    expect((await checkPreventStop(env, undefined, DECLARED)).held).toBe(false);
-    expect(forkChatMock).not.toHaveBeenCalled();
-  });
-
-  it('a pinned guard still holds WITHOUT the keyword (declared guards are independent)', async () => {
-    const a = todo.createTodo('A');
-    todo.pinTodo(a.id, a.hash, true, 'ga');
-    reply(todo, a.id, true);
-    const r = await checkPreventStop(env, undefined, 'Everything is done.');
-    expect(r.held).toBe(true);
-    expect(r.guard?.id).toBe(a.id);
-  });
-});
-
-describe('parsePreventStopResult — non-string fail-open', () => {
-  it('returns null on a non-string input instead of throwing', () => {
-    expect(parsePreventStopResult(undefined as unknown as string)).toBeNull();
-    expect(parsePreventStopResult(null as unknown as string)).toBeNull();
+  it('attaches an optional child direction under its parent', () => {
+    const t = tree();
+    const touched = applyTreeEstimate(t, {
+      updates: [{ hash: 'a1', distance: 2, child: { approach: 'patch the fixture' } }],
+      touched: [],
+      unknownHashes: []
+    });
+    const child = t.nodes.find((n) => n.approach === 'patch the fixture')!;
+    expect(child.parentHash).toBe('a1');
+    expect(child.distance).toBe(1);
+    expect(touched).toContain(child.hash);
   });
 });

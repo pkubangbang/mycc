@@ -1,115 +1,112 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
+import { describe, it, expect } from 'vite-plus/test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /**
- * PINNING TEST (pitfall c552ad0b05502a33): the LEGACY LLM hold path, pinned
- * BEFORE any tree-based rewrite. This file pins `checkPreventStop` only — the
- * tree guard (stop.ts `evaluateTreeGuard`) is covered by
- * stop-guard-tree.test.ts (the pure module) and stop-guard-wiring.test.ts (the
- * handleStop integration). If this file fails, the legacy hold behaviour
- * changed; if the tree guard's wiring changes, those files must change too.
+ * PINNING TEST: the decision tree owns the STOP hold.
  *
- * Pinned invariants:
- *  - a held guard returns { held: true, guard: {id,name,condition}, reason }
- *    and stop.ts turns that into COLLECT (turn continues);
- *  - a not-held verdict or any evaluator malfunction returns { held: false }
- *    (fail-open) — the turn may stop;
- *  - a stale hash voids the verdict (fail-open);
- *  - one batched forkChat per STOP.
+ * Replaces the former `stop-guard-hold-path.pin.test.ts`, which pinned
+ * `checkPreventStop` — a judge the tree-owned gate no longer calls. What is
+ * pinned here is the hold path that replaced it, at the level that survived:
+ *
+ *  - the estimator NEVER decides (it writes distances; the script compares
+ *    them against `crowdDistance === 0`);
+ *  - `evaluateGuard` releases exactly when the aggregation is 0;
+ *  - `applyRoundRepulsion` never moves a released node and never lowers
+ *    another, so the release signal cannot be manufactured by aging;
+ *  - `readTreeFile` refuses a torn or hand-broken tree instead of repairing it
+ *    into fabricated distances (the precondition for a safe pre-write check);
+ *  - `resolveTree` keeps a guard's estimates while the goal is unchanged and
+ *    invalidates every one of them the moment the goal changes.
+ *
+ * The wiring through `handleStop` (keyword short-circuit, COLLECT, the
+ * saturation valve) is pinned by stop-guard-wiring.test.ts.
  */
+import {
+  applyRoundRepulsion,
+  crowdDistance,
+  evaluateGuard,
+  readTreeFile,
+  resolveTree,
+  writeTreeFile,
+  treeFilePath,
+  MalformedTreeError,
+  type DecisionTree
+} from '../../../loop/states/stop-guard-tree.js';
+import { applyTreeEstimate, parseTreeEstimate } from '../../../loop/states/stop-prevent-stop.js';
 
-const forkChatMock = vi.fn();
-vi.mock('../../../engine/chat-provider.js', () => ({
-  forkChat: (...args: unknown[]) => forkChatMock(...args)
-}));
-vi.mock('../../../context/shared/loader.js', () => ({
-  loader: { getToolsForScope: vi.fn(() => []) }
-}));
-vi.mock('../../../engine/chat-helpers.js', () => ({
-  startSpinner: vi.fn(),
-  stopSpinner: vi.fn()
-}));
-
-import { checkPreventStop } from '../../../loop/states/stop-prevent-stop.js';
-import { Todo } from '../../../context/shared/todo.js';
-import type { MachineEnv } from '../../../loop/state-machine.js';
-
-function makeEnv(todo: Todo): MachineEnv {
-  return {
-    scope: 'main',
-    triologue: { getMessages: () => [] },
-    ctx: {
-      todo,
-      core: {
-        escAware: async (op: (ac: AbortController) => Promise<string>) => op(new AbortController()),
-        verbose: vi.fn(),
-        brief: vi.fn()
-      }
-    }
-  } as unknown as MachineEnv;
+function tmpDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'pin-'));
 }
 
-describe('PIN: current hold-path behavior of checkPreventStop', () => {
-  let todo: Todo;
-  let env: MachineEnv;
-  let previousVerifiedEnding: string | undefined;
+function tree(): DecisionTree {
+  return {
+    round: 4,
+    root: { hash: 'g0', goal: 'tests pass', distance: 2, status: 'open', updatedRound: 4 },
+    nodes: [
+      { hash: 'a1', parentHash: 'g0', approach: 'flaky branch', distance: 5, updatedRound: 3 },
+      { hash: 'a2', parentHash: 'g0', approach: 'close branch', distance: 1, updatedRound: 4 }
+    ]
+  };
+}
 
-  beforeEach(() => {
-    previousVerifiedEnding = process.env.MYCC_VERIFIED_ENDING;
-    process.env.MYCC_VERIFIED_ENDING = 'false';
-    todo = new Todo();
-    env = makeEnv(todo);
-    forkChatMock.mockReset();
+describe('PIN: the tree owns the hold', () => {
+  it('the estimator reports distances; it does not decide — a 0 alone releases', () => {
+    const t = tree();
+    expect(evaluateGuard(t).crowdDistance).toBe(1);
+    const estimate = parseTreeEstimate(
+      JSON.stringify({ updates: [{ hash: 'a1', distance: 0, artifacts: ['exit 0'] }] })
+    )!;
+    applyTreeEstimate(t, estimate);
+    expect(evaluateGuard(t).crowdDistance).toBe(0);
   });
 
-  afterEach(() => {
-    if (previousVerifiedEnding === undefined) delete process.env.MYCC_VERIFIED_ENDING;
-    else process.env.MYCC_VERIFIED_ENDING = previousVerifiedEnding;
+  it('repulsion cannot manufacture a release and cannot push a released node', () => {
+    const t = tree();
+    applyRoundRepulsion(t);
+    // Every node got pushed or stayed; the nearest branch is still > 0.
+    expect(evaluateGuard(t).crowdDistance).toBeGreaterThan(0);
+    t.nodes[1].distance = 0;
+    t.nodes[1].updatedRound = -9; // stale
+    applyRoundRepulsion(t);
+    expect(t.nodes[1].distance).toBe(0);
+    expect(evaluateGuard(t).crowdDistance).toBe(0);
   });
 
-  it('held verdict → { held: true, guard, reason } in ONE batched call', async () => {
-    const a = todo.createTodo('Fix flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    const item = todo.getItems().find((i) => i.id === a.id)!;
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([{ id: a.id, hash: item.hash, held: true, reason: 'still fails' }])
-    );
-    const r = await checkPreventStop(env);
-    expect(r).toEqual({
-      held: true,
-      guard: { id: a.id, name: 'Fix flaky test', condition: 'the test passes' },
-      reason: 'still fails'
-    });
-    expect(forkChatMock).toHaveBeenCalledTimes(1);
+  it('a torn file is refused, never repaired into fabricated distances', () => {
+    const dir = tmpDir();
+    const f = treeFilePath(dir, 1);
+    for (const broken of ['not json', '{"root":{"hash":"x"},"nodes":[],"round":1}', '']) {
+      fs.writeFileSync(f, broken);
+      expect(() => readTreeFile(f)).toThrow(MalformedTreeError);
+    }
+    // A well-formed file written by the atomic writer round-trips exactly.
+    writeTreeFile(f, tree());
+    expect(readTreeFile(f).round).toBe(4);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('not-held verdict → { held: false } (allow stop)', async () => {
-    const a = todo.createTodo('Fix flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    const item = todo.getItems().find((i) => i.id === a.id)!;
-    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: a.id, hash: item.hash, held: false }]));
-    expect((await checkPreventStop(env)).held).toBe(false);
+  it('a guard keeps its estimates while the goal is unchanged', () => {
+    const dir = tmpDir();
+    const { tree: t, file } = resolveTree(dir, 'tests pass');
+    t.root.distance = 3;
+    writeTreeFile(file, t);
+    const again = resolveTree(dir, 'tests pass');
+    expect(again.goalReset).toBe(false);
+    expect(again.tree.root.distance).toBe(3);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('stale hash voids the verdict → fail-open', async () => {
-    const a = todo.createTodo('Fix flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    forkChatMock.mockResolvedValueOnce(
-      JSON.stringify([{ id: a.id, hash: 'stalehash', held: true, reason: 'x' }])
-    );
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('forkChat throw → fail-open { held: false }', async () => {
-    const a = todo.createTodo('Fix flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    forkChatMock.mockRejectedValueOnce(new Error('endpoint down'));
-    expect((await checkPreventStop(env)).held).toBe(false);
-  });
-
-  it('non-JSON reply → fail-open { held: false }', async () => {
-    const a = todo.createTodo('Fix flaky test');
-    todo.pinTodo(a.id, a.hash, true, 'the test passes');
-    forkChatMock.mockResolvedValueOnce('not json at all');
-    expect((await checkPreventStop(env)).held).toBe(false);
+  it('a CHANGED goal invalidates every estimate — an old 0 never releases a new goal', () => {
+    const dir = tmpDir();
+    const { tree: t, file } = resolveTree(dir, 'tests pass');
+    t.nodes.push({ hash: 'a1', parentHash: 'g0', distance: 0, updatedRound: 0 });
+    writeTreeFile(file, t);
+    expect(crowdDistance(readTreeFile(file))).toBe(0);
+    const next = resolveTree(dir, 'lint clean');
+    expect(next.goalReset).toBe(true);
+    expect(crowdDistance(next.tree)).toBeGreaterThan(0);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

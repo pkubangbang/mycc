@@ -21,12 +21,12 @@
  *    the release. Repulsion is unbounded otherwise (no cap, no sentinel).
  *
  * What this module deliberately does NOT do: estimate distances or grow the
- * tree. Those are the guard LLM's jobs (the tree_update round described in
- * the model doc). Until such a writer exists, distances only ever increase,
- * so nothing lowers a distance except a human edit or a future planner. A tree nobody
- * grows therefore never releases on its own, which is why the caller keeps
- * the legacy hold bookkeeping (count, escalation, release call) and treats
- * this guard as a HINT, never as the only gate.
+ * tree. That is the guard LLM's job (`estimateTree` in stop-prevent-stop.ts,
+ * a DISTANCE ESTIMATOR that never decides). The script alone turns the stored
+ * distances into the stop decision via `crowdDistance === 0`, so the tree is
+ * the only gate once a pinned guard exists. A tree nobody grows cannot hold
+ * forever: `stop.ts` releases it after SATURATION_ROUNDS consecutive rounds
+ * with no node touched (option 丙).
  */
 
 import fs from 'node:fs';
@@ -52,15 +52,50 @@ export interface DecisionTree {
   root: TreeNode;
   nodes: TreeNode[];
   round: number;
+  /**
+   * Consecutive STOPs on which the estimator touched no node at all. The
+   * saturation valve in `stop.ts` releases the turn once this reaches its
+   * threshold: a tree nobody grows must never hold forever. Persisted with the
+   * tree so it survives compaction and a restart exactly like the distances.
+   */
+  idleRounds?: number;
 }
 
 export interface GuardResult {
-  /** Some node still sits at d === 0 after repulsion (repulsion never moves a
-   *  zero), so this equals the pre-repulsion state — release. */
-  anyZero: boolean;
+  /**
+   * The crowd distance: the aggregation over every node's distance
+   * (`crowdDistance(tree)`, a lower envelope = `Math.min`). `0` means at least
+   * one branch reached the goal, so the guard releases; any positive value
+   * holds. Repulsion never moves a zero and never lowers another node, so the
+   * value here equals the pre-repulsion state whenever it is 0.
+   */
+  crowdDistance: number;
   pick: TreeNode | null;
   pickTies: TreeNode[];
   selfCheckFlags: string[];
+}
+
+/**
+ * Aggregate every node's distance into ONE number — the crowd distance.
+ *
+ * The stop rule reads exactly this value: `crowdDistance === 0` releases the
+ * guard, so the aggregation is the whole stop decision. It is `Math.min`
+ * because the goal is reached when SOME branch reached it, not when all of
+ * them did: an unreached branch must not keep a reached one hostage. The
+ * aggregation lives in this one function so a stricter policy (e.g.
+ * `Math.max` = every branch reached) is a one-line change with no call-site
+ * churn.
+ */
+export function crowdDistance(tree: DecisionTree): number {
+  let min = Infinity;
+  for (const n of allNodes(tree)) {
+    // validateDistances is the gate for a missing distance; an unvalidated
+    // caller (tests, the sim) must not smuggle NaN into the stop decision.
+    const d = n.distance;
+    if (typeof d !== 'number' || !Number.isFinite(d)) continue;
+    if (d < min) min = d;
+  }
+  return min;
 }
 
 export class MalformedTreeError extends Error {}
@@ -161,7 +196,7 @@ export function applyRoundRepulsion(tree: DecisionTree): void {
   tree.round = (tree.round ?? 0) + 1;
 }
 
-/** Pure evaluation over the tree: stop iff anyZero, else argmin-ed pick. */
+/** Pure evaluation over the tree: stop iff crowdDistance === 0, else argmin-ed pick. */
 export function evaluateGuard(tree: DecisionTree): GuardResult {
   validateStructure(tree);
   validateDistances(tree);
@@ -179,7 +214,7 @@ export function evaluateGuard(tree: DecisionTree): GuardResult {
     const flag = statusSelfCheck(n);
     if (flag) selfCheckFlags.push(`${n.hash}: ${flag}`);
   }
-  const anyZero = all.some((n) => n.distance === 0);
+  const crowd = crowdDistance(tree);
   let best = Infinity;
   const pickTies: TreeNode[] = [];
   for (const n of all) {
@@ -195,7 +230,7 @@ export function evaluateGuard(tree: DecisionTree): GuardResult {
   const depth = (n: TreeNode): number => (n.parentHash ? 1 + depth(byHash.get(n.parentHash)!) : 0);
   const uOf = (n: TreeNode) => uncertaintyOf(n, childrenOf);
   pickTies.sort((a, b) => depth(b) - depth(a) || uOf(a) - uOf(b));
-  return { anyZero, pick: pickTies[0] ?? null, pickTies, selfCheckFlags };
+  return { crowdDistance: crowd, pick: pickTies[0] ?? null, pickTies, selfCheckFlags };
 }
 
 /** Read the tree JSON from disk — the file IS the source of truth. A file
@@ -218,6 +253,14 @@ export function readTreeFile(file: string): DecisionTree {
  *  The temp name is unique per write (pid + random), so two writers of the
  *  same target never interleave on one temp path. */
 export function writeTreeFile(file: string, tree: DecisionTree): void {
+  // A7: validate BEFORE touching the disk. A tree that would fail the next
+  // read validation (a cycle, an unknown parent, a missing or non-finite
+  // distance, a future round stamp) is never written: the previous well-formed
+  // file stays intact instead of being replaced by a broken one.
+  // validateStructure/validateDistances throw MalformedTreeError — the caller
+  // treats that as "do not persist", never as "repair".
+  validateStructure(tree);
+  validateDistances(tree);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`;
   try {
@@ -262,20 +305,34 @@ function listTreeFiles(sessionDir: string): string[] {
  * a missing distance is malformed, so root starts with d = 1 as "unknown,
  * one round away at best"). The reused tree's root goal is refreshed to the
  * current guard text, so a re-pinned or amended guard is never described by
- * the previous goal. Malformed files are skipped loudly, never silently
- * reused. Returns { tree, file, created, skipped }.
+ * the previous goal — and because a distance estimate is only meaningful for
+ * the goal it was made against, a goal change ALSO resets every distance to
+ * the fresh-root placeholder: keeping them would let an old goal's estimate
+ * drive (and release) a new goal's gate. Malformed files are skipped loudly,
+ * never silently reused. Returns { tree, file, created, skipped, goalReset }.
  */
 export function resolveTree(
   sessionDir: string,
   goal: string
-): { tree: DecisionTree; file: string; created: boolean; skipped: string[] } {
+): { tree: DecisionTree; file: string; created: boolean; skipped: string[]; goalReset: boolean } {
   const existing = listTreeFiles(sessionDir);
+  // Distances were estimated against the goal recorded on the ROOT node, so a
+  // different root goal (or a missing one) invalidates all of them.
+  let goalReset = false;
   const skipped: string[] = [];
   for (let i = existing.length - 1; i >= 0; i--) {
     try {
       const tree = readTreeFile(existing[i]);
-      if (tree.root.goal !== goal) tree.root.goal = goal;
-      return { tree, file: existing[i], created: false, skipped };
+      if (tree.root.goal !== goal) {
+        tree.root.goal = goal;
+        // Every node drops to the fresh-root placeholder: a distance, and in
+        // particular a reached 0, was estimated against the OLD goal and says
+        // nothing about the new one.
+        tree.root.distance = 1;
+        for (const n of tree.nodes) n.distance = 1;
+        goalReset = true;
+      }
+      return { tree, file: existing[i], created: false, skipped, goalReset };
     } catch (err) {
       if (err instanceof MalformedTreeError) {
         skipped.push(`${existing[i]}: ${err.message}`);
@@ -292,5 +349,5 @@ export function resolveTree(
   };
   validateStructure(tree);
   writeTreeFile(file, tree);
-  return { tree, file, created: true, skipped };
+  return { tree, file, created: true, skipped, goalReset };
 }

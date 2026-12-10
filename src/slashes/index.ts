@@ -108,6 +108,7 @@ export function getClearDisplayedHistory(): (() => void) | null {
 // Import and register all built-in commands
 import { teamCommand } from './team.js';
 import { todosCommand } from './todos.js';
+import { treeCommand } from './tree.js';
 import { skillsCommand } from './skills.js';
 import { issuesCommand } from './issues.js';
 import { saveCommand } from './save.js';
@@ -157,3 +158,4 @@ slashRegistry.register(autoCommitCommand);
 slashRegistry.register(channelCommand);
 slashRegistry.register(peerCommand);
 slashRegistry.register(tokenCommand);
+slashRegistry.register(treeCommand);

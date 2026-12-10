@@ -10,10 +10,9 @@
  * WHY IT EXISTS
  * -------------
  * Some loop decisions must be the MODEL's to declare, not the system's to
- * infer. The STOP gate's Verified Ending is the first consumer: it runs only
- * when the reply ends with `#requestContinuation`, i.e. when the model itself
- * declares "not finished". The system then audits a DECLARED state instead of
- * guessing one on every turn end.
+ * infer. `#requestContinuation` is the whole consumer: a closing keyword means
+ * "not finished", and STOP mechanically routes to COLLECT — no LLM judges the
+ * declaration, and the decision tree is not consulted.
  *
  * WHERE THE KEYWORD GOES
  * ----------------------

@@ -1,59 +1,51 @@
 /**
- * stop-prevent-stop.ts - Pinned-todo STOP GUARD (the gate that may block the
- * end of a turn)
+ * stop-prevent-stop.ts - Pinned-todo STOP GUARD: the LLM half of the tree
+ * gate (a distance ESTIMATOR, never a judge)
  *
  * WHAT A GUARD IS
  * ---------------
  * A pinned todo may carry a natural-language `preventStop` condition. It is a
  * STATEMENT about the state the work must reach ("tests for the todo module
- * pass and lint is clean"), not a reminder to be reopened. While it holds, the
- * agent is not allowed to finish its turn.
+ * pass and lint is clean"). While it holds, the agent is not allowed to finish
+ * its turn.
  *
  * WHERE IT RUNS
  * -------------
- * `stop.ts` calls `checkPreventStop()` after the neglection block (ESC always
- * wins) and BEFORE `presentResult()` and the auto-mode early return. A hold
- * returns COLLECT *without* `markTurnBoundary()`, so the turn continues: turn.*
- * events, hook dedup and `totalTurns` all persist, and the LLM resumes with a
- * SYSTEM note saying what is still missing.
+ * `stop.ts` calls `estimateTree()` only when a topmost pinned guard exists and
+ * the message did NOT close with `#requestContinuation` (that keyword is a
+ * mechanical short-circuit to COLLECT — see docs/loop/end-keyword.md; it never
+ * reaches this module). The returned per-node distances are persisted by the
+ * caller, which then decides with `crowdDistance === 0`.
  *
- * ARMING (one batched fork; see the arming site at the top of the body).
- * Two declarative sources arm the gate:
- *   - DECLARED guards — a pinned `preventStop` todo — hold in EVERY mode.
- *   - DECLARED end keyword — with ZERO guards, the gate runs only when the
- *     model's final message CLOSES with `#requestContinuation`, i.e. the model
- *     itself declares "not finished" (see docs/loop/end-keyword.md). The system
- *     audits a declared state; it never infers one on every turn end.
+ * WHAT THIS MODULE DOES — AND DOES NOT — DECIDE
+ * ---------------------------------------------
+ * This fork does NOT answer "is the guard held?". It answers "how far is each
+ * node of the persisted decision tree from the goal?", writing `distance`,
+ * `updatedRound`, `artifacts` and (optionally) a new child direction. The
+ * script alone turns those numbers into the stop decision
+ * (`crowdDistance(tree) === 0` releases, anything else holds), so there is no
+ * second gate to disagree with the tree and no hold bookkeeping left in a
+ * verdict.
  *
  * ONE BATCHED CALL
  * ----------------
- * Every guard is judged in a single `forkChat` with `toolChoice: 'none'`:
- * the full conversation prefix and tools schema are preserved (prompt-cache
- * hit), no tools are actually invoked, and one call per STOP is far cheaper
- * than one call per guard. The call is wrapped in `escAware` so ESC aborts it
- * immediately instead of pinning the state machine at STOP.
+ * One `forkChat` with `toolChoice: 'none'`: the full conversation prefix and
+ * tools schema are preserved (prompt-cache hit), no tools are actually
+ * invoked. The call is wrapped in `escAware` so ESC aborts it immediately
+ * instead of pinning the state machine at STOP.
  *
- * WHAT THE HASH DOES — AND DOES NOT — PROVE
- * ------------------------------------------
- * The prompt shows each guard's `hash` and the verdict must echo `id` AND that
- * hash. This is NOT a defence against a hallucinated verdict: the model is
- * handed the string it is asked to copy, so an invented "held" verdict with the
- * copied hash verifies. What the hash actually buys is staleness detection — a
- * guard released, re-pinned or edited between the prompt and the verdict has a
- * different hash, so its verdict is voided instead of holding the turn on a
- * deadline that no longer exists. Do not re-claim more than that. The real
- * defence against confabulation is the escalation in `stop.ts`
- * (`TurnVars.preventStopHolds`) plus the EVIDENCE rule in the prompt.
+ * FAIL-OPEN, AND SALVAGE FIRST
+ * ----------------------------
+ * A reply that is not usable JSON is retried ONCE inside the same abort scope;
+ * a thrown error is retried by the tight retry budget. Only after those
+ * attempts does the round count as "no touches". Every terminal failure path
+ * (no guards, forkChat throws, exhausted retries, malformed update, ESC)
+ * reports "no touches". A broken estimator must never trap the agent:
+ * untouched nodes are repelled by the script, and a tree nobody touches is
+ * released by the saturation valve in `stop.ts` (N consecutive rounds with no
+ * node touched at all). See docs/loop/stop-guard-mental-model.md.
  *
- * The gate never MUTATES the todo — it only reports.
- *
- * FAIL-OPEN
- * ---------
- * Every failure path (no guards, forkChat throws, non-JSON, malformed entry,
- * ESC) returns "no hold". A broken evaluator must never trap the agent in an
- * unbreakable loop; the residual risk of a model that keeps judging a guard as
- * held is handled by the escalation in `stop.ts` (see `TurnVars.preventStopHolds`)
- * and is documented in docs/loop/pinned-todo-prevent-stop.md.
+ * The gate never MUTATES the todo — only `todo_pinning` releases a guard.
  */
 
 import type { MachineEnv } from '../state-machine.js';
@@ -61,90 +53,90 @@ import { loader } from '../../context/shared/loader.js';
 import { forkChat } from '../../engine/chat-provider.js';
 import { startSpinner, stopSpinner } from '../../engine/chat-helpers.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
-import { isVerifiedEnding } from '../../config.js';
-import { parseEndKeyword } from '../../utils/end-keyword.js';
+import type { DecisionTree } from './stop-guard-tree.js';
 
 /**
- * Shape of a single guard verdict returned by the LLM via forkChat.
+ * One node's re-estimate as the LLM reports it. `distance` is the only field
+ * the decision reads; `approach`/`artifacts` give the next round context.
  */
-interface PreventStopVerdict {
-  id: number;
+interface NodeUpdate {
   hash: string;
-  held: boolean;
-  reason?: string;
-  /**
-   * Shape of the agent's FINAL assistant message (stall classification).
-   * - 'complete' — a statement of finished work / result.
-   * - 'blocked'  — a statement of a hard blocker (missing credential,
-   *   destructive ambiguity, irreversible decision) that genuinely cannot
-   *   proceed without the user.
-   * - 'question' — a backward-ask to the user (preference / confirmation /
-   *   "should I…?") instead of acting.
-   * - 'partial'  — the report itself leaves work open: stated remaining
-   *   steps, "I'll wait for your confirmation", a delivered-vs-asked
-   *   mismatch, or tool results showing red tests / errors after the
-   *   final claim. (Verified Ending.)
-   * Optional: when absent or unparseable the gate falls back to the legacy
-   * `held`-only behavior (fail-open — never trap the agent).
-   */
-  ending?: 'complete' | 'blocked' | 'question' | 'partial';
-  /**
-   * Concrete artifacts backing the verdict: tool name + decisive line, file
-   * paths, test tallies. OPTIONAL (fail-open invariant: a required new field
-   * would void every legacy-shaped reply). Empty = cannot verify.
-   */
-  evidence?: string[];
-  /**
-   * Present only when ending === 'complete': whether the completeness was
-   * VERIFIED against tool evidence (an ACT + a CHECK + COVERAGE of every
-   * named deliverable) rather than merely claimed.
-   */
-  completeness?: { verdict: 'verified' | 'unverified' };
-  /**
-   * Self-audit compared to the PREVIOUS stop attempt: did this round produce
-   * NEW artifacts toward the goal, or only restate the same state in
-   * different words? Consumed by stop.ts for the stalemate escalation.
-   */
-  delta?: 'new-artifacts' | 'restated-only' | 'no-change';
+  distance: number;
+  approach?: string;
+  artifacts?: string[];
+  /** Optional new direction: a child attached under `hash`. */
+  child?: { approach: string };
 }
 
-/** Outcome of the STOP gate. */
-export interface PreventStopResult {
-  /** True when at least one guard holds and the turn must not end. */
-  held: boolean;
-  /** The topmost held guard (lowest todo id), when `held` is true. */
-  guard?: { id: number; name: string; condition: string };
-  /** The evaluator's one-sentence grounds for the held guard. */
-  reason?: string;
+/** What the estimator reports: node touches, possibly none. */
+export interface TreeEstimate {
+  /** Node touches. An empty list means "the estimator produced nothing". */
+  updates: NodeUpdate[];
   /**
-   * True when the hold is a STALL (a backward-ask with the goal unmet), not a
-   * plain goal-unmet hold. Drives the `[STALL PREVENTED]` note in stop.ts.
+   * Nodes whose `updatedRound` was BUMPED by this estimate (touched now, not
+   * merely reported). A hash present here means the estimator really worked
+   * this round; the caller uses the empty case to arm the saturation valve.
    */
-  stall?: boolean;
-  /**
-   * True when the hold comes from the VERIFIED ENDING check — the report
-   * itself shows unfinished work (ending 'partial', or ending 'question' /
-   * unverified 'complete' with the goal unmet) even though NO pinned-todo
-   * guard exists. Drives the `[PARTIAL RESULT]` note in stop.ts. When
-   * undefined, the hold is a classic guard hold.
-   */
-  partial?: boolean;
+  touched: string[];
+  /** A hash the parent map did not know (dropped, never attached nowhere). */
+  unknownHashes: string[];
 }
 
-/** The value returned when nothing blocks the turn. */
-const NO_HOLD: PreventStopResult = { held: false };
+/** The value returned when the estimator produced nothing usable. */
+const NO_ESTIMATE: TreeEstimate = { updates: [], touched: [], unknownHashes: [] };
 
 /**
- * Tight retry budget for the guard fork.
+ * Apply the estimator's touches to a tree IN PLACE.
+ *
+ * Every reported node must exist and carry a finite, non-negative distance
+ * (`parseTreeEstimate` already rejected anything else); a hash the tree does
+ * not know is dropped and reported, never attached nowhere. `updatedRound` is
+ * stamped with the round the LLM was told it was working in (`tree.round`),
+ * which is what `applyRoundRepulsion` reads to leave fresh nodes alone.
+ *
+ * Returns the list of hashes actually touched, so the caller can detect "the
+ * estimator did nothing this round" without comparing distances.
+ */
+export function applyTreeEstimate(tree: DecisionTree, estimate: TreeEstimate): string[] {
+  const byHash = new Map([tree.root, ...tree.nodes].map((n) => [n.hash, n]));
+  const touched: string[] = [];
+  for (const u of estimate.updates) {
+    const node = byHash.get(u.hash);
+    if (!node) continue; // reported, never attached
+    node.distance = u.distance;
+    node.updatedRound = tree.round;
+    // The root's text IS the guard condition and is refreshed by the caller
+    // from the live todo; an approach on the root would overwrite the goal, so
+    // only real child nodes take one.
+    if (u.approach !== undefined && node.parentHash) node.approach = u.approach;
+    if (u.artifacts !== undefined) node.artifacts = u.artifacts;
+    touched.push(u.hash);
+    if (u.child?.approach) {
+      const child: DecisionTree['root'] = {
+        hash: `a${tree.nodes.length + 1}`,
+        parentHash: node.hash,
+        approach: u.child.approach,
+        status: 'open',
+        distance: 1, // unknown, one round away at best — the estimator's next target
+        updatedRound: tree.round
+      };
+      tree.nodes.push(child);
+      byHash.set(child.hash, child);
+      touched.push(child.hash);
+    }
+  }
+  return touched;
+}
+
+/**
+ * Tight retry budget for the estimator fork.
  *
  * The loop defaults (20s first token escalating to a 120s response cap over 3
  * retries) would let a hung endpoint hold the machine at STOP for minutes with
  * nothing on screen — the worst place to hang, since a held guard deliberately
  * does NOT return to the prompt. The defaults serve the MAIN loop, where
- * waiting makes progress; this fork only decides whether the turn may end, and
- * every failure path is already fail-open (NO_HOLD). Mirrors
- * CROSSROAD_RETRY_CONFIG (crossroad.ts) and PLAN_SCOPE_RETRY_CONFIG
- * (plan-scope.ts).
+ * waiting makes progress; the saturation valve in `stop.ts` is the escape if
+ * the estimator keeps failing. Mirrors CROSSROAD_RETRY_CONFIG (crossroad.ts).
  */
 const PREVENT_STOP_RETRY_CONFIG: Partial<RetryConfig> = {
   firstTokenTimeoutMs: 10_000,
@@ -155,127 +147,137 @@ const PREVENT_STOP_RETRY_CONFIG: Partial<RetryConfig> = {
 };
 
 /**
- * Parse the forkChat result into a list of verdicts.
+ * Parse the fork result into node updates.
  *
  * Tolerant parsing: direct `JSON.parse` first; on failure, regex-extract the
- * first `[...]` JSON array and retry; on any failure or a non-array shape,
- * return null (the caller treats that as "no hold").
- *
- * Exported for unit testing.
+ * first `{…}` object; on any failure return null (the caller treats that as
+ * "no touches", which repels every node). Exported for unit testing.
  */
-export function parsePreventStopResult(raw: string): PreventStopVerdict[] | null {
-  // Fail-open guard: a fork that yields nothing parseable must never throw
-  // the STOP gate into the catch path's brief noise — it is simply "no hold".
+export function parseTreeEstimate(raw: string): TreeEstimate | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) return parsed as PreventStopVerdict[];
-    return null;
-  } catch {
-    // fall through to extraction
-  }
-  const match = trimmed.match(/\[[\s\S]*\]/);
+  const tryParse = (text: string): TreeEstimate | null => {
+    try {
+      const parsed = JSON.parse(text) as { updates?: unknown };
+      if (!parsed || !Array.isArray(parsed.updates)) return null;
+      const updates: NodeUpdate[] = [];
+      for (const u of parsed.updates) {
+        if (!u || typeof u !== 'object') continue;
+        const rec = u as Record<string, unknown>;
+        if (typeof rec['hash'] !== 'string') continue;
+        if (typeof rec['distance'] !== 'number' || !Number.isFinite(rec['distance']) || rec['distance'] < 0) continue;
+        updates.push({
+          hash: rec['hash'],
+          distance: rec['distance'],
+          ...(typeof rec['approach'] === 'string' ? { approach: rec['approach'] } : {}),
+          ...(Array.isArray(rec['artifacts'])
+            ? { artifacts: rec['artifacts'].filter((a): a is string => typeof a === 'string') }
+            : {}),
+          ...(rec['child'] &&
+          typeof rec['child'] === 'object' &&
+          typeof (rec['child'] as Record<string, unknown>)['approach'] === 'string'
+            ? { child: { approach: (rec['child'] as Record<string, unknown>)['approach'] as string } }
+            : {})
+        });
+      }
+      return { updates, touched: updates.map((u) => u.hash), unknownHashes: [] };
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(trimmed);
+  if (direct) return direct;
+  const match = trimmed.match(/\{[\s\S]*\}/);
   if (!match) return null;
-  try {
-    const parsed = JSON.parse(match[0]);
-    if (Array.isArray(parsed)) return parsed as PreventStopVerdict[];
-  } catch {
-    // give up
-  }
-  return null;
+  return tryParse(match[0]);
 }
 
 /**
- * Evaluate every pinned todo's `preventStop` guard in one batched call.
- *
- * @param holdState VERIFIED ENDING hold memory from TurnVars (compaction-
- *   proof): the consecutive general-hold count and the previous hold's
- *   evaluator reason. Injected into the prompt as STATE — never used as a
- *   cap; it lets the 'blocked' valve fire on repetition and the delta
- *   self-audit reference the previous attempt.
- * @param finalContent the model's final assistant text for this pass. With
- *   ZERO guards it is the ONLY arming signal: the gate runs when that text
- *   CLOSES with `#requestContinuation`.
- * @returns `{ held: true, guard, reason }` when a guard holds (the turn must
- *   continue); `{ held: false }` in every other case, including every failure.
+ * The tree, rendered for the prompt with each node's distance, status and
+ * script-computed uncertainty — the structured context the estimator reasons
+ * over instead of raw conversation text alone.
  */
-export async function checkPreventStop(
-  env: MachineEnv,
-  holdState?: { count: number; lastReason?: string },
-  finalContent?: string
-): Promise<PreventStopResult> {
-  const { triologue, ctx } = env;
-  const guards = ctx.todo.getPreventStopTodos();
-  const end = parseEndKeyword(finalContent ?? '');
-
-  // VERIFIED ENDING (zero guards): the model DECLARES "not finished" by closing
-  // its message with `#requestContinuation` (docs/loop/end-keyword.md). Without
-  // that declaration the gate does not run — no inference on ordinary turn
-  // ends, in any mode. Main scope only: children mail the lead, which is their
-  // completion channel.
-  if (guards.length === 0 && (!isVerifiedEnding() || env.scope !== 'main' || end.name !== 'requestContinuation')) {
-    return NO_HOLD;
+function renderTreeForPrompt(tree: DecisionTree): string {
+  const byParent = new Map<string, string[]>();
+  for (const n of tree.nodes) {
+    const arr = byParent.get(n.parentHash ?? '') ?? [];
+    arr.push(n.hash);
+    byParent.set(n.parentHash ?? '', arr);
   }
+  const nodeLine = (n: DecisionTree['root'], u: number): string => {
+    const parts = [
+      `{"hash": "${n.hash}"`,
+      n.parentHash ? `, "parentHash": "${n.parentHash}"` : '',
+      n.goal !== undefined ? `, "goal": ${JSON.stringify(n.goal)}` : '',
+      n.approach !== undefined ? `, "approach": ${JSON.stringify(n.approach)}` : '',
+      n.status ? `, "status": "${n.status}"` : '',
+      `, "distance": ${n.distance}`,
+      `, "updatedRound": ${n.updatedRound ?? 0}`,
+      `, "uncertainty": ${u}`,
+      `, "artifacts": ${JSON.stringify(n.artifacts ?? [])}}`
+    ];
+    return parts.join('');
+  };
+  const leavesOf = (hash: string): string[] => {
+    const kids = byParent.get(hash) ?? [];
+    if (kids.length === 0) return [hash];
+    return kids.flatMap((k) => leavesOf(k));
+  };
+  const byHash = new Map([tree.root, ...tree.nodes].map((n) => [n.hash, n]));
+  const lines = [nodeLine(tree.root, uncertainty(tree.root.hash, leavesOf, byHash))];
+  for (const n of tree.nodes) lines.push(nodeLine(n, uncertainty(n.hash, leavesOf, byHash)));
+  return lines.join('\n');
+}
 
-  const generalCheck = guards.length === 0;
+function uncertainty(
+  hash: string,
+  leavesOf: (h: string) => string[],
+  byHash: Map<string, DecisionTree['root']>
+): number {
+  const leaves = leavesOf(hash);
+  if (leaves.length === 0) return 1;
+  const open = leaves.filter((l) => (byHash.get(l)?.artifacts?.length ?? 0) === 0).length;
+  return open / leaves.length;
+}
 
-  // `id` is fixed (echoed back); `hash` is supplied by the LLM from the
-  // conversation context so the anti-hallucination check stays active.
-  const guardLines = generalCheck
-    ? ['Pinned todo guards: none. Judge the final assistant message alone.']
-    : guards.map((g) => `- #${g.id} "${g.name}" [hash: ${g.hash}] — Guard: "${g.preventStop}"`);
+/**
+ * Ask the guard LLM to re-estimate every node of the persisted tree.
+ *
+ * @param tree the tree as read from disk (the file is the source of truth);
+ *   `tree.round` is the round the LLM is working in and must stamp.
+ * @param goal the topmost guard's `preventStop` text (the tree root's goal).
+ * @returns node touches; an empty list means "the estimator produced nothing"
+ *   and the caller repels every node.
+ */
+export async function estimateTree(env: MachineEnv, tree: DecisionTree, goal: string): Promise<TreeEstimate> {
+  const { triologue, ctx } = env;
+
   const prompt = [
-    'You are a STOP GUARD evaluator. Each item below is a condition the work MUST reach before the agent may finish its turn.',
+    'You are the STOP-GUARD distance ESTIMATOR.',
     '',
-    ...guardLines,
+    `The turn may not end until the decision tree shows crowdDistance === 0, i.e. until SOME node`,
+    `reaches distance 0. Your job is to estimate, for EVERY node below, its distance (a finite number`,
+    `>= 0) from the goal, and to record what this round's work achieved. You do NOT decide whether`,
+    `the turn may end — the script compares the distances.`,
     '',
-    generalCheck
-      ? "Based on the conversation context above, judge whether the agent's FINAL assistant message completes the user's request."
-      : 'Based on the conversation context above, decide for EACH guard whether it is STILL HELD —',
-    generalCheck ? '' : 'i.e. the required state has NOT yet been verifiably reached.',
+    `Goal (the pinned guard): "${goal}"`,
+    `Working round: ${tree.round} — stamp every node you touch with "updatedRound": ${tree.round}.`,
     '',
-    "ALSO classify the agent's FINAL assistant message (the reply that is about to end the turn):",
-    '- "complete": a statement of finished work or a result. VERIFIED only when the conversation shows',
-    '  (1) an ACT — a tool call that changed or inspected state, (2) a CHECK — an artifact showing the',
-    "  act's effect (test output, diff, exit status), and (3) COVERAGE — every deliverable named in the",
-    '  ask has at least one artifact. A bare claim ("I ran the tests") is NOT evidence — quote tool results.',
-    '  A report that answers a conversational question is complete once the question is answered; do NOT',
-    '  invent requirements beyond what was asked.',
-    '- "blocked": a statement of a HARD blocker (missing credential, destructive ambiguity, an irreversible',
-    '  decision) that genuinely cannot proceed without the user.',
-    '- "question": a BACKWARD-ASK to the user — a preference / confirmation / "should I…?" question',
-    '  asked INSTEAD of acting.',
-    '- "partial": the report itself leaves work open — stated remaining steps, "I\'ll wait for your',
-    '  confirmation", a delivered-vs-asked mismatch, or tool results showing red tests / errors after',
-    '  the final claim. Anything less than the three-part verified-complete test is partial.',
-    '',
-    'Reply with ONLY a JSON array, no other text. Schema:',
-    '[',
-    '  {"id": <todo_id>, "hash": "<hash of that guard>", "held": <true|false>, "ending": "<complete|blocked|question|partial>", "reason": "<one sentence>", "evidence": ["<artifact quotes>"], "completeness": {"verdict": "verified|unverified"}, "delta": "new-artifacts|restated-only|no-change"}',
-    ']',
+    'DECISION TREE (root = goal; distance estimated per node; uncertainty is script-computed):',
+    renderTreeForPrompt(tree),
     '',
     'Rules:',
-    '- "hash": copy the hash shown for that guard (a wrong hash voids the verdict).',
-    '- "held": true when the required state is NOT satisfied yet, or you cannot verify it from the conversation.',
-    '- "held": false only when the conversation contains concrete evidence the state was reached.',
-    '- "held" must also be true (with ending "partial") when the final report shows unfinished work even if',
-    '  no guard is listed.',
-    '- "ending": classify the final assistant message per the definitions above; omit if you cannot tell.',
-    '- "completeness": include only when ending is "complete" — "verified" only under the three-part test.',
-    '- "delta": compared to the PREVIOUS stop attempt — "new-artifacts" when this round produced new tool',
-    '  results toward the goal, "restated-only" when the same state was re-phrased, "no-change" when',
-    '  nothing new appeared. Omit on the first attempt.',
-    '- Judge EVIDENCE, not intent: the agent saying it will do something is not proof it did.',
-    ...(generalCheck && holdState && holdState.count >= 1
-      ? [
-          '',
-          `Context: this is verified-ending attempt #${holdState.count + 1} for this request.`,
-          ...(holdState.lastReason ? [`The previous attempt was held because: ${holdState.lastReason}.`] : []),
-          'Judge whether this attempt produced NEW evidence toward completion, or only restated the same state.'
-        ]
-      : []),
-    ...(generalCheck ? [] : ['- Echo exactly one entry per guard above.'])
+    '- distance 0 ONLY when the conversation contains concrete artifact evidence (tool output, test',
+    "  tally, diff, exit status) that this node's sub-goal is verifiably achieved. A claim is not evidence.",
+    '- Otherwise lower the distance by the amount of REAL progress this round produced, and never below 1.',
+    '- Nodes you cannot judge: keep their current distance but still stamp updatedRound, and say why in',
+    '  "approach" (the previous description plus a short note).',
+    '- "artifacts": quote the decisive tool-output lines that back the distance you assigned (may be empty).',
+    '- "child": OPTIONAL — one new direction (sub-goal or workaround) attached under the node hash.',
+    '- Never ask the user a question. Never leave out a node.',
+    '',
+    'Reply with ONLY this JSON object, no other text:',
+    '{"updates": [{"hash": "<node hash>", "distance": <number>, "approach": "<optional>", "artifacts": ["<quotes>"], "child": {"approach": "<optional new direction>"}}]}'
   ].join('\n');
 
   const fullMessages = triologue.getMessages();
@@ -286,27 +288,37 @@ export async function checkPreventStop(
     // ── SPINNER: this gate OWNS the wait indicator for its fork ──
     // forkChat is permanently noSpinner (see its header) and retryChat stopped
     // its own spinner in the provider's finally long before STOP, so without
-    // this pair the terminal sits completely blank while a guard is judged —
-    // exactly the state where the operator is most likely to think mycc hung,
-    // because the turn was NOT allowed to end and no prompt has returned.
-    // Same caller-owned, single-pair, `finally`-stopped discipline as
-    // plan-scope (hook.ts), the recap fork (collapse.ts) and crossroad.
-    // startSpinner no-ops in plain output with no TTY; stopSpinner is idempotent.
-    startSpinner('Checking stop guards...');
+    // this pair the terminal sits completely blank while the tree is
+    // estimated — exactly the state where the operator is most likely to
+    // think mycc hung, because the turn was NOT allowed to end and no prompt
+    // has returned. startSpinner no-ops in plain output with no TTY;
+    // stopSpinner is idempotent.
+    startSpinner('Estimating stop-guard distances...');
     try {
       // escAware: a slow endpoint must not pin the machine at STOP, and ESC
       // (user interrupt) always wins over a guard. On ESC, return '' so parsing
-      // yields null → fail-open.
+      // yields null → no touches → the caller's valve decides.
       result = await ctx.core.escAware(
         async (abortController) => {
-          return await forkChat(
-            fullMessages,
-            allTools,
-            prompt,
-            abortController.signal,
-            'none',
-            PREVENT_STOP_RETRY_CONFIG
-          );
+          // A7: salvage a flaky fork instead of losing the round. A reply that
+          // is not JSON is retried once inside the SAME abort scope (so ESC
+          // still wins); a thrown error is already retried by retryChat via
+          // PREVENT_STOP_RETRY_CONFIG. Exhausting the attempt returns '' — the
+          // caller then treats the round as "no touches".
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const reply = await forkChat(
+              fullMessages,
+              allTools,
+              prompt,
+              abortController.signal,
+              'none',
+              PREVENT_STOP_RETRY_CONFIG
+            );
+            if (parseTreeEstimate(reply)) return reply;
+            if (abortController.signal.aborted) break;
+            ctx.core.verbose('prevent-stop', `estimator reply was not usable JSON (attempt ${attempt + 1})`);
+          }
+          return '' as const;
         },
         () => '' as const
       );
@@ -314,98 +326,14 @@ export async function checkPreventStop(
       stopSpinner();
     }
   } catch (err) {
-    ctx.core.verbose('prevent-stop', `forkChat failed: ${(err as Error).message}, allowing stop`);
-    return NO_HOLD;
+    ctx.core.verbose('prevent-stop', `estimator forkChat failed: ${(err as Error).message}, no touches`);
+    return NO_ESTIMATE;
   }
 
-  const verdicts = parsePreventStopResult(result);
-  if (!verdicts) {
-    ctx.core.verbose('prevent-stop', 'forkChat returned non-JSON or non-array, allowing stop');
-    return NO_HOLD;
+  const estimate = parseTreeEstimate(result);
+  if (!estimate) {
+    ctx.core.verbose('prevent-stop', 'estimator returned non-JSON, no touches');
+    return NO_ESTIMATE;
   }
-
-  // VERIFIED ENDING, zero-guards case: no guard can hold (there are none), so
-  // the only actionable outcome is the report-shape verdict. The first
-  // entry's ending decides the turn. 'blocked' allows the stop (a declared
-  // hard blocker is a legitimate ending); 'complete' allows it (optionally
-  // checked against the completeness self-audit — an UNVERIFIED complete is
-  // treated as partial: claims without artifacts are not evidence); anything
-  // else — 'partial' (self-reported leftover work), 'question' (backward-ask
-  // with the request unanswered), or unparseable — holds the turn. Fail-open
-  // only applies to EVALUATOR MALFUNCTION (throw/non-JSON above); an honest
-  // "not finished" verdict holds, per the no-cap contract.
-  if (generalCheck) {
-    const v = verdicts[0];
-    if (!v || typeof v.held !== 'boolean') return NO_HOLD; // malformed — fail-open
-    if (v.ending === 'blocked') return NO_HOLD;
-    // Tight equality: ONLY an explicit 'verified' allows the stop. A typo'd
-    // or unexpected verdict value ("unverfied", "Verified", …) must fall to
-    // the held branch — anything less than the three-part verified-complete
-    // test is partial. Omitted completeness is handled here too: a 'complete'
-    // without the self-audit is a bare claim, not evidence.
-    if (v.ending === 'complete' && v.completeness?.verdict === 'verified') return NO_HOLD;
-    return {
-      held: true,
-      ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),
-      partial: true,
-      stall: v.ending === 'question'
-    };
-  }
-
-  // Collect every actionable guard that verifies against a live guard
-  // (id + hash), then report the topmost (lowest id) — one actionable guard
-  // per STOP beats a wall of simultaneous holds.
-  //
-  // A guard is actionable when EITHER:
-  //   (a) the evaluator judges the goal state still HELD (the classic
-  //       goal-unmet hold), OR
-  //   (b) STALL — the agent's final message is a backward-ask (ending ===
-  //       'question') AND the evaluator did NOT affirm the goal met
-  //       (held !== false). A question-ending must not let the turn park in
-  //       AWAIT while the goal is unmet; that is the stall this feature
-  //       exists to prevent.
-  //
-  // A 'blocked' ending (a HARD blocker: missing credential, destructive
-  // ambiguity, an irreversible decision) is a LEGITIMATE stop — it short-
-  // circuits to "allow stop" and OVERRIDES held, so the turn may end even
-  // with the goal unmet. A 'question' ending with the goal verifiably met
-  // (held === false) is likewise allowed to end.
-  const held: Array<{ id: number; name: string; condition: string; reason?: string; stall: boolean }> = [];
-  for (const v of verdicts) {
-    if (typeof v.id !== 'number' || typeof v.hash !== 'string' || typeof v.held !== 'boolean') {
-      continue;
-    }
-    const guard = guards.find((g) => g.id === v.id && g.hash === v.hash);
-    if (!guard || !guard.preventStop) continue; // hallucinated hash / stale guard
-
-    // A declared HARD blocker is a legitimate stop — never deflect it.
-    if (v.ending === 'blocked') continue;
-
-    const goalMet = v.held === false;
-    const isQuestion = v.ending === 'question';
-    // Stall: backward-ask while the goal is not verifiably met.
-    const stall = isQuestion && !goalMet;
-    // Hold: classic goal-unmet, OR a stall.
-    const actionable = v.held || stall;
-    if (!actionable) continue;
-
-    held.push({
-      id: guard.id,
-      name: guard.name,
-      condition: guard.preventStop,
-      reason: typeof v.reason === 'string' ? v.reason : undefined,
-      stall
-    });
-  }
-
-  if (held.length === 0) return NO_HOLD;
-
-  held.sort((a, b) => a.id - b.id);
-  const top = held[0];
-  return {
-    held: true,
-    guard: { id: top.id, name: top.name, condition: top.condition },
-    ...(top.reason ? { reason: top.reason } : {}),
-    ...(top.stall ? { stall: true } : {})
-  };
+  return estimate;
 }

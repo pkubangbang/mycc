@@ -8,13 +8,14 @@
  * round now ending is left alone — and the seed root (`updatedRound: 0`,
  * `round: 0`) is the tree's first round's work, so it is not pushed either.
  *
- * The release signal is `evaluateGuard().anyZero`: repulsion only adds and
+ * The release signal is `evaluateGuard().crowdDistance`: repulsion only adds and
  * skips a node already at 0, so the value after the push equals the value
  * before it.
  */
 import { describe, it, expect } from 'vite-plus/test';
 import {
   applyRoundRepulsion,
+  crowdDistance,
   effectiveDistance,
   evaluateGuard,
   readTreeFile,
@@ -95,7 +96,7 @@ describe('applyRoundRepulsion', () => {
     const t = tree();
     t.nodes[1].distance = 0;
     t.nodes[1].updatedRound = -7;
-    expect(evaluateGuard(t).anyZero).toBe(true);
+    expect(evaluateGuard(t).crowdDistance).toBe(0);
     applyRoundRepulsion(t);
     expect(t.nodes[1].distance).toBe(0);
   });
@@ -112,11 +113,18 @@ describe('applyRoundRepulsion', () => {
 });
 
 describe('evaluateGuard', () => {
-  it('anyZero true only when some node has d === 0', () => {
+  it('crowdDistance is 0 only when some node has d === 0', () => {
     const t = tree();
-    expect(evaluateGuard(t).anyZero).toBe(false);
+    expect(evaluateGuard(t).crowdDistance).toBeGreaterThan(0);
     t.nodes[1].distance = 0;
-    expect(evaluateGuard(t).anyZero).toBe(true);
+    expect(evaluateGuard(t).crowdDistance).toBe(0);
+  });
+
+  it('crowdDistance is the lower envelope: the nearest branch decides', () => {
+    const t = tree();
+    // root 3, a1 5, a2 2 → the smallest branch, not the mean (≈3.3) or the max.
+    expect(crowdDistance(t)).toBe(2);
+    expect(evaluateGuard(t).crowdDistance).toBe(2);
   });
 
   it('picks argmin ed', () => {
@@ -192,6 +200,35 @@ describe('resolveTree', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('reusing the SAME goal keeps the estimates and reports no reset', () => {
+    const dir = tmpDir();
+    const { tree, file } = resolveTree(dir, 'tests pass');
+    tree.root.distance = 4;
+    tree.nodes.push({ hash: 'a1', parentHash: 'g0', distance: 0, updatedRound: 0 });
+    writeTreeFile(file, tree);
+    const again = resolveTree(dir, 'tests pass');
+    expect(again.goalReset).toBe(false);
+    expect(again.tree.root.distance).toBe(4);
+    expect(again.tree.nodes[0].distance).toBe(0);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a NEW goal invalidates every estimate: distances reset, a reached 0 does not carry over', () => {
+    const dir = tmpDir();
+    const { tree, file } = resolveTree(dir, 'tests pass');
+    tree.root.distance = 4;
+    tree.nodes.push({ hash: 'a1', parentHash: 'g0', distance: 0, updatedRound: 0 });
+    writeTreeFile(file, tree);
+    // Before the reset this tree would have released the guard (crowdDistance
+    // 0) for a goal it was never estimated against.
+    expect(crowdDistance(readTreeFile(file))).toBe(0);
+    const next = resolveTree(dir, 'lint clean');
+    expect(next.goalReset).toBe(true);
+    expect(next.tree.root.distance).not.toBe(0);
+    expect(crowdDistance(next.tree)).toBeGreaterThan(0);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it('orders files by creation ts numerically and reuses the newest well-formed one', () => {
     const dir = tmpDir();
     for (const ts of [9, 10]) {
@@ -221,7 +258,7 @@ describe('lifecycle of a fresh tree', () => {
     const { tree: t, file } = resolveTree(dir, 'goal');
     expect(t.root.distance).toBe(1);
     expect(t.root.updatedRound).toBe(t.round); // the seed is round 0's work
-    expect(evaluateGuard(t).anyZero).toBe(false);
+    expect(evaluateGuard(t).crowdDistance).toBe(1);
     applyRoundRepulsion(t);
     expect(t.round).toBe(1);
     expect(t.root.distance).toBe(1); // touched in round 0 → not pushed
@@ -231,7 +268,7 @@ describe('lifecycle of a fresh tree', () => {
     t.root.updatedRound = t.round; // the LLM's touch in round 2 reached the goal
     writeTreeFile(file, t);
     const back = readTreeFile(file);
-    expect(evaluateGuard(back).anyZero).toBe(true);
+    expect(evaluateGuard(back).crowdDistance).toBe(0);
     applyRoundRepulsion(back);
     expect(back.root.distance).toBe(0);
     expect(back.round).toBe(3);
