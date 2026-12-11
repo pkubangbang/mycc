@@ -133,10 +133,11 @@ export interface ChatMessage {
   // other MessageType stays a valid ChatMessage without these fields.
   cardId?: string;
   query?: string;
-  kind?: 'input' | 'confirm' | 'choice' | 'notice';
+  kind?: CardKind;
   options?: CardOption[];
   initialContent?: string;
   placeholder?: string;
+  pathscope?: PathScopePayload;
 }
 
 export type ConnectionStatus = 'connected' | 'disconnected' | 'reconnecting';
@@ -354,6 +355,23 @@ export interface InstanceIdentity {
   bootToken: string | null;
 }
 
+/** One clickable chip of the requested path (pathscope cards). */
+export interface PathScopeSegment {
+  /** Chip text, e.g. `D:\`, `dev\`, `.env`. */
+  label: string;
+  /** The absolute path this chip grants (its own path, not the leaf). */
+  prefix: string;
+  /** True on the final chip, which stands for the file itself. */
+  terminal?: boolean;
+}
+
+/** The external-path permission ask, carried as data on a `pathscope` card. */
+export interface PathScopePayload {
+  requestedPath: string;
+  tool: string;
+  segments: PathScopeSegment[];
+}
+
 /** A single option in a choice/confirm card. */
 export interface CardOption {
   label: string;
@@ -365,12 +383,16 @@ export interface CardOption {
   isDefault?: boolean;
 }
 
+/** How an interactive card renders (mirrors the server's CardMessage.kind). */
+export type CardKind = 'input' | 'confirm' | 'choice' | 'notice' | 'pathscope';
+
 /** Payload for an interactive card (type === 'card'). Rendered by CardItem.vue. */
 export interface CardPayload {
   cardId: string;
   query: string;
-  kind: 'input' | 'confirm' | 'choice' | 'notice';
+  kind: CardKind;
   options?: CardOption[];
   initialContent?: string;
   placeholder?: string;
+  pathscope?: PathScopePayload;
 }

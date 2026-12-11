@@ -237,7 +237,8 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
       kind,
       options: msg.options ?? nested?.options,
       initialContent: msg.initialContent ?? nested?.initialContent,
-      placeholder: msg.placeholder ?? nested?.placeholder
+      placeholder: msg.placeholder ?? nested?.placeholder,
+      pathscope: msg.pathscope ?? nested?.pathscope
     };
     // A card with no identity can never be answered (the server has no resolver
     // for ''), so it must not be rendered as if it could be.

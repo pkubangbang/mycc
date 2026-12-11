@@ -682,6 +682,17 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   /** Broadcast an interactive card to all clients and log it for replay. */
   broadcastCard(card: CardMessage): void {
+    // pathscope is LLM-chosen path text that reaches the durable journal and
+    // every client, so it is scrubbed the same way as the card's other text.
+    const sanitizePathScope = (scope: NonNullable<CardMessage['pathscope']>): CardMessage['pathscope'] => ({
+      requestedPath: stripAnsi(scope.requestedPath),
+      tool: stripAnsi(scope.tool),
+      segments: scope.segments.map((seg) => ({
+        label: stripAnsi(seg.label),
+        prefix: stripAnsi(seg.prefix),
+        terminal: seg.terminal === true
+      }))
+    });
     const cleanCard: CardMessage = {
       type: 'card',
       cardId: card.cardId,
@@ -693,7 +704,8 @@ export class ServeHub implements HubHandler, ServeHubLike {
         isDefault: opt.isDefault
       })),
       initialContent: card.initialContent ? stripAnsi(card.initialContent) : card.initialContent,
-      placeholder: card.placeholder
+      placeholder: card.placeholder,
+      pathscope: card.pathscope ? sanitizePathScope(card.pathscope) : undefined
     };
     const entry: LogEntry = { type: 'card', content: cleanCard.query, timestamp: Date.now() };
     (entry as LogEntry & { card?: CardMessage }).card = cleanCard;

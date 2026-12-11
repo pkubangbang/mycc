@@ -226,7 +226,7 @@ mycc ships with the following built-in skills (in `skills/` directory):
 | `clear-sessions` | Session cleanup and management |
 | `compact-on-intent-trap` | Automatic compaction when agent is stuck in intent loops |
 | `set-title` | Terminal title management |
-| `mycc-online-hotfix` | Live debugging and hotfix workflow using bash + tmux for tool bugs |
+| `mycc-online-test` | Live verification of a change against a running instance: `bg_create(mycc --serve <port>)` + `agent-browser` for the WebUI, `tmux` + `send-keys` for the CLI |
 
 Skills are loaded from three layers: built-in (`skills/`), project (`.mycc/skills/`), and user (`~/.mycc-store/skills/`). Built-in skills have the highest priority.
 

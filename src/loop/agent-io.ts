@@ -25,6 +25,7 @@ import { stripInternalMarkup, setResultCallback } from '../utils/letter-box.js';
 import { sendToParent } from '../utils/parent-ipc.js';
 import { runExec } from './agent-exec.js';
 import type { ExecOptions, ExecResult } from './agent-exec.js';
+import type { PathScopeAsk } from './path-scope-ask.js';
 
 /**
  * Error used to reject a blocked {@link AgentIO.ask} (terminal) or
@@ -138,6 +139,10 @@ export interface AskOptions {
    *  terminal path this flag is inert (Enter-on-empty still resolves to
    *  onEnter or '' as usual); it only changes the webui card kind. */
   notice?: boolean;
+  /** External-path permission ask: renders as a `pathscope` card carrying the
+   *  requested path split into clickable chips (see path-scope-ask.ts). The
+   *  caller keeps its own prompt text for the terminal path and for replay. */
+  pathScope?: PathScopeAsk;
 }
 
 /**
@@ -184,7 +189,7 @@ function parseBracketDefault(query: string): string | undefined {
  */
 function classifyAsk(
   query: string,
-  options?: { onEnter?: string; onEsc?: string; notice?: boolean }
+  options?: { onEnter?: string; onEsc?: string; notice?: boolean; pathScope?: PathScopeAsk }
 ): { kind: AskKind; choices?: AskChoice[] } {
   const labelFor = (tok: string): string => {
     const lower = tok.toLowerCase();
@@ -193,6 +198,13 @@ function classifyAsk(
     if (lower === 'q') return 'Quit';
     return tok;
   };
+
+  if (options?.pathScope) {
+    return {
+      kind: 'pathscope',
+      choices: [{ label: 'Deny', value: 'n', isDefault: true }]
+    };
+  }
 
   if (options?.notice) {
     return {
@@ -1030,7 +1042,8 @@ class AgentIO {
         query,
         kind: classified.kind,
         options: classified.choices,
-        initialContent: options?.initialContent
+        initialContent: options?.initialContent,
+        pathscope: options?.pathScope
       });
       const answer = await hub.waitForCardResponse(cardId, { askCard: true });
       if (!hub.isRunning()) {

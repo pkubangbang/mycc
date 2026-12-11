@@ -68,6 +68,40 @@ function roleToLabel(role: string): string | undefined {
  * untimestamped legacy line inherits the last POSITIVE timestamp seen before it,
  * so it can never claim "epoch 0". A leading untimestamped run stays at 0.
  */
+/** Upper bound for one path-scope text field on the wire. */
+const MAX_PATH_SCOPE_TEXT = 1024;
+
+/**
+ * Rebuild a card's `pathscope` ask from UNTRUSTED journal/broadcast input.
+ *
+ * The journal is a file on disk and the card travels to every client, so the
+ * payload is re-projected member by member (control characters stripped, text
+ * length-capped) instead of spread wholesale — the same rule every other card
+ * field follows. A payload with no usable segments projects to undefined, and
+ * the card renders as a plain text question.
+ */
+function projectPathScope(raw: unknown): NonNullable<LogEntry['card']>['pathscope'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const ask = raw as { requestedPath?: unknown; tool?: unknown; segments?: unknown };
+  if (typeof ask.requestedPath !== 'string' || !Array.isArray(ask.segments)) return undefined;
+  const text = (value: unknown, cap = MAX_PATH_SCOPE_TEXT): string =>
+    stripAnsi(typeof value === 'string' ? value : '').slice(0, cap);
+  const segments = ask.segments
+    .filter((seg): seg is Record<string, unknown> => !!seg && typeof seg === 'object')
+    .map((seg) => ({
+      label: text(seg.label),
+      prefix: text(seg.prefix),
+      terminal: seg.terminal === true
+    }))
+    .filter((seg) => seg.label !== '');
+  if (segments.length === 0) return undefined;
+  return {
+    requestedPath: text(ask.requestedPath),
+    tool: text(ask.tool, 64),
+    segments
+  };
+}
+
 export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: number): LogEntry | null {
   const seq = typeof record.seq === 'number' ? record.seq : undefined;
   const stamp = (row: LogEntry): LogEntry => {
@@ -115,7 +149,8 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
           kind: card.kind,
           ...(card.options !== undefined ? { options: card.options } : {}),
           ...(card.initialContent !== undefined ? { initialContent: card.initialContent } : {}),
-          ...(card.placeholder !== undefined ? { placeholder: card.placeholder } : {})
+          ...(card.placeholder !== undefined ? { placeholder: card.placeholder } : {}),
+          ...(projectPathScope(card.pathscope) !== undefined ? { pathscope: projectPathScope(card.pathscope) } : {})
         } as LogEntry['card']
       });
     }
@@ -170,6 +205,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
       options?: NonNullable<LogEntry['card']>['options'];
       initialContent?: string;
       placeholder?: string;
+      pathscope?: NonNullable<LogEntry['card']>['pathscope'];
     };
     row.type = 'card';
     row.card = {
@@ -179,7 +215,8 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
       kind: (card.kind ?? 'input') as never,
       ...(card.options !== undefined ? { options: card.options } : {}),
       ...(card.initialContent !== undefined ? { initialContent: card.initialContent } : {}),
-      ...(card.placeholder !== undefined ? { placeholder: card.placeholder } : {})
+      ...(card.placeholder !== undefined ? { placeholder: card.placeholder } : {}),
+      ...(projectPathScope(card.pathscope) !== undefined ? { pathscope: projectPathScope(card.pathscope) } : {})
     } as LogEntry['card'];
   }
   return stamp(row);

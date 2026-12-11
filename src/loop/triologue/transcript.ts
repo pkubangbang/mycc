@@ -193,10 +193,16 @@ export interface DisplayNote {
     type: 'card';
     cardId: string;
     query: string;
-    kind: 'input' | 'confirm' | 'choice' | 'notice';
+    kind: 'input' | 'confirm' | 'choice' | 'notice' | 'pathscope';
     options?: { label: string; value: string; isDefault?: boolean }[];
     initialContent?: string;
     placeholder?: string;
+    /** External-path permission ask: the requested path as clickable chips. */
+    pathscope?: {
+      requestedPath: string;
+      tool: string;
+      segments: Array<{ label: string; prefix: string; terminal?: boolean }>;
+    };
   };
 }
 

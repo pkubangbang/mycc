@@ -127,13 +127,25 @@ export interface FileUploadEntry {
   text?: string;
 }
 
-/** A structured interactive card sent to the web UI (replaces ask() prompt). */
+/**
+ * A structured interactive card sent to the web UI (replaces ask() prompt).
+ *
+ * `pathscope` carries the external-path permission ask as DATA (the requested
+ * path split into clickable chips) instead of leaving the webui to parse the
+ * query text. The answer still travels as one string (`card-response.value`),
+ * encoded by src/loop/path-scope-ask.ts, so every surface shares one channel.
+ */
 export interface CardMessage {
   type: 'card';
   cardId: string;
   query: string;
-  kind: 'input' | 'confirm' | 'choice' | 'notice';
+  kind: 'input' | 'confirm' | 'choice' | 'notice' | 'pathscope';
   options?: { label: string; value: string; isDefault?: boolean }[];
   initialContent?: string;
   placeholder?: string;
+  pathscope?: {
+    requestedPath: string;
+    tool: string;
+    segments: Array<{ label: string; prefix: string; terminal?: boolean }>;
+  };
 }

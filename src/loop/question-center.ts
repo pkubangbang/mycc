@@ -67,8 +67,13 @@ export interface PendingQuestion {
  * - `notice`  — a single OK button resolving to `options.onEnter`; the answer
  *               is normally the EMPTY string, so the answer surface must never
  *               demand non-empty text (an empty answer is a complete answer).
+ * - `pathscope` — the external-path permission ask: the requested path is
+ *               rendered as clickable chips (each chip = grant that prefix and
+ *               everything under it; the final chip = that file only) plus a
+ *               free-text path box. Only the caller's `pathScope` option
+ *               produces it, never the query grammar.
  */
-export type AskKind = 'input' | 'confirm' | 'choice' | 'notice';
+export type AskKind = 'input' | 'confirm' | 'choice' | 'notice' | 'pathscope';
 
 /** One selectable answer on a `choice`/`confirm`/`notice` ask. */
 export interface AskChoice {

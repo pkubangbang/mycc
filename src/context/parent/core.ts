@@ -16,9 +16,18 @@ import { getProviderEntry } from '../../engine/provider-registry.js';
 import { filetypeinfo } from '../../utils/magic-bytes.js';
 import { formatVisionFramePrompt, VISION_MAX_WIDTH, type VisionFrame } from '../../utils/vision-frame.js';
 import { BaseCore } from '../shared/base-core.js';
-import { evaluateGrant, isPlanModeWritablePath } from '../grant/grant-evaluator.js';
+import { evaluateGrant, isPathContained, isPlanModeWritablePath } from '../grant/grant-evaluator.js';
 import { isWebUiUp } from '../../loop/loop-events.js';
 import { atomicWrite } from '../../utils/atomic-write.js';
+import {
+  actionForTool,
+  buildPathScopeAsk,
+  decodePathScopeAnswer,
+  pathScopeQuestion,
+  type PathScopeKind,
+  type PathScopeAsk
+} from '../../loop/path-scope-ask.js';
+import { isSamePath, resolvePath } from '../../utils/path.js';
 
 /**
  * Appended to the vision prompt when a pixel-difference frame rides along as
@@ -77,6 +86,15 @@ function classifyDenial(reason: string | undefined): GrantDenial['kind'] {
  * Grant scope for external path access
  */
 type GrantScope = 'file' | 'folder' | 'folder_recursive' | 'folder_recursive_readonly';
+
+/**
+ * What a READ ask is allowed to open. `file` is exact-path and read tools only;
+ * any folder scope from a read ask is the readonly one, so a click that says
+ * "let me read this" can never authorise a write.
+ */
+function readScopeFor(scope: GrantScope): GrantScope {
+  return scope === 'folder_recursive' ? 'folder_recursive_readonly' : scope;
+}
 
 /**
  * A cached [focus, description] pair for an image.
@@ -311,7 +329,11 @@ export class Core extends BaseCore implements CoreModule {
    * @param query - The question to ask
    * @param asker - Name of who is asking (required)
    */
-  async question(query: string, asker: string, options?: { onEsc?: string; onEnter?: string }): Promise<AskResult> {
+  async question(
+    query: string,
+    asker: string,
+    options?: { onEsc?: string; onEnter?: string; pathScope?: PathScopeAsk }
+  ): Promise<AskResult> {
     // Validate query
     if (!query || typeof query !== 'string') {
       throw new Error('Question query must be a non-empty string');
@@ -325,7 +347,7 @@ export class Core extends BaseCore implements CoreModule {
     // travels with the answer. Concrete effects:
     //  - git_commit (onEsc:'n')        → never succeeds (auto-rejected)
     //  - plan_on/plan_off with file    → strict plan mode / no switch
-    //  - external path access (onEsc:'4') → deny (edits stay in workdir)
+    //  - external path access (onEsc:'n') → deny (edits stay in workdir)
     //  - bash grant (evaluates via question) → auto-denied
     // Where onEsc is unset, default to '' (empty = no answer / deny).
     if (autoState.getAuto()) {
@@ -350,7 +372,8 @@ export class Core extends BaseCore implements CoreModule {
     if (isWebUiUp()) {
       const answer = await agentIO.ask(query, {
         onEsc: options?.onEsc,
-        onEnter: options?.onEnter
+        onEnter: options?.onEnter,
+        pathScope: options?.pathScope
       });
       return { question: query, answer, reason: '', source: 'user' };
     }
@@ -850,33 +873,111 @@ export class Core extends BaseCore implements CoreModule {
     // Build the grant prompt
     const dirName = path.dirname(requestedPath);
     const fileName = path.basename(requestedPath);
+    const action = this.externalAction(tool);
     const prompt =
-      `${tool} wants to access a file outside the workspace:\n` +
-      `  ${requestedPath}\n\n` +
-      `Choose:\n` +
-      `  1) Grant access to this folder: ${dirName}/\n` +
-      `  2) Grant access to this folder and all subdirectories: ${dirName}/\n` +
-      `  3) Grant access to this file only: ${fileName}\n` +
-      `  4) Deny\n\n` +
-      `[1/2/3/4]`;
+      `${pathScopeQuestion(action, requestedPath)}\n` +
+      `  y  = allow ${fileName} only\n` +
+      `  yy = allow ${dirName}${path.sep} and all subdirectories\n` +
+      `  n  = deny\n` +
+      `  <path> = allow that path and everything inside it`;
 
-    const { answer: response } = await this.question(prompt, 'lead', { onEsc: '4' });
-    const choice = response.trim();
+    // The webui card carries the same ask as DATA (clickable path chips), so
+    // its labels stay plain while the terminal keeps the explanatory lines.
+    const { answer: response } = await this.question(prompt, 'lead', {
+      onEsc: 'n',
+      pathScope: buildPathScopeAsk(tool, requestedPath, path.sep)
+    });
+    const answer = response.trim();
 
-    // Parse user response
-    if (choice === '1') {
-      this.externalGrants.set(dirName, 'folder');
-      return { approved: true, resolvedPath: requestedPath };
-    } else if (choice === '2') {
-      this.externalGrants.set(dirName, 'folder_recursive');
-      return { approved: true, resolvedPath: requestedPath };
-    } else if (choice === '3') {
-      this.externalGrants.set(requestedPath, 'file');
-      return { approved: true, resolvedPath: requestedPath };
-    } else {
-      // 4 or any other response → deny
+    // Card answers arrive as the encoded path-scope document; the terminal (and
+    // auto mode) answers with a shorthand token or a typed path. Anything the
+    // card encoder wrote is re-validated here before it can reach the grant map.
+    const typed = decodePathScopeAnswer(answer);
+    if (typed?.scope === 'custom' && (typed.path ?? '').trim() === '')
+      return { approved: false, resolvedPath: requestedPath, reason: 'Access denied by user' };
+    const shorthand = typed ? undefined : this.parsePathScopeShorthand(answer);
+    const scope: PathScopeKind | undefined = typed?.scope ?? shorthand;
+
+    if (!scope) {
       return { approved: false, resolvedPath: requestedPath, reason: 'Access denied by user' };
     }
+
+    if (scope === 'custom') {
+      // `~` is advertised by the shorthand parser, so it must be expanded here:
+      // `path.resolve('~/x')` yields `<cwd>/~/x`, a path the user never meant.
+      const target = resolvePath(typed?.path ?? answer, this.getWorkDir());
+      // THE GRANT IS RECORDED ONLY WHEN IT COVERS THE REQUEST. A typed path that
+      // does not contain the requested file is a refusal, and a refusal must
+      // leave no trace in the session-wide grant map: recording first would let
+      // the next call to anything under `target` (including write_file) pass
+      // with no prompt — the operation just refused would silently succeed one
+      // turn later.
+      if (!isPathContained(requestedPath, target)) {
+        return {
+          approved: false,
+          resolvedPath: requestedPath,
+          reason: `Access denied by user (only ${target} was allowed)`
+        };
+      }
+      this.externalGrants.set(target, this.readScope(tool, 'folder_recursive'));
+      return { approved: true, resolvedPath: requestedPath };
+    }
+
+    if (scope === 'file') {
+      this.externalGrants.set(requestedPath, this.readScope(tool, 'file'));
+      return { approved: true, resolvedPath: requestedPath };
+    }
+
+    // `folder_recursive` may name its own prefix — a card chip stands for the
+    // path it DISPLAYS (`D:\dev`, not the requested file's folder), and the
+    // hint text under it promised exactly that. A named-but-unusable prefix is
+    // MALFORMED (deny), never a silent fallback to `yy`; only an absent prefix
+    // means the terminal `yy` shorthand (the requested file's folder).
+    if (typed?.scope === 'folder_recursive' && typed.path !== undefined && typed.path.trim() === '') {
+      return { approved: false, resolvedPath: requestedPath, reason: 'Access denied by user' };
+    }
+    const folderTarget = typed?.scope === 'folder_recursive' && typed.path ? path.resolve(typed.path) : dirName;
+    // The prefix travels FROM THE CLIENT (card chip / typed path / hostile
+    // page), so it is validated like the custom branch above: a prefix that
+    // does not contain the requested file promises less than it grants and is
+    // refused, leaving no trace in the grant map.
+    if (!isPathContained(requestedPath, folderTarget)) {
+      return {
+        approved: false,
+        resolvedPath: requestedPath,
+        reason: `Access denied by user (only ${folderTarget} was allowed)`
+      };
+    }
+    this.externalGrants.set(folderTarget, this.readScope(tool, 'folder_recursive'));
+    return { approved: true, resolvedPath: requestedPath };
+  }
+
+  /** Narrow a grant opened by a READ ask to its read-only form. */
+  private readScope(tool: 'read_file' | 'write_file' | 'edit_file', scope: GrantScope): GrantScope {
+    return tool === 'read_file' ? readScopeFor(scope) : scope;
+  }
+
+  /** The verb the permission prompt uses for a tool. */
+  private externalAction(tool: 'read_file' | 'write_file' | 'edit_file'): string {
+    return actionForTool(tool);
+  }
+
+  /**
+   * Read a TERMINAL-style answer: `y` / `yy` / `n` / anything else = a typed
+   * path to allow recursively. Returns undefined when the text is not a usable
+   * answer at all (empty, or the abandoned-card sentence), so a missing user is
+   * never read as consent.
+   */
+  private parsePathScopeShorthand(text: string): PathScopeKind | undefined {
+    const trimmed = text.trim();
+    if (!trimmed) return undefined;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'y' || lower === 'yes') return 'file';
+    if (lower === 'yy' || lower === 'yyes' || lower === 'recursive') return 'folder_recursive';
+    if (lower === 'n' || lower === 'no') return undefined;
+    // A path-looking answer (absolute, home-relative, or drive/UNC-rooted).
+    if (/^(~|[\\/]|[A-Za-z]:[\\/])/.test(trimmed)) return 'custom';
+    return undefined;
   }
 
   /**
@@ -897,6 +998,16 @@ export class Core extends BaseCore implements CoreModule {
 
   /**
    * Check if a path is covered by an existing session-scoped grant.
+   *
+   * A grant opened by a READ ask stays read-only: `folder_recursive` is the
+   * write-capable scope, so letting a read click mint one would silently widen
+   * the user's consent from "let me read this" to "let me write under here".
+   *
+   * Containment goes through `isPathContained` (path.relative based), never a
+   * raw `startsWith`: a drive root (`D:\`) leaves a trailing separator that
+   * `grantedPath + path.sep` double-counts, so a bare prefix comparison would
+   * record a grant that can never match anything.
+   *
    * @param requestedPath - The resolved absolute path to check
    * @param tool - The tool requesting access (read-only grants reject write tools)
    * @returns The matching GrantScope, or undefined if no grant covers this path
@@ -905,30 +1016,32 @@ export class Core extends BaseCore implements CoreModule {
     requestedPath: string,
     tool?: 'read_file' | 'write_file' | 'edit_file'
   ): GrantScope | undefined {
-    // Check exact file grant
-    if (this.externalGrants.get(requestedPath) === 'file') {
-      return 'file';
+    // Exact-file grants are compared tolerantly for the same reason folder
+    // grants go through isPathContained: `D:\Dev\a.txt` and `d:\dev\a.txt` are
+    // one file on Windows, and an exact string lookup would re-prompt (or, in
+    // auto mode, silently deny) the file just granted.
+    for (const [grantedPath, scope] of this.externalGrants) {
+      if (scope !== 'file') continue;
+      if (!isSamePath(grantedPath, requestedPath)) continue;
+      // A file grant opened by a READ ask stays read-only.
+      return tool === 'read_file' || tool === undefined ? 'file' : undefined;
     }
 
     // Check folder grants
     for (const [grantedPath, scope] of this.externalGrants) {
+      if (scope === 'file') continue;
       // Read-only grants only allow read_file (the read-only tool)
       if (scope === 'folder_recursive_readonly' && tool !== 'read_file') {
         continue;
       }
-      if (scope === 'folder_recursive_readonly' && requestedPath.startsWith(grantedPath + path.sep)) {
+      const contained = isPathContained(requestedPath, grantedPath);
+      if (scope === 'folder_recursive_readonly' && contained) {
         return 'folder_recursive_readonly';
       }
-      if (scope === 'folder_recursive_readonly' && requestedPath === grantedPath) {
-        return 'folder_recursive_readonly';
-      }
-      if (scope === 'folder_recursive' && requestedPath.startsWith(grantedPath + path.sep)) {
+      if (scope === 'folder_recursive' && contained) {
         return 'folder_recursive';
       }
-      if (scope === 'folder_recursive' && requestedPath === grantedPath) {
-        return 'folder_recursive';
-      }
-      if (scope === 'folder' && path.dirname(requestedPath) === grantedPath) {
+      if (scope === 'folder' && path.dirname(path.resolve(requestedPath)) === path.resolve(grantedPath)) {
         return 'folder';
       }
     }

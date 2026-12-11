@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import type { CardPayload } from '../types';
 import { chatApi } from '../main';
+import { answerForChip, answerForTypedPath, chipStates, pathScopeOf, previewPath, scopeHint } from '../path-scope';
 
 // Cards answered in THIS page lifetime, keyed by stable cardId. Component
 // state (`responded`) dies on remount — and a /history 200 remounts every
@@ -108,6 +109,69 @@ function onReasonKeydown(event: KeyboardEvent): void {
     submitReason();
   }
 }
+
+// ── pathscope kind: nested path picker ──
+//
+// The external-path permission ask arrives as DATA (card.pathscope): the
+// requested path split into chips. Hovering a chip highlights the whole chain
+// up to it and previews the path a click would grant; clicking a directory
+// chip grants it plus every subdirectory, clicking the final (file) chip grants
+// that file only, and DENY answers `n`. The answer is the encoded path-scope
+// document the server decodes (src/loop/path-scope-ask.ts), so the terminal's
+// typed tokens and this picker share one answer channel.
+const pathScope = pathScopeOf(props.card);
+// Null when nothing is hovered/focused: no chip is highlighted and the preview
+// shows the full requested path.
+const hoverIndex = ref<number | null>(null);
+
+function chips() {
+  return pathScope ? chipStates(pathScope, hoverIndex.value) : [];
+}
+
+function previewLabel(): string {
+  return pathScope ? previewPath(pathScope, hoverIndex.value) : '';
+}
+
+function hintLabel(): string {
+  if (!pathScope) return '';
+  const states = chipStates(pathScope, hoverIndex.value);
+  // Before any interaction the hint promises the NARROWEST choice (the file
+  // itself), never silently the root chip's whole-drive grant.
+  const state = hoverIndex.value === null ? states[states.length - 2] : states[hoverIndex.value];
+  return state ? scopeHint(state) : '';
+}
+
+/** Hover (or keyboard focus) selects a chip and lights up its ancestors. */
+function focusChip(index: number): void {
+  if (responded.value) return;
+  hoverIndex.value = index;
+}
+
+function clearChip(): void {
+  hoverIndex.value = null;
+}
+
+function pickChip(index: number): void {
+  const state = chips()[index];
+  if (!state) return;
+  // A click queued in the same tick as the latch (Enter/Space auto-repeat) must
+  // not send a second answer for an already-answered card.
+  if (responded.value) return;
+  // Latch-only-on-sent, same as every other card answer.
+  if (!chatApi.sendCardResponse(props.card.cardId, answerForChip(state))) return;
+  answeredCards.add(props.card.cardId);
+  responded.value = true;
+}
+
+/** A typed path grants that path and everything inside it (recursive). */
+function submitTypedPath(): void {
+  if (responded.value) return;
+  const typed = inputValue.value.trim();
+  if (!typed) return;
+  if (!chatApi.sendCardResponse(props.card.cardId, answerForTypedPath(typed))) return;
+  answeredCards.add(props.card.cardId);
+  responded.value = true;
+}
 </script>
 
 <template>
@@ -200,6 +264,48 @@ function onReasonKeydown(event: KeyboardEvent): void {
             @keydown="onReasonKeydown"
           ></textarea>
         </div>
+      </template>
+
+      <!-- pathscope kind: the external-path permission ask as a nested picker.
+           Chips are the requested path split into segments; hovering one lights
+           up every ancestor chip and previews the path the click would grant
+           (`dev\` under `D:\` shows `D:\dev`). A directory chip grants that
+           directory plus all subdirectories; the final (file) chip grants that
+           file only; DENY answers `n`. The free box grants a typed path and
+           everything inside it. -->
+      <template v-else-if="card.kind === 'pathscope'">
+        <div class="path-chips" @mouseleave="clearChip">
+          <button
+            v-for="chip in chips()"
+            :key="chip.index"
+            class="path-chip"
+            :class="{
+              'path-chip-active': chip.active,
+              'path-chip-focused': chip.focused,
+              'path-chip-terminal': chip.terminal,
+              'path-chip-deny': chip.grants === 'none',
+              'path-chip-default': chip.grants === 'none'
+            }"
+            :disabled="responded"
+            @mouseenter="focusChip(chip.index)"
+            @focus="focusChip(chip.index)"
+            @blur="clearChip"
+            @click="pickChip(chip.index)"
+          >
+            {{ chip.label }}
+          </button>
+        </div>
+        <div class="path-preview">{{ previewLabel() }}</div>
+        <div class="path-hint">{{ hintLabel() }}</div>
+        <textarea
+          v-model="inputValue"
+          class="card-input card-input-below"
+          placeholder="或直接输入要授权的路径（授权该路径及其所有子目录），Enter 提交…"
+          :disabled="responded"
+          rows="2"
+          @keydown.enter.exact.prevent="submitTypedPath"
+        ></textarea>
+        <button class="card-submit" :disabled="responded || !inputValue.trim()" @click="submitTypedPath">提交</button>
       </template>
 
       <!-- confirm kind: option buttons + free-text input.
@@ -409,5 +515,72 @@ function onReasonKeydown(event: KeyboardEvent): void {
 }
 .card-reason .card-submit {
   margin-top: 8px;
+}
+/* ── pathscope card: nested path chips ──
+   The chips read as ONE path: each keeps the separator the server baked into
+   its label, so concatenation alone shows `D:\dev\mycc-test\.mycc\.env`. The
+   hovered chain lights up progressively (ancestor = light, focused = strong)
+   so the user sees exactly what a click would grant. */
+.path-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0;
+}
+.path-chip {
+  background: none;
+  color: var(--text-secondary);
+  border: none;
+  padding: 2px 1px;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition:
+    color 0.12s,
+    border-color 0.12s,
+    background 0.12s;
+}
+.path-chip:not(:disabled):hover {
+  color: var(--text-primary);
+}
+/* Ancestors of the hovered chip: the whole chain is what the click allows. */
+.path-chip.path-chip-active {
+  color: var(--accent);
+  background: var(--bubble-prompt-hover, rgba(127, 127, 127, 0.12));
+}
+/* The hovered chip itself. */
+.path-chip.path-chip-focused {
+  color: var(--accent);
+  background: var(--accent-disabled);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+/* The final chip stands for the FILE, not its folder — dashed underline marks
+   that a click grants one file instead of a subtree. */
+.path-chip.path-chip-terminal {
+  border-bottom-style: dashed;
+}
+.path-chip.path-chip-deny {
+  margin-left: 10px;
+  padding: 2px 10px;
+  border: 1px solid var(--bubble-prompt-border);
+  border-radius: 6px;
+  border-bottom-width: 1px;
+}
+.path-chip.path-chip-deny.path-chip-default {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.path-preview {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+.path-hint {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 </style>
