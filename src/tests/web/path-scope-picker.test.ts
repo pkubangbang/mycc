@@ -8,11 +8,11 @@
  *    (hovering `dev\` under `D:\` previews `D:\dev`);
  *  - a folder chip answers `folder_recursive` (`yy`), the last chip answers
  *    `file` (`y`), DENY answers `n`;
- *  - a typed path answers `custom` with that path.
+ *  - the hint line names what the selection would allow.
  */
 import { describe, it, expect } from 'vite-plus/test';
 import type { CardPayload, PathScopePayload } from '../../web/src/types';
-import { answerForChip, answerForTypedPath, chipStates, pathScopeOf, previewPath, scopeHint } from '../../web/src/path-scope';
+import { answerForChip, chipStates, pathScopeOf, previewPath, scopeHint } from '../../web/src/path-scope';
 import { decodePathScopeAnswer } from '../../loop/path-scope-ask';
 
 const SCOPE: PathScopePayload = {
@@ -79,13 +79,6 @@ describe('answers', () => {
     expect(answerForChip(deny)).toBe('n');
   });
 
-  it('encodes a typed path as custom, keeping it verbatim', () => {
-    // `path.resolve` on the server normalises separators; trimming them here
-    // would turn a drive root (`D:\`) into the drive-relative `D:`.
-    expect(JSON.parse(answerForTypedPath('D:\\dev\\other'))).toEqual({ scope: 'custom', path: 'D:\\dev\\other' });
-    expect(JSON.parse(answerForTypedPath('D:\\'))).toEqual({ scope: 'custom', path: 'D:\\' });
-  });
-
   it('describes what the selection would allow', () => {
     const chips = chipStates(SCOPE, null);
     expect(scopeHint(chips[1])).toContain('D:\\dev');
@@ -116,12 +109,27 @@ describe('picker ↔ server codec agreement', () => {
     const deny = chipStates(SCOPE, null)[5];
     expect(decodePathScopeAnswer(answerForChip(deny))).toBeUndefined();
   });
+});
 
-  it('a typed path decodes to a custom answer with that path', () => {
-    expect(decodePathScopeAnswer(answerForTypedPath('D:\\dev\\other'))).toEqual({
-      scope: 'custom',
-      path: 'D:\\dev\\other'
-    });
+/**
+ * What CardItem.vue draws in its query line. It is `v-if="kind !== 'pathscope'"`,
+ * so a pathscope card shows NO query: the ask's prose is the terminal's
+ * (requested path + y/yy/n shorthand legend), and the chip row already states
+ * every scope the picker accepts.
+ */
+function visibleQuery(card: CardPayload): string {
+  return card.kind === 'pathscope' ? '' : card.query;
+}
+
+describe('CardItem query line', () => {
+  it('is hidden on a pathscope card — the chips carry the ask', () => {
+    const card = { cardId: 'c1', query: 'mycc wants to read the file at "D:\\\\x"', kind: 'pathscope' } as CardPayload;
+    expect(visibleQuery(card)).toBe('');
+  });
+
+  it('is drawn for every other card kind', () => {
+    const card = { cardId: 'c2', query: 'Save tmux session? [y/N]', kind: 'choice' } as CardPayload;
+    expect(visibleQuery(card)).toBe('Save tmux session? [y/N]');
   });
 });
 

@@ -99,14 +99,7 @@ export function answerForChip(state: ChipState): string {
   return JSON.stringify({ scope: 'file' });
 }
 
-/** The answer string for a typed path: grant that path and everything inside. */
-export function answerForTypedPath(typed: string): string {
-  // Trailing separators are NOT trimmed: `path.resolve` normalises them, and
-  // stripping them turns a drive root (`D:\`) into the drive-relative `D:`.
-  return JSON.stringify({ scope: 'custom', path: typed.trim() });
-}
-
-/** The hint under the chip row: what the current selection would allow. */
+/** The hint line under the chip row. */
 export function scopeHint(state: ChipState): string {
   if (state.grants === 'none') return '拒绝，不允许访问该文件';
   if (state.grants === 'file') return `仅允许这一文件：${state.prefix}`;

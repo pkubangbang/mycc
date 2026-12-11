@@ -269,7 +269,23 @@ async function hydrateFromCache(): Promise<void> {
   // back to the maximum seq among the hydrated rows, which is exactly "what
   // this page has on screen". Never 0 — 0 would claim nothing was rendered.
   const cachedCursor = typeof record.lastRenderedSeq === 'number' ? record.lastRenderedSeq : maxSeqOf(store.messages);
-  lastRenderedSeq = advanceCursor(lastRenderedSeq, cachedCursor);
+  // A CACHED CURSOR NEVER EXCEEDS WHAT THE CACHE RENDERS.
+  //
+  // The record's watermark is written from the LIVE page's `lastRenderedSeq`,
+  // which is itself advanced to the journal's `lastSeq` — the high-water mark
+  // over EVERY record, control/merge/synthetic ones included. Those consume a
+  // seq but project to NO row, so the cursor can legitimately sit far above the
+  // highest row the cache holds. Hydrating that value makes the restored page
+  // claim positions it never rendered: the next `/history` answers `lastSeq`
+  // below the watermark, the reducer takes its REPLACEMENT branch, and the
+  // restored rows are discarded — the "only the question card survives a
+  // reload" defect (see src/tests/web/reload-history-restore.test.ts).
+  //
+  // Clamping is not a loss: a seq with no row is not a row the page draws, and
+  // the snapshot merge below re-delivers everything above the highest row it
+  // restored.
+  const cachedRowMax = maxSeqOf([...store.messages, ...store.teammateMessages]);
+  lastRenderedSeq = advanceCursor(lastRenderedSeq, Math.max(0, Math.min(cachedCursor, cachedRowMax)));
 }
 
 /**
