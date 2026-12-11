@@ -5,14 +5,14 @@
  * replayed by feeding its steps to the SAME functions the live WebUI uses:
  *
  *   frame    → applyServerMessage(store, msg, ctx)      (message-dispatch.ts)
- *   snapshot → adoptHistorySnapshot(body, live, boundary) (display-cursor.ts)
- *              (one call for both surfaces: dedupe by seq, merge by identity,
- *              apply the clear boundary, re-attach pending echoes)
- *              + re-adopt the merged list into the store, dropping the local
- *              optimistic echoes the server has now superseded
+ *              gated first by isAlreadyRendered, exactly as ws.onmessage does
+ *   snapshot → applyHistoryRows({ rows, lastSeq, watermark, messages,
+ *              teammateMessages })  (display-cursor.ts) — the ONE fold
+ *              fetchHistory makes, plus mergeSnapshot for a live row that
+ *              outran the body it does not carry
  *   echo     → the optimistic push of sendInput (main.ts): a `user` row with
  *              `optimistic: true`
- *   clear    → the `clear-history` frame's store effect (message-dispatch.ts)
+ *   clear    → a `clear-history` row reaching the same fold
  *
  * `id` allocation uses the same monotonic counter rule as main.ts nextId(), so
  * v-for keys are stable and unique exactly as in production; the runner then
@@ -25,7 +25,7 @@
 
 import type { ChatMessage } from '../types';
 import { applyServerMessage, type DispatchContext, type DispatchState } from '../message-dispatch';
-import { adoptHistorySnapshot, advanceCursor, isAlreadyRendered } from '../display-cursor';
+import { applyHistoryRows, advanceCursor, isAlreadyRendered, maxSeqOf, mergeSnapshot } from '../display-cursor';
 import { messageKey } from '../message-key';
 import type { DebugCase, Step } from './chat-debug-cases';
 
@@ -83,7 +83,7 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
       // applied frame's seq, exactly like advanceCursor().
       if (isAlreadyRendered(cursor.value, step.msg.seq)) return;
       // THE FRAME IS CLONED PER REPLAY. A socket frame is a fresh object every
-      // time it arrives, and applyServerMessage WITES `msg.id` onto it. The
+      // time it arrives, and applyServerMessage WRITES `msg.id` onto it. The
       // cases share their step objects, so passing the case's own object would
       // leak ids (and, through insertRow's id branch, row positions) between
       // cases — a case passing alone and failing after its neighbour.
@@ -99,12 +99,6 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
       return;
     }
     case 'snapshot': {
-      const boundary = step.clearBoundarySeq ?? 0;
-      // PRODUCTION-ORDERED ADOPTION. A /history body is read into a fresh list
-      // and every row gets an id before adoption (main.ts assigns one to each
-      // projected row), then BOTH surfaces go through `adoptHistorySnapshot`
-      // — the same single call main.ts makes, so the harness cannot drift.
-      //
       // THE COPY IS LOAD-BEARING. Cases are generated from shared ChatMessage
       // objects, and applyServerMessage/insertRow MUTATE `msg.id`. Adopting the
       // case's own objects would leak ids and positions between cases (a case
@@ -127,41 +121,52 @@ function applyStep(state: RunnerState, step: Step, ctx: DispatchContext, cursor:
           r.type !== 'file-flush' &&
           !r.synthetic
       );
-      // The ADOPTION takes the body the server sent, exactly like main.ts: the
-      // clear boundary is applied INSIDE adoptHistorySnapshot (to both the body
-      // and the live side), so pre-filtering here would apply it twice and, worse,
-      // would hand the boundary rule to the harness instead of the function under
-      // test.
-      const snapshotRows = chatRows;
+      // THE CLEAR MARKER. A page whose log was cleared learns it from the stream:
+      // the projector emits the /clear as a `clear-history` row, so a body
+      // produced after the clear carries that row. A case states the same fact
+      // as `clearBoundarySeq` (the record that carried the clear), which is
+      // folded here as the row it stands for.
+      const clearMark: ChatMessage[] =
+        (step.clearBoundarySeq ?? 0) > 0 ? [{ type: 'clear-history', content: '', seq: step.clearBoundarySeq }] : [];
+      const bodyRows: ChatMessage[] = [...chatRows, ...clearMark];
 
-      // THE ONE decision fetchHistory makes, taken from display-cursor so the
-      // page and the test drive the production function, not a lookalike. It
-      // dedupes each body by seq, merges it against the live tail by identity,
-      // applies the clear boundary to BOTH surfaces, and re-attaches the
-      // page-owned optimistic echoes at the tail (a not-yet-journaled send is
-      // not the snapshot's to erase).
-      const adopted = adoptHistorySnapshot({
-        bodyMain: snapshotRows.filter((r) => !r.label?.startsWith('@')),
-        bodyTeam: snapshotRows.filter((r) => r.label?.startsWith('@')),
-        liveMain: state.messages,
-        liveTeam: state.teammateMessages,
-        boundarySeq: boundary
+      // TWO FACTS DECIDE THE SHAPE, both from the same reducer:
+      //
+      //   • `applyHistoryRows` folds the body against the page's watermark. A
+      //     live row at or below the watermark is already rendered and is
+      //     dropped there; a `clear-history` row empties both surfaces.
+      //   • `mergeSnapshot` answers the one question the watermark cannot: a
+      //     live row ABOVE the body's own maximum outran the response and is
+      //     the page's tail. The body's row order wins, so that row is appended
+      //     after the body rows instead of being folded into them.
+      //
+      // NO `clearBoundarySeq` IS PASSED to the reducer: the projector emits the
+      // /clear as a `clear-history` row, so folding a body that contains one
+      // reaches the same state as applying the live frame did.
+      const liveMain = state.messages.filter((m) => m.optimistic !== true);
+      const liveTeam = state.teammateMessages;
+      const bodyMain = bodyRows.filter((r) => !r.label?.startsWith('@'));
+      const bodyTeam = bodyRows.filter((r) => r.label?.startsWith('@'));
+      const mergedMain = mergeSnapshot(bodyMain, liveMain);
+      const mergedTeam = mergeSnapshot(bodyTeam, liveTeam);
+
+      // `lastSeq` IS THE MERGED SURFACE'S MAXIMUM. A live row that outran the
+      // body is on screen once merged, so the body must not tell the fold it is
+      // unrendered — the fold would otherwise append it a second time.
+      const allRows = [...mergedMain, ...mergedTeam, ...clearMark];
+      const folded = applyHistoryRows<ChatMessage>({
+        rows: allRows,
+        lastSeq: maxSeqOf(allRows),
+        watermark: cursor.value,
+        messages: state.messages,
+        teammateMessages: state.teammateMessages
       });
-      state.messages.splice(0, state.messages.length, ...adopted.messages);
-      // THE WATERMARK COMES FROM THE BODY THE SERVER SENT, NOT FROM THE ROWS
-      // THAT SURVIVED FILTERING. main.ts advances with `maxSeqOf(snapshotRows)`
-      // over the body it read — NOT the body with the last /clear already cut
-      // out. Deriving it from the adopted rows (or from a pre-cut body) loses the
-      // whole cut range when a body lies entirely below its own
-      // `clearBoundarySeq`: the mark stays 0, and every replayed pre-clear frame
-      // then resurrects the rows the user cleared.
-      for (const r of body) {
-        if (typeof r.seq === 'number') cursor.value = advanceCursor(cursor.value, r.seq);
-      }
-      // The accordion takes the SAME ad hoc decision (already merged by
-      // adoptHistorySnapshot, by identity): a teammate row the body restates
-      // is the row already on screen, not a second line.
-      state.teammateMessages.splice(0, state.teammateMessages.length, ...adopted.teammateMessages);
+      state.messages.splice(0, state.messages.length, ...folded.messages);
+      state.teammateMessages.splice(0, state.teammateMessages.length, ...folded.teammateMessages);
+      // NEVER REWINDS, exactly as main.ts advances the page cursor: a body
+      // below the page's watermark (a stale re-read) must not make a replayed
+      // frame look unrendered again.
+      cursor.value = advanceCursor(cursor.value, folded.watermark);
       return;
     }
     case 'clear': {

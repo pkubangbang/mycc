@@ -32,7 +32,7 @@ import type { DispatchState } from './message-dispatch';
 import { registerDebugSeam } from './debug';
 import { ensureHighlighterReady } from './highlight';
 import { useChatStore } from './stores/chat-store';
-import { maxSeqOf, advanceCursor, adoptHistorySnapshot, isAlreadyRendered, withoutClearedRows } from './display-cursor';
+import { maxSeqOf, advanceCursor, applyHistoryRows, isAlreadyRendered } from './display-cursor';
 import {
   FrameRing,
   recordFrame,
@@ -133,64 +133,24 @@ let bootToken: string | null = null;
 // sendRetry's own 15s submitted-expiry timer (ChatInput's justSubmitted latch
 // only arms for sendInput; see sendRetry for why retry needs its own).
 let retrySubmitTimer: ReturnType<typeof setTimeout> | null = null;
-// The ETag the server last sent for /history. Sent back as If-None-Match on
-// the next fetch so an unchanged history returns 304 (0 bytes) and the
-// hydrated-from-cache copy stays on screen. Null until the first successful
-// /history response sets it.
-let lastHistoryEtag: string | null = null;
-// Whether the client has made LOCAL optimistic changes since the last
-// authoritative /history snapshot (sendInput / sendSteer / sendRetry append
-// a user bubble BEFORE wsSend). A 304 means "the server's history is
-// unchanged since the ETag" — but if we appended a message the server never
-// received (e.g. the WS send raced with a disconnect and was lost), a 304
-// would wrongly validate our optimistic copy as authoritative. So when
-// historyDirty is true, fetchHistory() drops the ETag (sends no
-// If-None-Match) to force a 200, then clears the flag once the authoritative
-// snapshot replaces the store. Contract: 304 is valid only when the client
-// has made no local changes since the last authoritative snapshot.
-let historyDirty = false;
-/**
- * The highest journal `seq` this page has RENDERED — the display cursor.
- *
- * Every chat row arrives with the `seq` the writer stamped, on BOTH paths: the
- * /history snapshot and the live socket (see JsonlTranscriptWriter and
- * ServeHub.broadcastDisplayRecord, which use the same projection). That gives
- * the page one number that means "everything up to here is on screen".
- *
- * Why it exists: /history is fetched BEFORE the socket opens, so records
- * journaled in that window are in neither. The server does not replay history
- * over the socket, so the gap would be silent. The watermark closes it: after
- * `onopen` the page re-validates /history, and because every row carries its
- * `seq` a duplicate cannot be introduced by re-rendering the overlap.
- *
- * 0 means "nothing journaled has been seen yet" (a fresh page before the first
- * snapshot). Records predating the field carry no seq and do not move it.
- */
+// ── The display cursor: the page's ONE history number ──
+//
+// `lastRenderedSeq` is the highest journal `seq` this page has folded in —
+// from a `/history` response or from a live frame. `/history?since=N` answers
+// with exactly the records above N (plus the journal's `lastSeq`), so the page
+// needs no validator: a repeated request folds nothing, and an overlap cannot
+// duplicate a row because every row carries its own identity.
+//
+// There is deliberately no cache tag and no dirty flag. A validator compared
+// "the server's history" against a remembered copy, which is the wrong
+// question — after an optimistic send the page is legitimately ahead of the
+// server. The watermark asks the right one ("what is above N?"), and its
+// answer is correct whether or not the page has unconfirmed local rows.
+//
+// 0 means "nothing journaled has been seen yet" (a fresh page, before the
+// first response). Rows predating the `seq` field carry none and do not move
+// it.
 let lastRenderedSeq = 0;
-
-/**
- * The `/clear` BOUNDARY this page last learned from the SERVER, as the highest
- * journal `seq` the last `/clear` removed (0 = no clear stated).
- *
- * SERVER-STATED, NOT PAGE-LOCAL: it comes from the `/history` payload
- * (`clearBoundarySeq`, see computeClearBoundarySeq in serve-history.ts) and is
- * refreshed on every 200 — including the first one after an IndexedDB
- * hydration. That is the whole point: the epoch used to be this page's own
- * watermark at the instant the live `clear-history` frame arrived, which a
- * second tab, a sleeping tab or a reload never saw at all. Those pages had no
- * epoch, so their merge re-adopted the cleared conversation out of the stale
- * cache and persisted it back — a STICKY resurrection.
- *
- * `clear-history` frames no longer record anything here: the server states the
- * boundary authoritatively on the next snapshot, and two mechanisms that can
- * disagree are how the original bug arose. The frame still empties the visible
- * log (message-dispatch.ts) — that stays, since it is what makes the clear feel
- * immediate.
- *
- * A row with `seq <=` this was cut and must never be re-admitted, on EITHER
- * side of a merge (see withoutClearedRows in display-cursor.ts).
- */
-let clearBoundarySeq = 0;
 
 // ── Diagnostic frame rings (`window.$webui.dump()`, see dump.ts) ──
 //
@@ -240,9 +200,9 @@ function persistChatlog(): void {
   // Optimistic echoes are page-owned, not history: they carry no journal seq
   // and exist only until the journal replaces them (reconcileOptimisticUserRow).
   // Persisting one would hydrate a lost send back on every reload and keep it
-  // in the cache forever. `adoptHistorySnapshot` already dropped every
-  // not-yet-journaled echo from the store; this filter is the second line of
-  // defence for a send that happens between the adoption and this write.
+  // in the cache forever. The fold drops every not-yet-journaled echo, and this
+  // filter is the second line of defence for a send that happens between the
+  // fold and this write.
   const messages = store.messages.filter((m) => m.optimistic !== true);
   const teammateMessages = store.teammateMessages.slice();
   // Chain this write after the previous one. `.catch(() => {})` on the
@@ -251,11 +211,10 @@ function persistChatlog(): void {
   // (writeCachedChatlog never rejects), so the chain stays healthy.
   // Persist the DISPLAY CURSOR in the same write as the rows. The two are one
   // fact — "these rows are on screen" and "everything up to seq N has been
-  // rendered" — and hydrating them apart re-admits rows the page already drew:
-  // a refresh or HMR remount restored the rows but restarted the watermark at 0,
-  // so the live stream re-delivered them and the same record appeared twice
-  // (the transient duplicate bubbles, gone after the next /history 200).
-  const cursor = { lastRenderedSeq, lastHistoryEtag };
+  // folded in" — and hydrating them apart re-admits rows the page already
+  // drew: a refresh restored the rows but restarted the watermark at 0, so
+  // the live stream re-delivered them and the same record appeared twice.
+  const cursor = { lastRenderedSeq };
   lastCacheWrite = lastCacheWrite
     .catch(() => {})
     .then(() => writeCachedChatlog(key, messages, teammateMessages, cursor));
@@ -311,13 +270,6 @@ async function hydrateFromCache(): Promise<void> {
   // this page has on screen". Never 0 — 0 would claim nothing was rendered.
   const cachedCursor = typeof record.lastRenderedSeq === 'number' ? record.lastRenderedSeq : maxSeqOf(store.messages);
   lastRenderedSeq = advanceCursor(lastRenderedSeq, cachedCursor);
-  // Adopt the cached ETag too: the hydrated rows were validated against it, so
-  // the onopen revalidation can 304 (history unchanged) instead of re-downloading
-  // a body the page already holds. Only when nothing local is pending — a dirty
-  // client must force a 200 (see fetchHistory).
-  if (!historyDirty && typeof record.lastHistoryEtag === 'string') {
-    lastHistoryEtag = record.lastHistoryEtag;
-  }
 }
 
 /**
@@ -363,50 +315,32 @@ function wsSendRaw(data: object): boolean {
  * called again to restore the full record (the server log is the source of
  * truth, not the socket).
  *
- * Caching: sends the last-seen ETag as `If-None-Match`. A 304 response means
- * the server's history is unchanged since that ETag — the already-hydrated
- * (from IndexedDB cache) record stays on screen and we do NOT touch the
- * store (avoids a blank flash + full re-fetch on lock-screen wake). A 200
- * replaces the record authoritatively and updates `lastHistoryEtag` ONLY
- * after the body is parsed and the store replaced (so a parse failure cannot
- * advance the ETag and freeze the UI on a stale store via a later 304).
+ * THE REQUEST STATES ONE NUMBER: `?since=<lastRenderedSeq>`. The answer is
+ * `{ rows, lastSeq, ... }` — the rows above that watermark plus the journal's
+ * high-water seq — and {@link applyHistoryRows} folds them in. There is no
+ * validator and no short-circuit: a page that already holds everything gets
+ * an empty fold, which costs one request and cannot corrupt the store.
  *
- * Returns true on a successful authoritative update (200 applied) or an
- * unchanged-history short-circuit (304); false on any failure (non-ok,
- * network error, JSON parse error). The caller (reconnect) uses the false
- * signal to NOT connect the WS against a possibly-stale store — see the
+ * Returns true on a successful fold, false on any failure (non-ok, network
+ * error, JSON parse error). The caller (reconnect) uses the false signal to
+ * NOT connect the WS against a possibly-stale store — see the
  * session-isolation invariant in reconnect().
  */
 async function fetchHistory(): Promise<boolean> {
   try {
-    const headers: Record<string, string> = {};
-    // historyDirty: a local optimistic message was appended since the last
-    // authoritative snapshot. A 304 would wrongly validate that optimistic
-    // copy, so drop the ETag to force a full 200 re-fetch. The flag clears
-    // below once the authoritative snapshot replaces the store.
-    if (lastHistoryEtag && !historyDirty) headers['If-None-Match'] = lastHistoryEtag;
-    const res = await fetch('/history', { headers });
-    // 304 Not Modified — the hydrated-from-cache record is still current.
-    // (Reachable only when !historyDirty: a dirty client forces a 200 by
-    // omitting If-None-Match, so a 304 here genuinely means "unchanged AND
-    // you have no unconfirmed local changes".) Keep the store; nothing to do.
-    if (res.status === 304) return true;
+    const res = await fetch(`/history?since=${lastRenderedSeq}`);
     if (!res.ok) return false;
-    // Capture the ETag but do NOT commit it yet — only advance lastHistoryEtag
-    // AFTER the body is parsed and the store is replaced, so a parse/processing
-    // failure cannot leave the ETag pointing at a version whose body was never
-    // applied (which would make the next If-None-Match 304 and freeze a stale
-    // store until another history change).
-    const etag = res.headers.get('ETag');
     const data = (await res.json()) as {
-      messages: ChatMessage[];
-      clearBoundarySeq?: number;
+      rows?: ChatMessage[];
+      lastSeq?: number;
       steeringBuffer?: SteeringNote[];
       steeringRevision?: number;
       questionBuffer?: PendingQuestion[];
       questionRevision?: number;
       isRunning?: boolean;
     };
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const lastSeq = typeof data.lastSeq === 'number' && Number.isFinite(data.lastSeq) ? data.lastSeq : 0;
     // Empty-content prompts are "waiting for input" signals, not chat content.
     // Drop them from the visible record; non-empty prompts (e.g. 'Retry? [Y/n]')
     // remain visible. Also drop steering state frames — those belong in the
@@ -414,7 +348,7 @@ async function fetchHistory(): Promise<boolean> {
     // Synthetic messages (machine-originated briefs: hook engine, debug
     // evaluator) are dropped too — the live WS path
     // filters them in applyServerMessage; this mirrors that for /history.
-    const visible = data.messages.filter(
+    const visible = rows.filter(
       (m) =>
         !(m.type === 'prompt' && !m.content) &&
         m.type !== 'steer-state' &&
@@ -427,113 +361,37 @@ async function fetchHistory(): Promise<boolean> {
     // messages enter the store so their v-for key (messageKey → `id:<id>`)
     // is stable across collapse-window shifts (loadMore prepends), not
     // viewport-relative — preserving MessageItem local state (copied, timers).
-    // nextId() is monotonic over the page lifetime, so a re-fetched history
-    // gets fresh ids (the store is replaced, so there is no key collision
-    // with the previous snapshot's ids).
     for (const m of visible) {
       if (typeof m.id !== 'number') m.id = nextId();
     }
-    // Adopt the snapshot's display cursor and MERGE BY SEQ.
-    //
-    // A /history 200 is a snapshot fetched while the socket was already open, so
-    // frames appended during the round-trip are in the store but cannot be in
-    // the body that was read. Replacing the store wholesale would splice those
-    // frames away — the user's newest line would blink out and come back.
-    //
-    // THE CLEAR BOUNDARY comes FIRST, and it is now stated by the SERVER.
-    //
-    // The merge below is sound because the projection is a PURE function of each
-    // record over an append-only stream, so the snapshot's row set is a SUBSET of
-    // the truth. `/clear` is the ONE exception — it cuts the projection at its
-    // boundary (serve-history.ts: projectDisplayRecords → lastClearIndex) — so a
-    // pre-boundary row is not a "live tail the snapshot lacks"; re-appending it
-    // resurrects the cleared conversation.
-    //
-    // WHY THE SERVER STATES IT: a page that HYDRATED from IndexedDB (a second
-    // tab, a sleeping tab, a reload) never saw the live `clear-history` frame, so
-    // any page-local epoch was null and the pre-clear rows came back — and were
-    // persisted again, making the resurrection sticky. `clearBoundarySeq` arrives
-    // with every snapshot, so it survives hydration by construction.
-    //
-    // The comparison is inclusive (`seq <= boundary`), taken from ONE source, on
-    // BOTH sides of the merge: the incoming body (possibly stale, from a cache or
-    // a snapshot read before the clear) and the live rows already in the store.
-    // That removes the whole class of "the two epochs disagree" bugs, and it also
-    // retires the old discard-and-refetch retry — filtering is idempotent, so a
-    // snapshot that merely predates the boundary is now CORRECTED rather than
-    // thrown away (and the `return;` that reported success as `undefined`, which
-    // made boot/reconnect withhold the socket and schedule a duplicate fetch, is
-    // gone with it).
-    const boundary =
-      typeof data.clearBoundarySeq === 'number' && Number.isFinite(data.clearBoundarySeq) ? data.clearBoundarySeq : 0;
-    clearBoundarySeq = boundary;
-    // Filter the last /clear out of the body for the cursor + teammate split.
-    const snapshotRows = withoutClearedRows(visible, boundary);
-    const snapshotMax = maxSeqOf(snapshotRows);
-    // MONOTONIC advance, never a bare assignment: a frame we already rendered
-    // before this snapshot must still count as rendered afterwards.
-    lastRenderedSeq = advanceCursor(lastRenderedSeq, snapshotMax);
-    // TEAMMATE SPLIT + ADOPTION ARE ONE DECISION for both surfaces.
-    //
-    // The body is split by the @-prefix label convention: teammate rows
-    // (@name/tool) belong to the accordion, everything else to the chat log. ONE
-    // SURFACE PER ROW: the main log must adopt the body WITHOUT them, or every
-    // '@' line renders twice after a reload (ChatLog shows any labelled row and
-    // TeammateCard shows the same row from teammateMessages) while the live path
-    // routes it to the accordion only.
-    //
-    // Both surfaces then go through adoptHistorySnapshot — the same function the
-    // debug harness replays. Before this, the main log adopted through
-    // adoptSnapshot while the accordion was replaced wholesale: a teammate frame
-    // arriving during the ws.onopen re-fetch was spliced away, and the clear
-    // boundary was never applied to its live side. Filtering the LIVE side of the
-    // main log is what kills the hydration BLOCKER (a page that never saw the
-    // `clear-history` frame holds the pre-clear conversation, which would be
-    // re-appended as "the live tail" and persisted back to the cache).
-    const adopted = adoptHistorySnapshot({
-      bodyMain: visible.filter((m) => !m.label?.startsWith('@')),
-      bodyTeam: snapshotRows.filter((m) => m.label?.startsWith('@')),
-      liveMain: store.messages,
-      liveTeam: store.teammateMessages,
-      boundarySeq: boundary
+    // THE ONE FOLD. applyHistoryRows owns every rule: replace the surfaces
+    // when the response describes a different stream (lastSeq 0, or a seq
+    // that restarted below the watermark), otherwise append only what is
+    // above the watermark, and let an in-stream `clear-history` row empty
+    // both surfaces. The @-prefix split (main log vs teammate accordion)
+    // lives inside it too, so the two can never disagree about a row.
+    const folded = applyHistoryRows({
+      rows: visible,
+      lastSeq,
+      watermark: lastRenderedSeq,
+      messages: store.messages,
+      teammateMessages: store.teammateMessages
     });
     // In-place splice, not re-assignment: `store.messages` is a reactive array
     // other modules (chatlog-cache, dump) hold references to.
-    store.messages.splice(0, store.messages.length, ...adopted.messages);
-    store.teammateMessages.splice(0, store.teammateMessages.length, ...adopted.teammateMessages);
+    store.messages.splice(0, store.messages.length, ...folded.messages);
+    store.teammateMessages.splice(0, store.teammateMessages.length, ...folded.teammateMessages);
+    lastRenderedSeq = folded.watermark;
     // Bump the history revision so the ChatLog collapse watcher resets its
-    // x/t/trackingTail window — a 200 is an AUTHORITATIVE replacement, and
-    // the new history may have the same filtered length as the old (e.g. the
-    // server's 1000-entry cap: old entries leave + new entries enter → count
-    // stays 1000). Without this revision signal the watcher would classify
-    // the same-length replacement as 'none' and keep a now-invalid window
-    // position. See #22.
+    // x/t/trackingTail window — an append moves the tail exactly as a
+    // replacement does, and the new history may have the same filtered length
+    // as the old (e.g. the server's 1000-entry cap: old entries leave + new
+    // entries enter → count stays 1000). Without this signal the watcher
+    // would classify a same-length change as 'none' and keep an invalid
+    // window position. See #22.
     store.historyRevision++;
-    // Adopt the server's steering snapshot (peek, not consume) through the SAME
-    // rule the live `steer-state` frames use. Survives a page refresh within
-    // the same serve session; a snapshot older than one we already adopted is
-    // rejected, so a /history reply that raced a resolve cannot re-insert the
-    // resolved note.
-    store.adoptSteering(data.steeringRevision ?? -1, data.steeringBuffer ?? []);
-    // QuestionDock: adopt the pending-question snapshot through the SAME rule
-    // the live `question-state` frames use (survives refresh, rejects stale).
-    store.adoptQuestions(data.questionRevision ?? -1, data.questionBuffer ?? []);
-    // Restore the agent running state from the server. The backend owns the
-    // single source of truth — we set the phase, never a loose flag.
-    if (typeof data.isRunning === 'boolean') {
-      store.setPhase(data.isRunning ? 'working' : 'idle');
-    }
-    // The authoritative update fully succeeded — NOW commit the ETag so a
-    // later 304 correctly means "the store matches this version". Also clear
-    // historyDirty: the store now reflects the server's authoritative
-    // snapshot, so any prior optimistic message has been reconciled (the
-    // server's version of the same user input is in the snapshot; a lost
-    // optimistic message is correctly absent).
-    if (etag) lastHistoryEtag = etag;
-    historyDirty = false;
-    // Persist the authoritative snapshot to the cache so the next lock-screen
-    // wake hydrates from it. Only on a 200 (we returned early on 304 above,
-    // which means the cache is already current). Fire-and-forget.
+    // Persist the folded view to the cache so the next lock-screen wake
+    // hydrates from it. Fire-and-forget.
     persistChatlog();
     return true;
   } catch {
@@ -560,14 +418,11 @@ async function fetchHistory(): Promise<boolean> {
  * CONFIG-GATING INVARIANT: returns `true` only on a successful 200 + parse,
  * `false` on any failure (non-ok, network error, JSON parse error). BOTH
  * the bootstrap and reconnect() gate on this boolean: if /config fails, the
- * client CANNOT trust its cached `sessionId` / `lastHistoryEtag` (a serve
- * restart may have started a new session, and the failure left the old
- * identity in place), so it must NOT proceed to fetchHistory() (which could
- * send a stale If-None-Match and 304 against the wrong session) and must
- * NOT connect the WS. Instead it schedules a reconnect retry so the next
- * attempt re-runs config → history → WS. Invariant: no WS connection and
- * no conditional history validation may proceed unless the current session
- * identity has been successfully established via /config. This does NOT
+ * client CANNOT trust its cached `sessionId` (a serve restart may have
+ * started a new session, and the failure left the old identity in place), so
+ * it must NOT proceed to fetchHistory() (a query against an unknown session
+ * could fold another session's rows into the store) and must NOT connect the
+ * WS.
  * affect the instant-cache UX — hydrateFromCache + mount still run during
  * bootstrap before the gated synchronization stages.
  */
@@ -599,10 +454,8 @@ async function fetchConfig(): Promise<boolean> {
     }
     // Capture the wire session id — the IndexedDB cache key. null when no
     // wire session (caching is skipped). When it changes across a reconnect
-    // (a serve restart started a new session), reset the last ETag so the
-    // next /history fetch does NOT send a stale If-None-Match from a
-    // previous session (which would 304 against the wrong session's history
-    // and freeze the UI on a foreign/empty log).
+    // (a serve restart started a new session), the display cursor is reset
+    // below, so the next /history query asks that new journal from its start.
     //
     // SESSION-ISOLATION INVARIANT: once sessionId changes, NO message from
     // the previous session may remain in the active store. The server does
@@ -658,27 +511,19 @@ async function fetchConfig(): Promise<boolean> {
       }
       bootToken = newBootToken;
       sessionId = newSid;
-      lastHistoryEtag = null;
       // RESET THE DISPLAY CURSOR TOO. `seq` restarts at 1 for every new session
       // (a fresh transcript ⇒ lastSeqInFile() = 0 ⇒ the writer starts at 1), but
       // advanceCursor is monotonic BY DESIGN and so never lowers the watermark.
       // Keeping session A's value (say 500) makes every session-B frame fail
       // isAlreadyRendered(500, seq) and be dropped before the store: the live
       // stream stays dead until the new session journals 500 records, and no
-      // later 200 can repair it because the cursor cannot rewind. Only a page
+      // later fold can repair it because the cursor cannot rewind. Only a page
       // reload recovered — exactly the case the cursor exists to avoid.
       lastRenderedSeq = 0;
-      // RESET THE CLEAR BOUNDARY WITH IT. `seq` restarts at 1 for every new
-      // session, so the previous session's boundary describes a journal that no
-      // longer exists: keeping it (say 40) would filter every row of the new
-      // session as "cleared" until it journaled 40 records. The next /history
-      // states the new session's own boundary authoritatively; until then a
-      // fresh session has no clear, which is exactly 0.
-      clearBoundarySeq = 0;
       // AND THE LIVE EPOCH. It is the same class of per-session number: a
-      // previous session's clear would otherwise drop every live frame of the
-      // new session (seq restarts at 1) until it journaled past the old
-      // boundary — a permanently dead live stream no snapshot can repair.
+      // previous session's clear epoch would otherwise drop every live frame of
+      // the new session (seq restarts at 1) until it journaled past the old
+      // boundary — a permanently dead live stream no fold can repair.
       (store as DispatchState & { clearEpochSeq?: number }).clearEpochSeq = undefined;
       // Drop the previous session's chatlog immediately. Steering state is
       // reset too, and for a DIFFERENT reason: the queue revision is
@@ -739,17 +584,17 @@ function connectWebSocket(): void {
     // reply, a brief line, a user echo) exists in neither the store nor the
     // live stream — it would stay invisible until the next reload.
     //
-    // Re-validating now closes it without inventing a replay protocol: a 304
-    // means nothing was journaled in the gap (the ETag folds the transcript's
-    // last seq, so any journaled record invalidates it); a 200 is the
-    // authoritative replacement of the whole visible log. Either answer leaves
-    // the store correct, and because every row carries its `seq` the overlap
+    // Re-validating now closes it without inventing a replay protocol: the
+    // request carries the watermark, so the server answers with exactly the
+    // records journaled in the gap and the fold appends them. Because every
+    // row carries its `seq`, the overlap with what is already on screen
     // cannot be duplicated.
     //
-    // Skipped while historyDirty: a pending optimistic bubble must not be
-    // validated away by a snapshot the server produced before it arrived —
-    // the next reconnect's unconditional fetch reconciles it instead.
-    if (!historyDirty) void fetchHistory();
+    // Unconditional, and that is the point: an optimistic bubble the server
+    // has not journaled yet is above the watermark, so the response never
+    // speaks about it and the fold keeps it. There is no dirty flag to get
+    // wrong.
+    void fetchHistory();
   };
 
   ws.onmessage = (event) => {
@@ -799,10 +644,8 @@ function connectWebSocket(): void {
     applyServerMessage(store, msg, { nextId, chatApi });
     // The `clear-history` frame empties the visible log (applyServerMessage
     // above, message-dispatch.ts) — that is what makes a clear feel immediate.
-    // It deliberately records NO epoch any more: the boundary a snapshot is
-    // filtered against is SERVER-STATED (`clearBoundarySeq` in the /history
-    // payload), so a page-local watermark can neither disagree with the server
-    // nor be missing on a page that hydrated from cache. See clearBoundarySeq.
+    // It records NO epoch: the /history fold carries the same clear record in
+    // stream position, so a reloaded page learns about it from the journal.
     if (msg.type === 'clear-history') {
       // The cached snapshot is about to be overwritten by the emptied store, but
       // a cache write already in flight may still be holding the pre-clear rows —
@@ -820,8 +663,8 @@ function connectWebSocket(): void {
     // Persist the chatlog on disconnect — a WS drop is often a precursor to
     // the user locking the screen / the tab being backgrounded, so capture
     // the visible log now (the IndexedDB write is fire-and-forget). On
-    // reconnect, fetchHistory revalidates with If-None-Match; a 304 keeps
-    // this snapshot, a 200 replaces it.
+    // reconnect, fetchHistory asks for everything above the cached watermark
+    // and folds it in, so the gap is filled without re-reading the log.
     persistChatlog();
     // Reset stale interaction state so the UI doesn't leave a dead Retry
     // button or spinner while disconnected. The server re-sends a 'prompt'
@@ -862,16 +705,11 @@ function connectWebSocket(): void {
 /** Reconnect sequence: re-fetch config FIRST, then history, then re-open
  *  the WS. Ordering is load-bearing for session fencing: fetchConfig()
  *  detects a sessionId change (a serve restart started a new session),
- *  clears `lastHistoryEtag`, and CLEARS the store's chat arrays so no
+ *  resets the display watermark, and CLEARS the store's chat arrays so no
  *  previous-session message remains. Only AFTER that is it safe to call
- *  fetchHistory() — otherwise a stale If-None-Match from the previous
- *  session could 304 against the NEW session's history (the /history ETag
- *  is a metadata/state fingerprint that does NOT include the sessionId, so
- *  a fingerprint collision across sessions is possible) and freeze the UI
- *  on a foreign/empty log. With config-first, a session change forces an
- *  unconditional /history fetch (no If-None-Match sent → never a 304
- *  against the wrong session); an unchanged session still benefits from the
- *  304 short-circuit.
+ *  fetchHistory() — the query must state the NEW session's watermark (0), and
+ *  a fold issued against the old session's watermark could describe a stream
+ *  that no longer exists.
  *
  *  WS-GATING INVARIANT: the WebSocket is connected to the new session ONLY
  *  if fetchHistory() succeeds. If /history fails (transient network error)
@@ -884,17 +722,17 @@ function connectWebSocket(): void {
  *  until the new session's history is confirmed.
  *
  *  CONFIG-GATING INVARIANT: fetchConfig() must ALSO succeed before
- *  fetchHistory() runs. If /config fails, sessionId/lastHistoryEtag stay
- *  stale (a serve restart may have started a new session unnoticed), so
- *  sending If-None-Match could 304 against the wrong session's history.
+ *  fetchHistory() runs. If /config fails, sessionId stays stale (a serve
+ *  restart may have started a new session unnoticed), so a fold could land in
+ *  the wrong session's store.
  *  On config failure we leave the WS CLOSED and schedule a reconnect retry
  *  (same 1.5s cadence) so the next attempt re-runs config → history → WS. */
 async function reconnect(): Promise<void> {
   const configOk = await fetchConfig();
   if (!configOk) {
-    // Config unavailable — sessionId/ETag may be stale (a serve restart
-    // could have started a new session). Do NOT fetch history (a stale
-    // If-None-Match could 304 against the wrong session) or connect the WS.
+    // Config unavailable — sessionId may be stale (a serve restart could
+    // have started a new session). Do NOT fetch history (a fold could land in
+    // the wrong session's store) or connect the WS.
     // Schedule a retry so the next attempt re-runs config → history → WS.
     if (!reconnectTimer) {
       reconnectTimer = setTimeout(() => {
@@ -976,10 +814,10 @@ void (async () => {
   // Fetch config first: maxUploadMb + persistent feed the first render (the
   // StatusBar button label and the upload size guard), and sessionId (the
   // IndexedDB cache key) must be known BEFORE hydrateFromCache() so the
-  // cache is read from the right key. fetchConfig() also resets
-  // lastHistoryEtag on a session change — which must happen before
-  // fetchHistory() so a stale If-None-Match is never sent against a new
-  // session (see reconnect() for the same ordering rule).
+  // cache is read from the right key. fetchConfig() also resets the display
+  // watermark on a session change — which must happen before fetchHistory()
+  // so the query asks the NEW session's journal from its start (see
+  // reconnect() for the same ordering rule).
   //
   // CONFIG-GATING INVARIANT (mirrors reconnect): fetchConfig() returns a
   // boolean — true only on a successful 200 + parse. Its SIDE EFFECTS
@@ -987,10 +825,10 @@ void (async () => {
   // run unconditionally here so hydration + mount use the freshest values
   // available (and on a first load with no prior session there is nothing
   // stale to misuse). But the boolean gates the SYNCHRONIZATION stages
-  // (fetchHistory → connectWebSocket): if /config failed, sessionId/
-  // lastHistoryEtag may be stale (a serve restart could have started a new
-  // session unnoticed), so we must NOT fetchHistory (a stale If-None-Match
-  // could 304 against the wrong session) and must NOT connect the WS. We
+  // (fetchHistory → connectWebSocket): if /config failed, sessionId may be
+  // stale (a serve restart could have started a new session unnoticed), so we
+  // must NOT fetchHistory (a fold could land in the wrong session's store) and
+  // must NOT connect the WS. We
   // schedule a reconnect retry instead; the cache-mounted UI stays visible
   // in the meantime (the instant-cache UX goal is preserved — hydrate +
   // mount happen regardless of config's outcome, exactly as they do
@@ -999,8 +837,8 @@ void (async () => {
   // Hydrate the chatlog from the IndexedDB cache BEFORE mounting so the
   // FIRST render is non-blank on a lock-screen wake — the cached chatlog is
   // visible instantly, without waiting for the /history network round trip.
-  // fetchHistory() runs AFTER mount to revalidate authoritatively (a 304
-  // keeps this hydrated state; a 200 replaces it). The cache intentionally
+  // fetchHistory() runs AFTER mount to ask for everything above the cached
+  // watermark and fold it in. The cache intentionally
   // does NOT restore transient state (running/steering/phase), so the first
   // render may briefly show the default interaction state; the /history
   // response (or the live WS) corrects it immediately. That brief transient
@@ -1053,8 +891,8 @@ void (async () => {
     }
     return;
   }
-  // Revalidate with the server AFTER mount — 304 keeps the hydrated state,
-  // 200 replaces it authoritatively (Pinia reactivity updates the mounted
+  // Revalidate with the server AFTER mount — the fold appends whatever was
+  // journaled since the snapshot (Pinia reactivity updates the mounted
   // components via splice, no re-mount needed).
   const historyOk = await fetchHistory();
   // WS-GATING INVARIANT (mirrors reconnect): the WebSocket connects ONLY
@@ -1105,10 +943,9 @@ export const chatApi = {
       id: nextId(),
       optimistic: true
     });
-    // Local optimistic mutation — a subsequent /history 304 must NOT be
-    // treated as authoritative (the server may never receive this message
-    // if the WS send races with a disconnect). See historyDirty in fetchHistory.
-    historyDirty = true;
+    // Local optimistic mutation — the bubble sits ABOVE the watermark and has
+    // no seq, so a concurrent /history response never speaks about it: the fold
+    // keeps it until the journal's own row replaces it.
     store.inputText = '';
     store.pendingFiles = [];
     // Optimistic: phase → submitted (send→running gap). The backend is now
@@ -1157,8 +994,6 @@ export const chatApi = {
       id: nextId(),
       optimistic: true // see sendInput() — replaced by the journaled row
     });
-    // Local optimistic mutation — see historyDirty in fetchHistory.
-    historyDirty = true;
     store.inputText = '';
     store.pendingFiles = [];
     wsSend({ type: 'steer', text: text || undefined, files: files && files.length > 0 ? files : undefined });
@@ -1187,7 +1022,6 @@ export const chatApi = {
       // The frame was never handed to a socket: nothing reached the server, so
       // neither surface changed and the card is still on screen. Reconnect to
       // revalidate; the next /history adopts the real queue.
-      historyDirty = true;
       void reconnect();
     }
   },
@@ -1269,8 +1103,6 @@ export const chatApi = {
       id: nextId(),
       optimistic: true
     });
-    // Local optimistic mutation — see historyDirty in fetchHistory.
-    historyDirty = true;
     store.showRetry = false;
     store.inputText = '';
     // Optimistic: the retry answer is a fresh input → submitted phase.
@@ -1377,10 +1209,7 @@ function collectClientSlice(capturedAt: number): ReturnType<typeof buildClientSl
     },
     cursor: {
       lastRenderedSeq,
-      historyDirty,
-      lastHistoryEtag,
-      sessionId,
-      clearBoundarySeq
+      sessionId
     },
     messages: store.messages.map(toDumpMessage),
     teammateMessages: store.teammateMessages.map(toDumpMessage),

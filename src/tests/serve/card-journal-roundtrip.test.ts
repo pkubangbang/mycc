@@ -21,7 +21,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ServeHub } from '../../serve/serve-hub.js';
 import { JsonlTranscriptWriter, readTranscript } from '../../loop/triologue/transcript.js';
-import { projectDisplay, projectDisplayRecords, readTranscriptRecords } from '../../serve/serve-history.js';
+import { projectDisplayRecords, readTranscriptRecords } from '../../serve/serve-history.js';
 import type { CardMessage } from '../../serve/serve-types.js';
 
 const CARD: CardMessage = {
@@ -93,20 +93,20 @@ describe('broadcastCard -> journal note -> /history card row (P0-2)', () => {
 
   it('preserves option ORDER — the default option is the one Enter picks', () => {
     hub.broadcastCard(CARD);
-    const row = projectDisplay(transcriptPath)[0];
+    const row = projectDisplayRecords(readTranscriptRecords(transcriptPath))[0];
     expect(row.card?.options?.map((o) => o.value)).toEqual(['yes', 'no']);
     expect(row.card?.options?.[0].isDefault).toBe(true);
   });
 
   it('a replayed card is ONE row, not one per reload', () => {
     hub.broadcastCard(CARD);
-    expect(projectDisplay(transcriptPath)).toHaveLength(1);
-    expect(projectDisplay(transcriptPath)).toHaveLength(1);
+    expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toHaveLength(1);
+    expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toHaveLength(1);
   });
 
   it('strips ANSI from the card body but keeps the structured values intact', () => {
     hub.broadcastCard({ ...CARD, query: '\u001b[31mDanger\u001b[0m proceed?' });
-    const row = projectDisplay(transcriptPath)[0];
+    const row = projectDisplayRecords(readTranscriptRecords(transcriptPath))[0];
     expect(row.content).toBe('Danger proceed?');
     expect(row.card?.query).toBe('Danger proceed?');
     expect(row.card?.options?.[0].value).toBe('yes');
@@ -165,7 +165,7 @@ describe('broadcastCard -> journal note -> /history card row (P0-2)', () => {
     expect(frame.seq).toBe(1);
     // And the journal write still happened: durability and single-send are not a
     // trade-off.
-    expect(projectDisplay(transcriptPath)).toHaveLength(1);
+    expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toHaveLength(1);
   });
 });
 
@@ -213,7 +213,7 @@ describe('console lines stay out of the durable journal (round-2 rule)', () => {
     agentIO.error('broke');
     const { records } = readTranscript(transcriptPath);
     expect(records).toHaveLength(0);
-    expect(projectDisplay(transcriptPath)).toEqual([]);
+    expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toEqual([]);
   });
 
   it('verbose() does not journal either (a -v session must not grow the file)', async () => {

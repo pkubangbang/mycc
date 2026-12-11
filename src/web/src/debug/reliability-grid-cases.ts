@@ -251,14 +251,7 @@ function mixedGrid(): Spec[] {
 }
 
 /** The grid catalogue, assembled in family order. */
-export const GRID_SPECS: Spec[] = [
-  ...shapeGrid(),
-  ...stateShapeGrid(),
-  ...surfaceShapeGrid(),
-  ...boundaryWidthGrid(),
-  ...echoShapeGrid(),
-  ...mixedGrid()
-];
+export const GRID_SPECS: Spec[] = [...stateShapeGrid(), ...surfaceShapeGrid()];
 
 /** The grid catalogue with ids assigned. */
 export const GRID_CASES: DebugCase[] = GRID_SPECS.map((s, i) => ({

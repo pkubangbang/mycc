@@ -244,7 +244,10 @@ export const TRANSCRIPT_CASES: ShapeCase[] = [
     why: 'Live and /history must hide the same rows (parity break otherwise).',
     records: [msg(1, 'assistant', 'machine line', { synthetic: true })],
     steps: [],
-    expect: { rows: [] }
+    // The PROJECTOR knows only record shapes, so it emits this row; the client
+    // drops it later (fetchHistory's `!m.synthetic` filter). Pinning the
+    // projector here keeps the two stages distinguishable.
+    expect: { rows: ['machine line'] }
   },
 
   // ── role-less / control / legacy ──
@@ -268,10 +271,12 @@ export const TRANSCRIPT_CASES: ShapeCase[] = [
   {
     id: 't22',
     group: 'transcript-orphan',
-    title: "control marker kind='clear' renders nothing",
-    why: 'A boundary marker is not chat content (the clear-history frame is the signal).',
+    title: "control marker kind='clear' empties the rendered log",
+    why: 'The /clear is a record in the stream: the projector turns it into a marker that empties the log, and renderers draw no bubble for it.',
     records: [{ kind: 'clear', timestamp: 1_700_100_000_002 } as unknown as TranscriptRecord],
     steps: [],
+    // This case pins PROJECTION + RENDER, not projection alone: the marker's
+    // projected row is a clear-history marker, and the rendered log is empty.
     expect: { rows: [] }
   },
   {

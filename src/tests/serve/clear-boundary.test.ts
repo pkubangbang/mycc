@@ -1,21 +1,19 @@
 /**
  * clear-boundary.test.ts — the `/clear` boundary, end to end at the SEAMS
  *
- * This is the test the review demanded: the one that would have caught the
- * dead `record.kind === 'clear'` branch. It drives the REAL producer seams —
- * `Triologue.clear()` → `onMessage` → `JsonlTranscriptWriter` — and then asks the
- * two questions the user actually cares about:
+ * It drives the REAL producer seams — `Triologue.clear()` → `emitControl` →
+ * `onMessage` → `JsonlTranscriptWriter.append` — and pins the one fact the
+ * whole hydration design rests on: **a clear is a record in the append-only
+ * journal**, so it needs no side channel. The writer stamps it with its own
+ * `seq`, the projection turns it into one `clear-history` row in stream
+ * position, and a client folds that row to truncate its own log. `/history`
+ * therefore never states a boundary number, and a reload re-derives exactly
+ * what a live client saw.
  *
- *   1. LIVE:  does an open browser receive a `clear-history` state frame?
- *   2. RELOAD: does GET /history (projectDisplayRecords) drop the pre-clear rows?
- *
- * WHY THE LIVE HALF CANNOT BE TESTED THROUGH THE DISPLAY OBSERVER. The writer
- * deliberately does not forward boundary records (display-record-seam.test.ts:56
- * pins that: they are journal marks, not chat rows). So the hub learns about a
- * clear from an EXPLICIT call — `hub.clearDisplayedHistory()`, which agent-repl
- * fires from its double-Ctrl+L callback. The first case below reproduces exactly
- * that wiring; if the hub's clear loses that call, or stops broadcasting, or
- * starts depending on a record it will never see, this suite fails.
+ * The cases that survive from the boundary-era suite are the ones that are NOT
+ * about a separate boundary field: the source-level ordering (marker before
+ * broadcast), the card-resolver drain, and the absence of a dedicated
+ * `clear-conversation` frame.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
 import * as fs from 'fs';
@@ -24,8 +22,9 @@ import * as path from 'path';
 import { Triologue } from '../../loop/triologue.js';
 import { ServeHub } from '../../serve/serve-hub.js';
 import { JsonlTranscriptWriter } from '../../loop/triologue/transcript.js';
-import { computeClearBoundarySeq, projectDisplayRecords, readTranscriptRecords } from '../../serve/serve-history.js';
+import { projectDisplayRecords, readTranscriptRecords } from '../../serve/serve-history.js';
 import { handleWsMessage } from '../../serve/serve-ws-handler.js';
+import type { LogEntry } from '../../serve/serve-types.js';
 import type { Message } from '../../types.js';
 
 /** The sending socket. handleWsMessage only uses it for broadcastExcept. */
@@ -61,12 +60,15 @@ function framesOf(client: FakeClient, type: string): Array<Record<string, unknow
     .filter((f): f is Record<string, unknown> => f !== null && f.type === type);
 }
 
-describe('/clear boundary — live fan-out and the reload projection', () => {
+describe('/clear — one journal record, one projected row, no side channel', () => {
   let tmpDir: string;
   let transcriptPath: string;
   let writer: JsonlTranscriptWriter;
   let triologue: Triologue;
   let hub: ServeHub;
+
+  /** The projection of the journal on disk right now. */
+  const rows = (): LogEntry[] => projectDisplayRecords(readTranscriptRecords(transcriptPath));
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-boundary-'));
@@ -91,49 +93,41 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('an open client receives ONE seq-less clear-history frame when the clear path fires', () => {
-    const client = fakeClient();
-    // The registry only fans out to clients it knows; this is the same door the
-    // WS server uses for a real connection.
-    (hub as unknown as { clients: { add(ws: unknown): void } }).clients.add(client);
+  it('the clear record projects to ONE `clear-history` row, in stream position', () => {
+    triologue.user('pre-clear question'); // seq 1
+    triologue.user('another pre-clear question'); // seq 2
+    expect(rows().map((r) => r.type)).toEqual(['user', 'user']);
 
-    // Pre-clear conversation, journaled through the real writer.
-    triologue.user('pre-clear question');
-    triologue.note('REMINDER', 'a pre-clear line');
-    expect(framesOf(client, 'clear-history')).toHaveLength(0);
+    triologue.clear(); // seq 3 — a journal record like any other
 
-    // THE CLEAR PATH — Triologue.clear() journals the marker, then agent-repl's
-    // double-Ctrl+L callback tells the hub explicitly (the writer never will).
-    triologue.clear();
-    hub.clearDisplayedHistory();
+    const projected = rows();
+    // NOTHING is retracted: the projection is complete, and the clear is drawn
+    // where it happened. A client that folds these rows in order empties its log
+    // at the marker and keeps whatever follows.
+    expect(projected.map((r) => r.type)).toEqual(['user', 'user', 'clear-history']);
+    expect(projected[2]).toMatchObject({ type: 'clear-history', content: '', seq: 3 });
 
-    const frames = framesOf(client, 'clear-history');
-    expect(frames).toHaveLength(1);
-    // STATE SIGNAL, NOT A CHAT ROW: no content, no seq. Without the seq the
-    // client's display-cursor gate cannot drop it; with content it would render
-    // a bubble.
-    expect(frames[0].content).toBeUndefined();
-    expect(frames[0].seq).toBeUndefined();
-
-    writer.setDisplayObserver(null);
+    triologue.user('post-clear question'); // seq 4
+    const after = rows();
+    expect(after.map((r) => r.type)).toEqual(['user', 'user', 'clear-history', 'user']);
+    // The post-clear row is strictly above the marker, so a client watermark at
+    // 3 admits it — the marker is what advances the watermark across the clear.
+    expect(after[3].seq).toBe(4);
+    expect(after[3].content).toBe('post-clear question');
   });
 
-  it('the RELOAD view agrees: /clear cuts every pre-clear row out of the projection', () => {
-    triologue.user('pre-clear question');
-    triologue.note('REMINDER', 'a pre-clear line');
-    triologue.clear();
-    triologue.user('post-clear question');
+  it('the live stream carries the SAME clear record the journal holds', () => {
+    const client = fakeClient();
+    (hub as unknown as { clients: { add(ws: unknown): void } }).clients.add(client);
 
-    const rows = projectDisplayRecords(readTranscriptRecords(transcriptPath));
-    expect(rows.map((r) => r.content)).toEqual(['post-clear question']);
-    // Exact epoch arithmetic, not "greater than 1". The pre-clear writes are
-    // `user` = seq 1, `note` = seq 2; the marker consumes seq 3; the post-clear
-    // user row is therefore EXACTLY 4. The client's clear gate compares a
-    // /history body's maximum against `clearedAtSeq`, which is the watermark at
-    // the moment the frame arrived — if the marker stopped consuming a seq, the
-    // post-clear row would be indistinguishable from a pre-clear one and a
-    // replayed frame could resurrect the cleared conversation. Pin the number.
-    expect(rows[0].seq).toBe(4);
+    triologue.user('pre-clear question'); // seq 1
+    triologue.clear(); // seq 2
+
+    // The clear reaches an open browser as a display RECORD (the writer forwards
+    // kind 'clear'), so the live surface folds exactly what a reload projects.
+    const streamed = framesOf(client, 'clear-history');
+    expect(streamed).toHaveLength(1);
+    expect(streamed[0].seq).toBe(2);
   });
 
   it('clearing drains a pending card resolver instead of leaving the agent blocked', async () => {
@@ -151,8 +145,7 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
    *
    * A magic query IS a prompt: the 魔法查询 `/clear` row submits the slash text
    * `/clear` through the ordinary input frame, PROMPT routes it to SLASH, and
-   * `src/slashes/clear.ts` runs the one clear body — which ends with the
-   * `clear-history` broadcast driven by the case above.
+   * `src/slashes/clear.ts` runs the one clear body.
    *
    * THERE IS NO `clear-conversation` FRAME. A dedicated side channel cleared the
    * triologue from outside the loop and aborted the parked browser wait, which
@@ -160,13 +153,9 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
    * the re-injected context in a whole LLM turn and the browser showed that
    * reply as an "ack" row right after the clear.
    *
-   * WHY THERE IS NO LOCAL COPY OF THE ROUTINE HERE. An earlier draft reproduced
-   * the clear body inside this file as two statements and drove that. It passed,
-   * and it would have kept passing if production drifted — dropped
-   * `reconcileServeStateAfterClear()`, reordered the marker behind the
-   * broadcast, anything. The body lives inline in `agent-repl.ts` (a
-   * `main`-scope closure, not importable), so the binding is asserted
-   * STRUCTURALLY below.
+   * WHY THERE IS NO LOCAL COPY OF THE ROUTINE HERE. The body lives inline in
+   * `agent-repl.ts` (a `main`-scope closure, not importable), so the binding is
+   * asserted STRUCTURALLY below.
    */
   it('agent-repl keeps the ONE clear routine, and the terminal callback still names it', () => {
     const source = fs.readFileSync(path.join(process.cwd(), 'src/loop/agent-repl.ts'), 'utf-8');
@@ -178,7 +167,7 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
     expect(source).toMatch(/setDoubleCtrlLCallback\(\(\)\s*=>\s*clearConversation\(\)\)/);
     // Ordering, pinned at the source: the transcript marker (triologue.clear)
     // must precede the live broadcast (clearDisplayedHistory), or a reload and
-    // an open page disagree about where the boundary is.
+    // an open page disagree about where the marker sits in the stream.
     const body = source.slice(source.indexOf('function clearConversation(): void'));
     const markerAt = body.indexOf('triologue.clear()');
     const broadcastAt = body.indexOf('clearDisplayedHistory()');
@@ -198,24 +187,22 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
     }
   });
 
-  it('the loop-owned clear broadcasts clear-history and cuts the reload view', () => {
+  it('the loop-owned clear journals its marker through the writer', () => {
     const client = fakeClient();
     (hub as unknown as { clients: { add(ws: unknown): void } }).clients.add(client);
 
-    triologue.user('pre-clear question');
-    triologue.note('REMINDER', 'a pre-clear line');
-    expect(framesOf(client, 'clear-history')).toHaveLength(0);
+    triologue.user('pre-clear question'); // seq 1
 
     // The ONE clear body, as the loop runs it (the WebUI's 魔法查询 `/clear` is
     // a prompt, so it reaches this same body through SLASH → clearCommand).
     triologue.clear();
     hub.clearDisplayedHistory();
 
-    expect(framesOf(client, 'clear-history')).toHaveLength(1);
-
-    // The RELOAD view agrees: the marker was written, so the projection cuts
-    // every pre-clear row.
-    expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toHaveLength(0);
+    // The marker is durable: a reload re-derives it from the journal alone.
+    const kinds = readTranscriptRecords(transcriptPath).map((r) => r.kind);
+    expect(kinds.filter((k) => k === 'clear')).toHaveLength(1);
+    const markerRows = rows().filter((r) => r.type === 'clear-history');
+    expect(markerRows).toHaveLength(1);
   });
 
   it('there is NO dedicated clear WS frame: a magic query is a prompt', () => {
@@ -233,57 +220,5 @@ describe('/clear boundary — live fan-out and the reload projection', () => {
 
     expect(framesOf(client, 'clear-history')).toHaveLength(0);
     expect(triologue.getMessages()).toHaveLength(1);
-  });
-
-  /**
-   * THE SERVER-STATING HALF of the hydration fix (issue #8).
-   *
-   * `/history` now carries `clearBoundarySeq`, and the CLIENT needs it to be the
-   * seq the projection actually cut at — otherwise a hydrated page (a second tab,
-   * a reopened page) has no way to know which of its cached rows the server
-   * removed, and re-adopts them. These pin that the number is derived from the
-   * SAME `lastClearIndex` cut the body reflects, so the two can never drift.
-   */
-  describe('computeClearBoundarySeq — the boundary /history states', () => {
-    it('is 0 when the transcript holds no clear (nothing is ever filtered)', () => {
-      triologue.user('q1');
-      triologue.note('REMINDER', 'line');
-      expect(computeClearBoundarySeq(readTranscriptRecords(transcriptPath))).toBe(0);
-    });
-
-    it('is the seq of the marker itself — inclusive of the cleared region', () => {
-      triologue.user('q1'); // seq 1
-      triologue.note('REMINDER', 'line'); // seq 2
-      triologue.clear(); // marker consumes seq 3
-      // Every record at or below 3 was cut; the marker is the boundary.
-      expect(computeClearBoundarySeq(readTranscriptRecords(transcriptPath))).toBe(3);
-    });
-
-    it('is INDEPENDENT of post-clear rows — it names the cut, not the head', () => {
-      triologue.user('q1');
-      triologue.clear(); // marker = seq 2
-      triologue.user('post-clear'); // seq 3, must NOT move the boundary
-      triologue.user('post-clear 2'); // seq 4
-      const records = readTranscriptRecords(transcriptPath);
-      expect(computeClearBoundarySeq(records)).toBe(2);
-      // ...and it agrees with the body: every projected row is ABOVE it.
-      for (const r of projectDisplayRecords(records)) {
-        expect(r.seq as number).toBeGreaterThan(2);
-      }
-    });
-
-    it('follows the LAST clear when a session is cleared more than once', () => {
-      triologue.user('q1');
-      triologue.clear(); // seq 2
-      triologue.user('q2'); // seq 3
-      triologue.clear(); // seq 4 — this is now the boundary
-      expect(computeClearBoundarySeq(readTranscriptRecords(transcriptPath))).toBe(4);
-    });
-
-    it('agrees with the projection on an empty/absent transcript (both empty, boundary 0)', () => {
-      const records = readTranscriptRecords(path.join(tmpDir, 'does-not-exist.jsonl'));
-      expect(records).toHaveLength(0);
-      expect(computeClearBoundarySeq(records)).toBe(0);
-    });
   });
 });

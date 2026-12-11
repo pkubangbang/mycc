@@ -25,10 +25,10 @@
  *       while Vite is still warming up, which is exactly the "is the server
  *       dead?" false alarm /health exists to prevent.
  *   (b) REAL HTTP BEHAVIOUR on an ephemeral port: /health, /config, /dump and
- *       /history's ETag/304 path — including an EMPTY 304 body and the fact
- *       that the tag CHANGES when the transcript grows (the property
- *       `maxSeqOfRecords` exists for). Nothing outside a tmux session pinned
- *       the 304 before this file.
+ *       the /history contract — the response carries the journal's high-water
+ *       `lastSeq` and is never cached, and `?since=N` answers with only the
+ *       appended tail (a missing/malformed `since` answers with the full body,
+ *       never an empty delta).
  *   (c) THE UPGRADE SPLIT: '/peer/ws' goes to the peer-wire acceptor and NEVER
  *       to the chat server; '/ws' goes to the chat server; every other URL is
  *       left alone (Vite HMR owns '/'). The order of those two guards inside
@@ -105,6 +105,7 @@ import { getQuestionCenter, resetQuestionCenter } from '../../loop/question-cent
 import type { HubHandler } from '../../serve/serve-ws-handler.js';
 import type { WsEventHost } from '../../serve/serve-ws-events.js';
 import type { ServerDiagnostics } from '../../serve/serve-diag.js';
+import type { LogEntry } from '../../serve/serve-types.js';
 
 /** A host stub with every field the stack reads, and no ServeHub behind it. */
 function makeHost(transcriptPath: string | null): WebStackHost {
@@ -126,7 +127,7 @@ function makeHost(transcriptPath: string | null): WebStackHost {
     agentRunning: () => false,
     port: () => 3210,
     host: () => null,
-    messageLog: () => [],
+    messageLog: () => [] as LogEntry[],
     transcriptPath: () => transcriptPath,
     dumpSnapshot: (capturedAt) => ({
       capturedAt,
@@ -170,7 +171,7 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-webstack-'));
     transcriptPath = path.join(tmpDir, 'transcript.jsonl');
     // Seed ONE durable record so /history takes the transcript branch
-    // (records > 0), which is the branch that owns the seq-based ETag.
+    // (records > 0), which is the branch that owns the seq watermark.
     const writer = new JsonlTranscriptWriter(transcriptPath);
     writer.append({ kind: 'user', user_origin: true, role: 'user', content: 'first' } as never);
 
@@ -282,54 +283,68 @@ describe('mountWebStack() — route registration order and real HTTP behaviour',
     expect(typeof body.capturedAt).toBe('number');
   });
 
-  it('GET /history sets an ETag; replaying it in If-None-Match yields 304 with an EMPTY body', async () => {
-    const first = await fetch(`${baseUrl}/history`);
-    expect(first.status).toBe(200);
-    const etag = first.headers.get('etag');
-    expect(etag, '/history must send an ETag').toBeTruthy();
-    const firstBody = (await first.json()) as { messages: unknown[] };
-    expect(Array.isArray(firstBody.messages)).toBe(true);
-
-    const second = await fetch(`${baseUrl}/history`, { headers: { 'If-None-Match': etag! } });
-    expect(second.status).toBe(304);
-    // THE CONTRACT IS AN EMPTY BODY, not merely a 304 status: a 304 that still
-    // carries a body is malformed and some clients concatenate it onto the
-    // cached copy. This is the part a refactor of the route breaks silently.
-    expect(await second.text()).toBe('');
+  it('GET /history answers with the journal rows and its high-water seq, and is never cached', async () => {
+    const res = await fetch(`${baseUrl}/history`);
+    expect(res.status).toBe(200);
+    // The journal is append-only and answers a RANGE question, so a cached copy
+    // would answer a watermark the client has already moved past.
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+    expect(res.headers.get('etag')).toBeNull();
+    const body = (await res.json()) as { rows: LogEntry[]; lastSeq: number };
+    expect(body.lastSeq).toBe(1);
+    expect(body.rows.map((r) => r.content)).toEqual(['first']);
   });
 
-  it('restores pending questions from /history and invalidates the ETag when they change', async () => {
-    const before = (await fetch(`${baseUrl}/history`)).headers.get('etag');
-    expect(before).toBeTruthy();
+  it('GET /history?since=N answers the appended tail; an idle poll is idempotent', async () => {
+    const first = (await (await fetch(`${baseUrl}/history`)).json()) as { rows: LogEntry[]; lastSeq: number };
+    expect(first.lastSeq).toBe(1);
 
+    // Append through the REAL writer — the same path the loop uses. A writer
+    // opened on an existing file resumes at its last `seq`, so the new record
+    // lands strictly above the watermark the client adopted.
+    const writer = new JsonlTranscriptWriter(transcriptPath);
+    writer.append({ kind: 'new', role: 'assistant', content: 'late answer' } as never);
+
+    const delta = (await (await fetch(`${baseUrl}/history?since=${first.lastSeq}`)).json()) as {
+      rows: LogEntry[];
+      lastSeq: number;
+    };
+    // A client holding the old watermark is given ONLY what follows it — its
+    // existing rows are never re-sent, so it cannot duplicate them.
+    expect(delta.rows.map((r) => r.content)).toEqual(['late answer']);
+    expect(delta.lastSeq).toBeGreaterThan(first.lastSeq);
+
+    const idle = (await (await fetch(`${baseUrl}/history?since=${delta.lastSeq}`)).json()) as {
+      rows: LogEntry[];
+      lastSeq: number;
+    };
+    expect(idle.rows).toEqual([]);
+    expect(idle.lastSeq).toBe(delta.lastSeq);
+  });
+
+  it('a malformed ?since answers with the FULL body, never an empty delta', async () => {
+    const body = (await (await fetch(`${baseUrl}/history?since=abc`)).json()) as { rows: LogEntry[] };
+    expect(body.rows.map((r) => r.content)).toEqual(['first']);
+  });
+
+  it('restores pending questions from /history', async () => {
     getQuestionCenter().enqueue({ sender: 'tm1', reqId: 1, query: 'Which branch?' });
 
-    const after = await fetch(`${baseUrl}/history`, { headers: { 'If-None-Match': before! } });
-    expect(after.status).toBe(200);
-    expect(after.headers.get('etag')).not.toBe(before);
-    const body = (await after.json()) as {
+    const res = await fetch(`${baseUrl}/history`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      questionRevision: number;
       questionBuffer: Array<{ sender: string; query: string }>;
       askBuffer?: unknown;
     };
+    // Every response carries the revisioned question snapshot; the dock adopts
+    // it only when the revision is newer than what it holds.
+    expect(typeof body.questionRevision).toBe('number');
     expect(body.questionBuffer).toHaveLength(1);
     expect(body.questionBuffer[0]).toMatchObject({ sender: 'tm1', query: 'Which branch?' });
     // Lead-side asks are blocking cards, never queue entries: /history must not
     // carry an ask buffer for the dock to render.
     expect(body.askBuffer).toBeUndefined();
-  });
-
-  it('the ETag CHANGES when the transcript grows (maxSeqOfRecords is the seq input)', async () => {
-    const before = (await fetch(`${baseUrl}/history`)).headers.get('etag');
-    expect(before).toBeTruthy();
-
-    // Append through the REAL writer — the same path the loop uses.
-    const writer = new JsonlTranscriptWriter(transcriptPath);
-    writer.append({ kind: 'user', user_origin: true, role: 'user', content: 'second' } as never);
-
-    const after = await fetch(`${baseUrl}/history`, { headers: { 'If-None-Match': before! } });
-    // A client holding the old tag must be given the new body, not a stale 304.
-    expect(after.status).toBe(200);
-    expect(after.headers.get('etag')).not.toBe(before);
   });
 
   it("routes '/peer/ws' to the peer-wire acceptor and NEVER to the chat server; '/ws' to the chat server; leaves other URLs alone", () => {

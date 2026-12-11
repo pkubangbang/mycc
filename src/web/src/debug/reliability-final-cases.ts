@@ -216,14 +216,7 @@ function promptFrontier(): Spec[] {
 }
 
 /** The closing catalogue, assembled in family order. */
-export const FINAL_SPECS: Spec[] = [
-  ...stagedBursts(),
-  ...stagedClear(),
-  ...alternatingSurfaces(),
-  ...echoClear(),
-  ...boundaryFrontier(),
-  ...promptFrontier()
-];
+export const FINAL_SPECS: Spec[] = [...stagedBursts(), ...alternatingSurfaces(), ...echoClear(), ...promptFrontier()];
 
 /** The closing catalogue with ids assigned. */
 export const FINAL_CASES: DebugCase[] = FINAL_SPECS.map((s, i) => ({

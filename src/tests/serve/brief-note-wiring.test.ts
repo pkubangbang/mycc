@@ -27,7 +27,7 @@ vi.mock('../../utils/line-editor.js', () => ({
 
 import { agentIO } from '../../loop/agent-io.js';
 import { JsonlTranscriptWriter, readTranscript } from '../../loop/triologue/transcript.js';
-import { projectDisplay } from '../../serve/serve-history.js';
+import { projectDisplayRecords, readTranscriptRecords } from '../../serve/serve-history.js';
 
 describe('agentIO.brief() -> transcript note -> /history row (the unwired seam)', () => {
   let tmpDir: string;
@@ -81,7 +81,7 @@ describe('agentIO.brief() -> transcript note -> /history row (the unwired seam)'
       }
     });
 
-    const rows = projectDisplay(transcriptPath);
+    const rows = projectDisplayRecords(readTranscriptRecords(transcriptPath));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       type: 'warn',
@@ -111,7 +111,7 @@ describe('agentIO.brief() -> transcript note -> /history row (the unwired seam)'
     const { records } = readTranscript(transcriptPath);
     expect(records[0].note).toMatchObject({ synthetic: true });
     // Recorded (the terminal printed it) but NOT a chat row.
-    expect(projectDisplay(transcriptPath)).toEqual([]);
+    expect(projectDisplayRecords(readTranscriptRecords(transcriptPath))).toEqual([]);
   });
 
   it('a full round trip: note + assistant piece land in ONE stream, in order', () => {
@@ -121,7 +121,7 @@ describe('agentIO.brief() -> transcript note -> /history row (the unwired seam)'
     agentIO.brief('info', 'bash', 'running tests');
     writer.append({ role: 'assistant', content: 'all green', kind: 'new' } as never);
 
-    const rows = projectDisplay(transcriptPath);
+    const rows = projectDisplayRecords(readTranscriptRecords(transcriptPath));
     expect(rows.map((r) => [r.type, r.content])).toEqual([
       ['log', 'running tests'],
       ['result', 'all green']

@@ -3,8 +3,8 @@
  *
  * Goal: a phone lock-screen wake should be INSTANT, not a blank screen + a
  * full /history re-fetch. So before the first render, the client hydrates the
- * chat log from a per-session IndexedDB cache, then revalidates with the
- * server via If-None-Match — a 304 keeps the hydrated state on screen.
+ * chat log from a per-session IndexedDB cache, then asks the server for
+ * everything ABOVE the cached watermark (`/history?since=N`) and folds it in.
  *
  * Architecture split (mirrors the server's serve-history.ts):
  *   - PURE CORE (testable in node, no IndexedDB):  buildCacheKey(),
@@ -29,19 +29,19 @@ import type { ChatMessage } from './types';
 /** Bump when the cache record shape changes; an old record is treated as a
  *  miss and overwritten on the next write.
  *
- *  v2: the record gained `lastRenderedSeq` / `lastHistoryEtag`. Without the
- *  bump, a v1 record (rows, NO watermark) would hydrate through the legacy
- *  path while the live stream re-delivered the same rows — the duplicate
- *  bubbles seen after a refresh. A schema change must invalidate what it
- *  cannot describe.
+ *  v2: the record gained `lastRenderedSeq`. Without the bump, a v1 record
+ *  (rows, NO watermark) would hydrate while the live stream re-delivered the
+ *  same rows — the duplicate bubbles seen after a refresh.
  *
  *  v3: display moved to RENDER TIME — a row's closing end keyword is drawn as a
  *  capsule by MessageItem instead of being deleted by the projection, so
  *  `content` became VERBATIM (it used to be stored with the closing keyword
  *  deleted). A v2 record therefore holds agent rows whose token is gone.
- *  computeHistoryVersion does not hash the projection, so an unchanged
- *  transcript answers 304 and would keep those stale rows on screen. */
-export const CACHE_VERSION = 3;
+ *
+ *  v4: the cache tag is gone — history is fetched by watermark (`?since=N`),
+ *  so a record never needs to remember a validator. A v3 record carrying one
+ *  is harmless but describes a protocol the client no longer speaks. */
+export const CACHE_VERSION = 4;
 const DB_NAME = 'mycc-chatlog';
 const STORE_NAME = 'sessions';
 
@@ -86,8 +86,6 @@ export interface ChatlogCacheRecord {
    * own maximum (see hydrateFromCache), never from 0.
    */
   lastRenderedSeq?: number;
-  /** The `/history` ETag the hydrated rows were validated against (see fetchHistory). */
-  lastHistoryEtag?: string | null;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -137,7 +135,7 @@ export function makeCacheRecord(
   messages: ChatMessage[],
   teammateMessages: ChatMessage[],
   version: number = CACHE_VERSION,
-  cursor: { lastRenderedSeq?: number; lastHistoryEtag?: string | null } = {}
+  cursor: { lastRenderedSeq?: number } = {}
 ): ChatlogCacheRecord {
   return {
     sessionId,
@@ -149,8 +147,7 @@ export function makeCacheRecord(
     // (or the reverse) would hydrate a log the watermark does not describe.
     // Omitted rather than written as 0 when unknown — 0 means "nothing rendered
     // yet", which is a fact, not a default.
-    ...(typeof cursor.lastRenderedSeq === 'number' ? { lastRenderedSeq: cursor.lastRenderedSeq } : {}),
-    ...(cursor.lastHistoryEtag !== undefined ? { lastHistoryEtag: cursor.lastHistoryEtag } : {})
+    ...(typeof cursor.lastRenderedSeq === 'number' ? { lastRenderedSeq: cursor.lastRenderedSeq } : {})
   };
 }
 
@@ -249,7 +246,7 @@ export async function writeCachedChatlog(
   sessionId: string | null | undefined,
   messages: ChatMessage[],
   teammateMessages: ChatMessage[],
-  cursor: { lastRenderedSeq?: number; lastHistoryEtag?: string | null } = {}
+  cursor: { lastRenderedSeq?: number } = {}
 ): Promise<void> {
   const key = buildCacheKey(sessionId);
   if (!key) return;

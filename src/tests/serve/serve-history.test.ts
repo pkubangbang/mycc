@@ -1,85 +1,25 @@
 /**
- * serve-history.test.ts - unit tests for role mapping + history collation
- *
- * Covers roleToType / roleToLabel: these map triologue Message roles to
- * WebUI LogEntry types/labels and are the key rendering contract for the
- * /history endpoint. Includes the unknown / undefined role branches.
+ * serve-history.test.ts - the /history projection over the transcript journal.
  *
  * The projection is asserted through projectDisplayRecords(readTranscriptRecords(path)),
- * the same call GET /history makes after its single transcript read. It used to
- * go through a readHistory(path, messageLog) helper with ZERO production
- * callers; that lookalike was deleted, so these cases pin the live path.
+ * the same call GET /history makes after its single transcript read.
  *
- * History is sourced from the triologue transcript journal alone
- * (the serve-only user.jsonl side file was deleted): right-side user
- * bubbles come from kind:'user'|'steer' records stamped user_origin:true,
- * while marker-less 'new' user records (injected notes) and 'merge'
- * fragments never render. Untimestamped legacy lines inherit the previous
- * positive timestamp (emission order) rather than sorting to the head.
+ * History is sourced from the triologue transcript journal alone: right-side
+ * user bubbles come from kind:'user'|'steer' records stamped user_origin:true,
+ * while marker-less 'new' user records (injected notes) and 'merge' fragments
+ * never render. Untimestamped legacy lines inherit the previous positive
+ * timestamp (emission order) rather than sorting to the head.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-  roleToType,
-  roleToLabel,
   projectDisplayRecords,
   readTranscriptRecords
 } from '../../serve/serve-history.js';
 import { collateMessages } from '../../loop/triologue/transcript.js';
 import type { LogEntry } from '../../serve/serve-types.js';
-
-describe('roleToType', () => {
-  it('maps known roles to their LogEntry types', () => {
-    expect(roleToType('user')).toBe('user');
-    expect(roleToType('assistant')).toBe('result');
-    expect(roleToType('tool')).toBe('log');
-    expect(roleToType('system')).toBe('system');
-  });
-
-  it('falls back to log for unknown roles', () => {
-    expect(roleToType('function')).toBe('log');
-    expect(roleToType('whatever')).toBe('log');
-  });
-
-  it('falls back to log for undefined role', () => {
-    expect(roleToType(undefined)).toBe('log');
-  });
-});
-
-describe('roleToLabel', () => {
-  it('labels assistant role as "assistant"', () => {
-    // An assistant turn projects to type 'result' with NO label, and the
-    // client hides unlabeled non-user/prompt entries when 详细日志 is off —
-    // so an unlabeled assistant turn would erase the agent's prose from
-    // every /history reload. The live broadcast() path labels it too.
-    expect(roleToLabel('assistant')).toBe('assistant');
-  });
-
-  it('returns undefined for user (right-aligned, no label needed)', () => {
-    expect(roleToLabel('user')).toBeUndefined();
-  });
-
-  it('labels tool role as "tool" so tool output survives the verbose-logs filter', () => {
-    // Regression: an unlabeled log entry is HIDDEN by isMessageVisible() in
-    // src/web/src/main.ts when "详细日志" is off. Tool output is the body of a
-    // tool card, not background noise, so it must carry a label or the whole
-    // session's tool results disappear on every history reload (observed: 173
-    // of 270 log entries arrived label-less and were filtered out).
-    expect(roleToLabel('tool')).toBe('tool');
-  });
-
-  it('returns undefined for system/unknown (no special label)', () => {
-    expect(roleToLabel('system')).toBeUndefined();
-    expect(roleToLabel('function')).toBeUndefined();
-  });
-
-  it('returns undefined for undefined role', () => {
-    expect(roleToLabel(undefined)).toBeUndefined();
-  });
-});
-
 describe('projectDisplayRecords (transcript journal projection)', () => {
   let tmpDir: string;
   let transcriptPath: string;
@@ -362,10 +302,12 @@ describe('projectDisplayRecords (transcript journal projection)', () => {
       ].join('\n') + '\n',
       'utf-8'
     );
-    // A populated transcript that PROJECTS to nothing must not fall back to the
-    // serve-lifetime log: "no rows" is not the predicate, "no records" is.
+    // A populated transcript must not fall back to the serve-lifetime log:
+    // "no rows" is not the predicate, "no records" is. The tool record and the
+    // synthetic note draw no row; the clear mark DOES — it is the event a client
+    // folds to truncate its own log.
     const history = projectDisplayRecords(readTranscriptRecords(transcriptPath));
-    expect(history).toEqual([]);
+    expect(history.map((r) => r.type)).toEqual(['clear-history']);
   });
 
   it('hands over to the transcript from the first journaled record onward', () => {

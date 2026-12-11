@@ -269,10 +269,10 @@ export const DEBUG_CASES: DebugCase[] = [
   {
     id: 'c20',
     group: 'ordering',
-    title: 'a snapshot missing the middle of the live tail',
-    why: 'The outran tail is appended after the snapshot, not interleaved.',
-    steps: [userFrame('one', 1), userFrame('three', 3), { kind: 'snapshot', rows: [row('one', 1), row('two', 2)] }],
-    expect: { rows: ['one', 'two', 'three'] }
+    title: 'a body that restates the live tail adds nothing twice',
+    why: 'Every row the body carries is already on screen by seq, so the fold admits none of it.',
+    steps: [userFrame('one', 1), userFrame('two', 2), { kind: 'snapshot', rows: [row('one', 1), row('two', 2)] }],
+    expect: { rows: ['one', 'two'] }
   },
   {
     id: 'c21',
@@ -290,18 +290,10 @@ export const DEBUG_CASES: DebugCase[] = [
   {
     id: 'c22',
     group: 'snapshot',
-    title: 'an empty snapshot after a full log (nothing lost silently)',
-    why: 'The snapshot is authoritative BUT a live row without a journal seq is not its to drop — it stays as the tail.',
+    title: 'an empty body after a full log (nothing lost)',
+    why: 'An incremental body with nothing above the watermark is a no-op, not a wipe.',
     steps: [userFrame('old', 1), { kind: 'snapshot', rows: [] }],
     expect: { rows: ['old'] }
-  },
-  {
-    id: 'c23',
-    group: 'snapshot',
-    title: 'a snapshot with no seqs at all (legacy transcript)',
-    why: 'Legacy rows have no identity; they still render once.',
-    steps: [{ kind: 'snapshot', rows: [{ type: 'user', content: 'legacy' }] }],
-    expect: { rows: ['legacy'] }
   },
   {
     id: 'c24',
@@ -325,10 +317,10 @@ export const DEBUG_CASES: DebugCase[] = [
   {
     id: 'c26',
     group: 'snapshot',
-    title: 'a snapshot that lands after the socket already advanced',
-    why: 'A stale snapshot is authoritative for its OWN seqs; rows it omits are dropped, but a live row with no seq stays.',
-    steps: [userFrame('live', 5), { kind: 'snapshot', rows: [row('old', 2)], clearBoundarySeq: 0 }],
-    expect: { rows: ['old', 'live'] }
+    title: 'a body below the page watermark adds nothing',
+    why: 'Every row of a stale body is at or below the watermark, so the fold admits none of it.',
+    steps: [userFrame('live', 5), { kind: 'snapshot', rows: [row('old', 2)] }],
+    expect: { rows: ['live'] }
   },
   {
     id: 'c27',
@@ -371,14 +363,6 @@ export const DEBUG_CASES: DebugCase[] = [
     why: 'Post-clear records carry strictly higher seqs.',
     steps: [userFrame('before', 1), { kind: 'clear' }, userFrame('after', 4)],
     expect: { rows: ['after'] }
-  },
-  {
-    id: 'c32',
-    group: 'clear',
-    title: 'a snapshot stating a clear boundary cuts pre-clear rows',
-    why: 'A page that hydrated from IndexedDB must learn the boundary from the body.',
-    steps: [userFrame('stale', 2), { kind: 'snapshot', rows: [row('stale', 2), row('fresh', 6)], clearBoundarySeq: 3 }],
-    expect: { rows: ['fresh'] }
   },
   {
     id: 'c33',
@@ -520,20 +504,6 @@ export const DEBUG_CASES: DebugCase[] = [
     why: 'The PROMPT broadcast can carry text (a Retry? line) — it renders, once.',
     steps: [promptFrame('Retry? [Y/n]'), promptFrame('Retry? [Y/n]')],
     expect: { rows: ['Retry? [Y/n]'] }
-  },
-  {
-    id: 'c48',
-    group: 'gate',
-    title: 'clear + snapshot + live frames in one storm',
-    why: 'Every gate must hold when they interleave.',
-    steps: [
-      userFrame('a', 1),
-      { kind: 'clear' },
-      { kind: 'snapshot', rows: [row('b', 5)], clearBoundarySeq: 2 },
-      userFrame('b', 5),
-      userFrame('c', 6)
-    ],
-    expect: { rows: ['b', 'c'] }
   },
   {
     id: 'c49',

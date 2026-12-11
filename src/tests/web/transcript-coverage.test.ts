@@ -63,9 +63,13 @@ describe('transcript record shapes — projection coverage', () => {
     // The MAIN-log comparison skips cases that declare `teammateRows`: their
     // rows are '@'-labelled, so the client routes them to the accordion and the
     // main log must stay empty (asserted in the per-case test below).
+    //
+    // `clear-history` rows are CONTROL frames, not chat lines: the projector
+    // emits one for a clear marker and the renderer draws neither a bubble for
+    // it nor any row it wipes. `expect.rows` therefore lists chat rows only.
     for (const c of TRANSCRIPT_CASES) {
       if (c.expect.teammateRows) continue;
-      const rows = projectDisplayRecords(c.records);
+      const rows = projectDisplayRecords(c.records).filter((r) => r.type !== 'clear-history');
       expect({ id: c.id, rows: rows.map((r) => r.content) }).toEqual({ id: c.id, rows: c.expect.rows });
     }
   });
@@ -75,7 +79,10 @@ describe('transcript record shapes — projection coverage', () => {
       const projected = projectDisplayRecords(c.records);
       // The projector's total output, whichever surface it lands on.
       const expectedAll = [...c.expect.rows, ...(c.expect.teammateRows ?? [])];
-      expect({ id: c.id, rows: projected.map((r) => r.content) }).toEqual({ id: c.id, rows: expectedAll });
+      // Control frames (`clear-history`) are not chat lines: the renderer draws
+      // no bubble for them, `expect.rows` lists chat rows only.
+      const renderable = projected.filter((r) => r.type !== 'clear-history');
+      expect({ id: c.id, rows: renderable.map((r) => r.content) }).toEqual({ id: c.id, rows: expectedAll });
       // ...and the client renders those same rows without duplicating or losing.
       const result = runThroughProjection({
         ...c,

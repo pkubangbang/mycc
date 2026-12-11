@@ -87,27 +87,26 @@ function rec(i: number, prefix: string): ChatMessage {
  * expectation states the rule instead of a union nobody implements.
  */
 function afterBodies(script: { shape: string; rec: ChatMessage }[]): string[] {
-  let visible: ChatMessage[] = [];
-  let bodyBoundary = 0;
-  let bodyMax = 0;
-  const seen = new Set<number>();
+  // PRODUCTION'S INCREMENTAL CONTRACT. A `body` step is a `/history?since=N`
+  // response: it carries only records above the page's watermark plus any
+  // clear marker, so it ADDS rows — it does not remove one the page rendered.
+  // Admission is the `seq > watermark` test the reducer applies.
+  let watermark = 0;
+  const visible: ChatMessage[] = [];
   for (const { shape, rec } of script) {
     if (shape === 'body') {
-      bodyBoundary = 0;
-      bodyMax = rec.seq ?? 0;
-      visible = [rec];
+      const seq = rec.seq ?? 0;
+      if (seq <= watermark) continue;
+      watermark = seq;
+      visible.push(rec);
       continue;
     }
     const seq = rec.seq ?? 0;
-    // Live rows that arrive while a body is the current authority survive only
-    // when they outran it; anything at or below its range was superseded.
-    if (bodyMax > 0 && seq <= bodyMax) continue;
-    if (bodyBoundary > 0 && seq <= bodyBoundary) continue;
-    if (seen.has(seq)) continue;
-    seen.add(seq);
-    visible = [...visible, rec];
+    if (seq <= watermark) continue;
+    watermark = seq;
+    visible.push(rec);
   }
-  return visible.sort((x, y) => (x.seq ?? 0) - (y.seq ?? 0)).map((r) => r.content);
+  return visible.map((r) => r.content);
 }
 
 function mixedChannels(): Spec[] {
@@ -139,19 +138,17 @@ function mixedChannels(): Spec[] {
 
 // ── X2: teammate rows delivered through bodies and echoes ──
 
-/** Replay body/live delivery for `@`-rows, which the accordion REPLACES wholesale. */
+/** Replay body/live delivery for `@`-rows, which fold the same way on their own surface. */
 function afterTeamBodies(script: { shape: string; rec: ChatMessage }[]): string[] {
-  let visible: ChatMessage[] = [];
-  let bodyMax = 0;
-  for (const { shape, rec } of script) {
-    if (shape === 'body') {
-      bodyMax = rec.seq ?? 0;
-      visible = [rec];
-      continue;
-    }
+  // One `seq` space, one watermark, one rule — a body ADDS rows above the
+  // watermark instead of replacing the accordion.
+  let watermark = 0;
+  const visible: ChatMessage[] = [];
+  for (const { rec } of script) {
     const seq = rec.seq ?? 0;
-    if (bodyMax > 0 && seq <= bodyMax) continue;
-    visible = [...visible, rec];
+    if (seq <= watermark) continue;
+    watermark = seq;
+    visible.push(rec);
   }
   return visible.map((r) => r.content);
 }
@@ -247,13 +244,7 @@ function promptDensity(): Spec[] {
 }
 
 /** The closing catalogue, assembled in family order. */
-export const TAIL_SPECS: Spec[] = [
-  ...mixedChannels(),
-  ...teammateChannels(),
-  ...boundarySweep(),
-  ...replaySubset(),
-  ...promptDensity()
-];
+export const TAIL_SPECS: Spec[] = [...mixedChannels(), ...teammateChannels(), ...replaySubset(), ...promptDensity()];
 
 /** The closing catalogue with ids assigned. */
 export const TAIL_CASES: DebugCase[] = TAIL_SPECS.map((s, i) => ({

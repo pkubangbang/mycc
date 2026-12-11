@@ -145,7 +145,7 @@ describe('mergeDump — the summary answers "twice?" and "lost?" at a glance', (
       questionRevision: -1,
       steeringRevision: -1
     },
-    cursor: { lastRenderedSeq: 12, clearBoundarySeq: 0, historyDirty: false, lastHistoryEtag: 'abc', sessionId: 's1' },
+    cursor: { lastRenderedSeq: 12, sessionId: 's1' },
     messages: [
       msg({ type: 'user', seq: 3 }),
       // An orphan echo: user text with no journal seq — the "shown twice" row.
@@ -233,7 +233,7 @@ describe('dumpFilename / serializeDump', () => {
           questionRevision: -1,
           steeringRevision: -1
         },
-        cursor: { lastRenderedSeq: 0, clearBoundarySeq: 0, historyDirty: false, lastHistoryEtag: null, sessionId: null },
+        cursor: { lastRenderedSeq: 0, sessionId: null },
         messages: [],
         teammateMessages: [],
         frames: []

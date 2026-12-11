@@ -29,14 +29,7 @@ import { getMaxUploadMb, shouldDaemon, getApiProvider, getChatModel, isVerbose }
 import { getSteeringManager } from '../loop/steering-manager.js';
 import { getQuestionCenter } from '../loop/question-center.js';
 import type { LogEntry } from './serve-types.js';
-import {
-  computeClearBoundarySeq,
-  computeHistoryVersion,
-  etagMatchesIfNoneMatch,
-  maxSeqOfRecords,
-  projectDisplayRecords,
-  readTranscriptRecords
-} from './serve-history.js';
+import { parseSince, readTranscriptRecords, selectHistoryPayload } from './serve-history.js';
 import { ClientRegistry } from './serve-clients.js';
 import { listeningAddress } from './serve-host-guard.js';
 import { onWsConnection, type WsEventHost } from './serve-ws-events.js';
@@ -243,66 +236,45 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
       }
     });
 
-    // GET /history → chat history as JSON (fetched at load BEFORE the WS, so
-    // live updates layer on top with no race). ONE read of the transcript per
-    // GET, shared by the ETag and the body, so they cannot disagree about which
-    // source is live.
+    // GET /history?since=N → the journal rows AFTER seq N, plus the high-water seq.
+    //
+    // THE JOURNAL IS THE PROTOCOL: the transcript is append-only and every record
+    // carries a monotonic `seq`, so the client holds "everything up to N" and this
+    // route answers only "what follows". A `/clear` needs no special handling here
+    // either — it is a record, it projects to a `clear-history` row, and the client
+    // folds it in stream order.
+    //
+    // ONE read of the transcript per GET: the body AND lastSeq come from the same
+    // parse, so they can never describe different file states.
     app.get('/history', (req, res) => {
       const steering = getSteeringManager().snapshot();
       const questions = getQuestionCenter().snapshot();
       const transcriptPath = host.transcriptPath();
       const messageLog = host.messageLog();
       const records = transcriptPath ? readTranscriptRecords(transcriptPath) : [];
-      const etag = computeHistoryVersion(
-        transcriptPath,
-        steering.revision,
-        host.agentRunning(),
-        messageLog,
-        records.length > 0,
-        maxSeqOfRecords(records),
-        questions.revision
-      );
-      res.set('ETag', etag);
-      res.set('Cache-Control', 'no-cache');
-      // If-None-Match match → 304 with an empty body; the client keeps its
-      // hydrated copy (lock-screen instant wake). RFC 7232 §3.2 weak
-      // comparison, comma-separated lists and `*` included.
-      const inm = req.headers['if-none-match'];
-      if (etagMatchesIfNoneMatch(typeof inm === 'string' ? inm : undefined, etag)) {
-        res.status(304).end();
-        return;
-      }
-      const history = records.length > 0 ? projectDisplayRecords(records) : messageLog;
-      const payload = JSON.stringify({
-        messages: history,
-        // THE /clear BOUNDARY, stated by the SERVER so it survives hydration.
-        //
-        // Every record with `seq <= clearBoundarySeq` was cut by the LAST
-        // `/clear` — the same `lastClearIndex` cut `history` above already
-        // reflects, so body and boundary cannot disagree. A client MUST NOT
-        // re-admit a row at or below it: the merge that keeps a live tail has no
-        // other way to tell "a row the snapshot lacks" from "a row the clear
-        // removed", and a page that HYDRATED from cache (second tab, sleeping
-        // tab, reload) never saw the live `clear-history` frame, so a page-local
-        // epoch cannot save it — that was the resurrection BLOCKER.
-        //
-        // 0 means "no clear in this transcript" (or none stated), which is the
-        // no-op for the client gate.
-        clearBoundarySeq: computeClearBoundarySeq(records),
-        // Revisioned snapshot (steering-manager.ts header): the client adopts it
-        // only when `steeringRevision` is newer than what it holds, so an
-        // in-flight snapshot can never re-insert a note the user just resolved.
-        steeringRevision: steering.revision,
-        steeringBuffer: steering.notes,
-        // QuestionDock: same revisioned-snapshot adoption contract for the
-        // pending-question queue (see question-center.ts header).
-        questionRevision: questions.revision,
-        questionBuffer: questions.questions,
-        isRunning: host.agentRunning()
-      });
-      res.status(200).set({ 'Content-Type': 'application/json' }).end(payload);
+      const payload = selectHistoryPayload(records, messageLog, parseSince(req.query.since));
+      res
+        .status(200)
+        .set({ 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' })
+        .end(
+          JSON.stringify({
+            rows: payload.rows,
+            // The client's next watermark. 0 = "this body has no seqs; treat it as
+            // the whole truth" (the messageLog fallback, or legacy records).
+            lastSeq: payload.lastSeq,
+            // Revisioned snapshot (steering-manager.ts header): the client adopts it
+            // only when `steeringRevision` is newer than what it holds, so an
+            // in-flight snapshot can never re-insert a note the user just resolved.
+            steeringRevision: steering.revision,
+            steeringBuffer: steering.notes,
+            // QuestionDock: same revisioned-snapshot adoption contract for the
+            // pending-question queue (see question-center.ts header).
+            questionRevision: questions.revision,
+            questionBuffer: questions.questions,
+            isRunning: host.agentRunning()
+          })
+        );
     });
-
     // GET /config → client-facing runtime config (per-file upload cap +
     // persistent flag so the Web UI renders 重启 vs 退出 correctly).
     app.get('/config', (_req, res) => {

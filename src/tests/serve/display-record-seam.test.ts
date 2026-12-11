@@ -54,7 +54,7 @@ describe('JsonlTranscriptWriter display observer (the live-socket seam)', () => 
     expect(seen.map((r) => r.kind)).toEqual(['new', 'user']);
   });
 
-  it('does NOT forward boundary records or merge fragments (journal marks, not chat rows)', () => {
+  it('forwards the /clear mark but NOT the other boundaries nor merge fragments', () => {
     const { writer, seen } = makeWriter();
 
     writer.control('clear');
@@ -62,11 +62,13 @@ describe('JsonlTranscriptWriter display observer (the live-socket seam)', () => 
     writer.control('compact');
     writer.note({ level: 'info', tool: 'brief', text: 'a real row', at: '13:30:43' });
 
-    expect(seen).toHaveLength(1);
-    expect(seen[0].kind).toBe('note');
-    // Boundary marks still consumed their sequence numbers — the cursor stays
-    // monotonic even for records the display layer skips.
-    expect(seen[0].seq).toBe(4);
+    // clear IS a display event (the client folds it to truncate its own log);
+    // compact and merge are journal marks that retract nothing.
+    expect(seen.map((r) => r.kind)).toEqual(['clear', 'note']);
+    expect(seen[0].seq).toBe(1);
+    // The skipped marks still consumed their sequence numbers — the cursor stays
+    // monotonic even for records the display layer does not forward.
+    expect(seen[1].seq).toBe(4);
   });
 
   it('forwards nothing when the append fails, and does not consume the seq', () => {

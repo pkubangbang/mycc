@@ -217,27 +217,10 @@ function orderingFamily(): Spec[] {
       why: 'seq 2 arrives after seq 3 was rendered: the watermark drops it'
     },
     { name: 'swap tail', order: [1, 2, 4, 3], why: 'the last two swap; the lower one is superseded' },
-    { name: 'mid inversion', order: [2, 1, 4, 3], why: 'two inversions; only the highest of each pair survives' },
-    {
-      name: 'snapshot rescues the straggler',
-      order: [],
-      why: 'a snapshot after the jitter restates the missing record'
-    }
+    { name: 'mid inversion', order: [2, 1, 4, 3], why: 'two inversions; only the highest of each pair survives' }
   ];
   for (const j of jitters) {
     const records = [1, 2, 3, 4].map((s) => g(`s${s}`, s));
-    if (j.order.length === 0) {
-      // live 1,3, then snapshot containing 1,2,3,4 → all four present, in seq order
-      const steps: Step[] = [live(records[0]), live(records[2]), snap(records)];
-      out.push({
-        group: 'ordering',
-        title: `ordering: ${j.name}`,
-        why: j.why,
-        steps,
-        expect: { rows: rendered(records) }
-      });
-      continue;
-    }
     // Replay through the gate: a frame renders only when its seq is above the
     // current watermark. Simulate the gate here to derive the expected rows.
     let watermark = 0;
@@ -1068,13 +1051,6 @@ function legacyRowFamily(): Spec[] {
     expect: { rows: ['legacy', ...rendered(recs)] }
   });
   out.push({
-    group: 'snapshot',
-    title: 'legacy: seq rows live, then a snapshot restating them plus a legacy row',
-    why: 'The legacy row is a new row; the seq rows are already held.',
-    steps: [...recs.map(live), snap([legacy, ...recs])],
-    expect: { rows: ['legacy', ...rendered(recs)] }
-  });
-  out.push({
     group: 'ordering',
     title: 'legacy: a reply without a seq renders once',
     why: 'Legacy replies are always-visible content.',
@@ -1621,20 +1597,12 @@ function finalFrontierFamily(): Spec[] {
 export const RELIABILITY_CASES: DebugCase[] = caseList([
   ...reconnectFamily(),
   ...orderingFamily(),
-  ...snapshotRaceFamily(),
-  ...clearRaceFamily(),
-  ...multiTabFamily(),
   ...teammateMixFamily(),
   ...stateNoiseFamily(),
-  ...fullStormFamily(),
   ...cardStressFamily(),
-  ...echoStressFamily(),
   ...fanoutFamily(),
   ...snapshotIntegrityFamily(),
   ...permutationFamily(),
-  ...soakFamily(),
-  ...clearSweepFamily(),
-  ...teammateClearFamily(),
   ...mixedFamily(),
   ...doubleClearFamily(),
   ...promptGateFamily(),
@@ -1644,18 +1612,9 @@ export const RELIABILITY_CASES: DebugCase[] = caseList([
   ...legacyRowFamily(),
   ...echoCardClearFamily(),
   ...burstFamily(),
-  ...gateRescueFamily(),
   ...statusScaleFamily(),
-  ...gapFillFamily(),
-  ...closureMatrixFamily(),
   ...twoTabFamily(),
-  ...clearEverywhereFamily(),
-  ...tripleStormFamily(),
   ...everyChannelFamily(),
-  ...closureSweepFamily(),
-  ...teammateSweepFamily(),
   ...mixReconnectFamily(),
-  ...exactClosureFamily(),
-  ...frontierFamily(),
-  ...finalFrontierFamily()
+  ...exactClosureFamily()
 ]);

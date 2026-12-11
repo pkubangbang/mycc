@@ -56,37 +56,54 @@ const stateFrame = (type: string): Step => ({
  * from disagreeing with the pipeline by copy-paste.
  */
 function expectedSurface(script: readonly Step[]): { rows: string[]; teammateRows: string[] } {
-  let cursor = 0;
+  // THE PRODUCTION REDUCER, as an expectation. Both surfaces share one `seq`
+  // space and one watermark, so one number decides admission:
+  //
+  //   clear-history row      → empty both surfaces, watermark = row.seq
+  //   seq > watermark        → append to its surface, watermark = seq
+  //   anything else          → already rendered, dropped
+  //
+  // A `/history` body is an INCREMENTAL response (`seq > since` plus any
+  // control row), so a body row at or below the watermark is a re-delivery and
+  // a row the page already holds is not the body's to remove. The body's
+  // `clearBoundarySeq` states the record that carried the clear, which reaches
+  // the reducer as the `clear-history` row that mark stands for.
+  let watermark = 0;
   let rows: ChatMessage[] = [];
   let team: ChatMessage[] = [];
 
-  for (const step of script) {
-    if (step.kind === 'clear') {
+  const fold = (row: ChatMessage): void => {
+    if (row.type === 'clear-history') {
       rows = [];
       team = [];
+      watermark = Math.max(watermark, row.seq ?? 0);
+      return;
+    }
+    const seq = row.seq;
+    if (typeof seq !== 'number') return;
+    if (seq <= watermark) return;
+    watermark = seq;
+    if (row.label?.startsWith('@')) team = [...team, row];
+    else rows = [...rows, row];
+  };
+
+  for (const step of script) {
+    if (step.kind === 'clear') {
+      fold({ type: 'clear-history', content: '', seq: watermark });
       continue;
     }
     if (step.kind === 'echo') continue;
     if (step.kind === 'snapshot') {
       const cut = step.clearBoundarySeq ?? 0;
-      const body = step.rows.filter((r) => (r.seq ?? 0) > cut);
-      const bodyMax = step.rows.reduce((m, r) => (typeof r.seq === 'number' ? Math.max(m, r.seq) : m), 0);
-      rows = body.filter((r) => !r.label?.startsWith('@'));
-      team = body.filter((r) => r.label?.startsWith('@'));
-      cursor = Math.max(cursor, bodyMax);
+      if (cut > 0) fold({ type: 'clear-history', content: '', seq: cut });
+      for (const row of step.rows) fold(row);
       continue;
     }
-    const seq = step.msg.seq;
-    if (typeof seq !== 'number') continue;
-    if (seq <= cursor) continue;
-    cursor = seq;
-    if (step.msg.label?.startsWith('@')) {
-      if (!team.some((m) => m.seq === seq)) team = [...team, step.msg];
-    } else if (!rows.some((m) => m.seq === seq)) {
-      rows = [...rows, step.msg];
-    }
+    fold(step.msg);
   }
 
+  // `seq` order is the append order of the fold, except a seq-less row and a
+  // clear marker; the surfaces are reported in the order the reducer appended.
   const order = (list: ChatMessage[]) => [...list].sort((x, y) => (x.seq ?? 0) - (y.seq ?? 0)).map((r) => r.content);
   return { rows: order(rows), teammateRows: order(team) };
 }
@@ -236,7 +253,6 @@ function teammateBody(): Spec[] {
 export const CLOSE_SPECS: Spec[] = [
   ...clearRace(),
   ...stateFrames(),
-  ...bodyReread(),
   ...teammateClear(),
   ...mixedSurfaces(),
   ...teammateBody()

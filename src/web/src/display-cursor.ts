@@ -20,6 +20,106 @@ import type { ChatMessage } from './types';
 import { normalizeSubmittedText } from './submitted-text';
 
 /**
+ * THE CLIENT'S HISTORY REDUCER — the whole of it.
+ *
+ * The journal is append-only and every record carries a monotonic `seq`, so the
+ * page holds exactly ONE number: `watermark` ("everything up to N is folded in").
+ * A `/history` response answers "what follows N" plus the journal's high-water
+ * `lastSeq`, and this function folds that answer into the two render arrays.
+ *
+ * THE RULES, and nothing beyond them:
+ *
+ *   lastSeq === 0            → the body is the whole truth (the messageLog
+ *                              fallback, or a legacy transcript with no seqs):
+ *                              replace the positional rows, keep the seq-less
+ *                              ones the page owns (its optimistic echoes).
+ *   lastSeq <  watermark     → the server restarted or the session changed and
+ *                              `seq` restarted: the page's watermark describes a
+ *                              DIFFERENT stream, so the body is replaced too.
+ *   otherwise                → fold row by row, in stream order:
+ *                                `clear-history`     → empty both arrays, then
+ *                                                      watermark = row.seq
+ *                                `seq > watermark`   → append, watermark = seq
+ *                                anything else       → drop (already rendered)
+ *                              and then watermark = lastSeq.
+ *
+ * A row with NO seq carries no position, so it is admitted unconditionally: an
+ * optimistic echo, or a serve-lifetime line the server re-sends every time. The
+ * caller (main.ts) owns the one ambiguity the server cannot settle for it — a
+ * seq-less row repeated across two responses — with
+ * {@link reconcileOptimisticUserRow}.
+ *
+ * A `clear-history` row already ON SCREEN is not re-folded: the arrays this
+ * function returns are the ones it emptied. Only a row ABOVE the watermark is.
+ */
+export function applyHistoryRows<
+  T extends { type?: string; seq?: number; label?: string; optimistic?: boolean; content?: string }
+>(input: {
+  /** Rows from the /history response, in stream order. */
+  rows: readonly T[];
+  /** The journal's high-water seq; 0 = "this body has no seqs". */
+  lastSeq: number;
+  /** The highest seq the page has folded in so far. */
+  watermark: number;
+  /** The chat log as it stands. */
+  messages: readonly T[];
+  /** The teammate accordion as it stands. */
+  teammateMessages: readonly T[];
+}): { messages: T[]; teammateMessages: T[]; watermark: number } {
+  const { rows, lastSeq, watermark, messages, teammateMessages } = input;
+  const isTeam = (r: T): boolean => r.label?.startsWith('@') === true;
+  const isPositional = (r: T): boolean => typeof r.seq === 'number' && Number.isFinite(r.seq);
+  // SEQ-LESS PAGE-OWNED ROWS: an optimistic echo the server has not journaled
+  // yet. No response can position it, so only a replacement can carry it.
+  const pendingEchoes = messages.filter((m) => m.optimistic === true);
+
+  // THE BODY DESCRIBES A DIFFERENT STREAM than the watermark does: no positions
+  // at all (messageLog fallback / legacy transcript), or `seq` restarted under a
+  // server restart or a session change. Replace instead of folding.
+  if (lastSeq === 0 || lastSeq < watermark) {
+    const body = rows.filter(isPositional);
+    return {
+      messages: [...body.filter((r) => !isTeam(r)), ...pendingEchoes],
+      teammateMessages: [...body.filter(isTeam)],
+      watermark: lastSeq
+    };
+  }
+
+  // FOLD, in stream order.
+  const next = [...messages];
+  const nextTeam = [...teammateMessages];
+  let cursor = watermark;
+  for (const r of rows) {
+    const seq = isPositional(r) ? (r.seq as number) : undefined;
+    // A CLEAR MARKER IS NEVER RENDERED. The page renders the ROWS a clear
+    // removed, not the event: `type:'clear-history'` means "everything before
+    // this seq is gone", so it empties both arrays and advances the watermark
+    // past every record it cut. It is tested BEFORE the already-rendered check
+    // on purpose — a clear whose own seq the page happens to hold still has to
+    // empty what the page drew before it.
+    if (r.type === 'clear-history') {
+      if (seq !== undefined && seq > cursor) cursor = seq;
+      next.length = 0;
+      nextTeam.length = 0;
+      continue;
+    }
+    if (seq !== undefined) {
+      if (seq <= cursor) continue; // already rendered
+      if (isTeam(r)) nextTeam.push(r);
+      else next.push(r);
+      cursor = seq;
+      continue;
+    }
+    // NO POSITION. A serve-lifetime line repeats on every response — keep one.
+    // An optimistic echo is the page's own; it is left to the caller's
+    // reconcileOptimisticUserRow, which is the only place with the send context.
+    const repeatedLiveRow = r.optimistic !== true && next.some((m) => !isPositional(m) && m.content === r.content);
+    if (!repeatedLiveRow) next.push(r);
+  }
+  return { messages: next, teammateMessages: nextTeam, watermark: lastSeq };
+}
+
+/**
  * Highest journal `seq` in a row set, or 0 when none carry one.
  *
  * Used to adopt a /history snapshot: a 200 replaces the whole visible log, so
@@ -176,6 +276,9 @@ export function wasRenderedBefore(
  * ever cleared, which keeps the pre-clear behaviour for older servers.
  */
 export function isClearedByBoundary(seq: number | undefined, clearBoundarySeq: number): boolean {
+  // Still load-bearing: message-dispatch's live frame gate compares a late
+  // frame against the epoch the page recorded for the last clear it saw.
+
   if (!(clearBoundarySeq > 0)) return false;
   return typeof seq === 'number' && Number.isFinite(seq) && seq <= clearBoundarySeq;
 }

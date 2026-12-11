@@ -719,7 +719,12 @@ export class JsonlTranscriptWriter {
     this.sink = typeof sinkOrPath === 'string' ? fileLineSink(sinkOrPath) : sinkOrPath;
     this.filePath = this.sink.destination;
     this.onError = onError ?? (() => {});
-    this.nextSeq = startSeq ?? 1;
+    // A writer opened on an existing file CONTINUES the count: `seq` is the one
+    // identity shared by the live frame and the /history row, so reusing a number
+    // already in the file would let a client holding "everything after N" mistake
+    // a brand-new record for one it has already rendered. An injected sink has no
+    // file to inspect (0), so the count starts at 1 there.
+    this.nextSeq = startSeq ?? (lastSeqInFile(this.filePath) || 0) + 1;
   }
 
   /** The next sequence number this writer will stamp (diagnostics/tests). */
@@ -783,11 +788,17 @@ export class JsonlTranscriptWriter {
     }
     this.nextSeq++;
     // The record is durable — tell the display stream about it, carrying the
-    // stamp it was written with. Boundary records (clear/compact/rollback/
-    // segment-archive) are journal marks, not chat rows, so they are not
-    // forwarded; every other kind is (a note becomes a row, a message piece
-    // may or may not, but the display projection decides, not the writer).
-    if (this.onDisplay && !isControlKind(record.kind) && record.kind !== 'merge') {
+    // The record is durable — tell the display stream about it, carrying the
+    // stamp it was written with. THE /clear EVENT is the ONE control kind that
+    // is also a display event: it retracts rows the user already saw, so it
+    // must reach the page through the same stream those rows came from.
+    // Forwarding it here means a live browser and a reloading one learn the
+    // truncation from one place (the journal), instead of the live path needing
+    // a separate content-less side frame. compact/rollback/segment-archive stay
+    // journal-only: they are observable marks that do not retract anything.
+    // A merge fragment mutates an already-journaled message; it is not a row.
+    const forward = record.kind === 'clear' || (!isControlKind(record.kind) && record.kind !== 'merge');
+    if (this.onDisplay && forward) {
       try {
         this.onDisplay(record);
       } catch {
