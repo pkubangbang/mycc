@@ -9,18 +9,24 @@ import * as path from 'path';
 import * as os from 'os';
 
 /**
+ * Whether the Unix-style system prefixes of `SENSITIVE_PREFIXES` apply.
+ *
+ * They are POSIX concepts: on Windows there is no `/dev`, `/etc` or `/bin`, and
+ * a drive-stripped project path such as `D:\dev\app` normalizes to `/dev/app`.
+ * Matching it there would reject an ordinary project directory as "device
+ * files" — so the prefix list is consulted on POSIX only. The home-relative
+ * security paths below are anchored on the user's home and apply everywhere.
+ */
+const UNIX_PREFIXES_APPLY = process.platform !== 'win32';
+
+/**
  * Sensitive path prefixes that should NEVER be writable.
  * These are system-critical or security-sensitive directories.
  *
- * Stored as Unix-style prefixes (POSIX convention). On Windows a Unix-style
- * path like `/etc` has no drive, and `path.resolve('/etc')` resolves against
- * the PROCESS CWD's drive — so on a machine whose cwd is on `D:` it becomes
- * `D:\etc`, while a workspace/agent on `C:` resolving the same input yields
- * `C:\etc`. A single-drive pattern therefore matches on only one drive and the
- * security guard silently misses on the other. checkSensitivePath() below
- * matches these prefixes against the resolved path on a DRIVE-AGNOSTIC basis
- * (drive letter stripped on Windows) so the Unix-conventional system paths are
- * recognized on every drive.
+ * Stored as Unix-style prefixes (POSIX convention). They only apply on POSIX
+ * (see UNIX_PREFIXES_APPLY): Windows has no such system directories, and the
+ * drive-stripped form of an ordinary project path (`D:\dev\app` → `/dev/app`)
+ * would otherwise match `/dev` and be rejected as "device files".
  */
 const SENSITIVE_PREFIXES: { prefix: string; reason: string }[] = [
   // System directories
@@ -39,13 +45,14 @@ const SENSITIVE_PREFIXES: { prefix: string; reason: string }[] = [
 ];
 
 /**
- * Normalize a path so it can be compared drive-agnostically on Windows.
+ * Normalize a path so it can be compared against the prefix and home lists.
  *
- * On Windows, strip a leading drive letter and a leading separator so
- * `C:\etc\passwd` and `D:\etc\passwd` both normalize to `\etc\passwd` (then
- * `/etc/passwd` after separator unification). On POSIX the input is already
- * absolute and needs only separator unification. This lets one Unix-style
- * sensitive prefix (`/etc`) match a resolved path on ANY drive.
+ * On POSIX the input is already absolute and needs only separator unification.
+ * On Windows the drive letter is stripped so a home-relative suffix matches
+ * regardless of which drive the home sits on. Callers must NOT rely on the
+ * stripped form for matching Unix system prefixes — those are POSIX-only (see
+ * UNIX_PREFIXES_APPLY), because a drive-stripped `D:\dev\...` would otherwise
+ * collide with `/dev`.
  */
 function normalizeForComparison(p: string): string {
   let n = path.resolve(p);
@@ -60,11 +67,10 @@ function normalizeForComparison(p: string): string {
  * Check if a path points to a sensitive system location that should
  * never be written to, regardless of grant.
  *
- * Comparison is drive-agnostic on Windows (see normalizeForComparison): a
- * Unix-style prefix such as `/etc` matches the resolved path regardless of
- * which drive it resolves onto. Home-relative security paths (`.ssh`, `.gnupg`,
- * `.aws`, `.gitconfig`) are matched against the CURRENT user's home directory,
- * which is the correct anchor on both platforms.
+ * Comparison against the Unix system prefixes happens only on POSIX (see
+ * UNIX_PREFIXES_APPLY). Home-relative security paths (`.ssh`, `.gnupg`, `.aws`,
+ * `.gitconfig`) are matched against the CURRENT user's home directory on every
+ * platform, drive-agnostically.
  *
  * @param p - The resolved absolute path to check
  * @returns `null` if the path is safe, or a `{ reason }` object if it is sensitive
@@ -72,10 +78,17 @@ function normalizeForComparison(p: string): string {
 export function checkSensitivePath(p: string): { reason: string } | null {
   const normalized = normalizeForComparison(p);
 
-  for (const { prefix, reason } of SENSITIVE_PREFIXES) {
-    // Drive-agnostic prefix match: exact or subdirectory.
-    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
-      return { reason };
+  // The Unix-style prefixes (/dev, /etc, /bin, ...) are POSIX-only concepts.
+  // On Windows a drive-stripped path like `D:\dev\...` normalizes to
+  // `/dev/...`, which would match `/dev` and reject an ordinary project
+  // directory as "device files". Windows has no such system paths, so the
+  // prefix list is skipped there; home-relative security paths still apply.
+  if (UNIX_PREFIXES_APPLY) {
+    for (const { prefix, reason } of SENSITIVE_PREFIXES) {
+      // Prefix match: exact or subdirectory.
+      if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+        return { reason };
+      }
     }
   }
 

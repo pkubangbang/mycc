@@ -51,7 +51,12 @@ const traversalPatterns = ['../../../tmp/mycc-traversal-probe.txt'];
 // checkSensitivePath(), so write/edit short-circuit to the protected-path
 // rejection. (read has no sensitive-path guard, so it denies via
 // requestExternalPathAccess regardless.)
+//
+// The sensitive-path guard is platform-split: Unix system prefixes apply on
+// POSIX only, while drive-letter paths such as `D:\root\...` stay writable on
+// Windows. These cases are skipped there.
 const sensitiveSystemPaths = ['/etc/passwd', '/root/.ssh/id_rsa'];
+const isWindows = process.platform === 'win32';
 
 describe('path validation', () => {
   let tempDir: string;
@@ -106,7 +111,7 @@ describe('path validation', () => {
       });
     }
     for (const pattern of sensitiveSystemPaths) {
-      it(`should block sensitive system path: ${pattern}`, async () => {
+      it.skipIf(isWindows)(`should block sensitive system path: ${pattern}`, async () => {
         const result = await runTool(
           writeTool,
           ctx,
@@ -143,7 +148,7 @@ describe('path validation', () => {
       });
     }
     for (const pattern of sensitiveSystemPaths) {
-      it(`should block sensitive system path: ${pattern}`, async () => {
+      it.skipIf(isWindows)(`should block sensitive system path: ${pattern}`, async () => {
         const result = await runTool(
           editTool,
           ctx,
