@@ -80,16 +80,27 @@ export function buildIntentLanguageSection(): string {
     '- `dangerous=i_know` — **escape hatch for dangerous commands.** Some bash commands (e.g. `rm -rf`, force pushes, dropping tables) are blocked by default because they are destructive or irreversible. ' +
     'If you genuinely intend such a command and understand the risk, declare `dangerous=i_know` in your intent. ' +
     'The system then **skips its own block AND skips its own LLM safeguard**, and routes the decision directly to the user via a `[y/N]` confirmation. ' +
-    "The human's approval is the real authorization — your declaration only honestly acknowledges the risk.";
+    "The human's approval is the real authorization — your declaration only honestly acknowledges the risk. " +
+    'Only affects `destructive`/`irreversible`; the `system` category (e.g. `git commit`, `npm publish`) stays hard-blocked with no escape hatch — use `git_commit` instead. ' +
+    'Unavailable in child processes: a child cannot reach the user prompt, so it is rejected there — ask the lead agent instead.';
 
   const batchLine =
     '- `batch=i_know` — **skip the LLM safeguard for batch deletions.** A `DELETE` command that targets multiple files / globs / recursive paths (e.g. `rm -rf node_modules/`, `rm a b c`, `find . -delete`) is normally sent to an LLM classifier (SAFE / DANGEROUS / UNCERTAIN) before possibly asking the user — costing latency and tokens even for obvious-safe cleanup. ' +
     'If you know the deletion is a batch operation, declare `batch=i_know` to **skip the LLM call** and route directly to the user `[y/N]`. ' +
-    "The human's approval is the real authorization; your declaration only honestly names the operation type.";
+    "The human's approval is the real authorization; your declaration only honestly names the operation type. " +
+    'Only affects the DELETE + batch-delete path: it does NOT bypass a hard block and does NOT cover the patterns handled by `dangerous=i_know` (those match first and never reach the batch path). Unavailable in child processes.';
+
+  const outputSmellLine =
+    '- `output_smell=i_know` — **escape hatch for the output smells that cause a bash TIMEOUT.** Refused by default (no LLM, no user prompt): merging stderr into stdout (`2>&1`, `2&>1`) and feeding stdin to EOF (`< NUL`, `< /dev/null`). With a pipe, PowerShell waits for the whole pipeline to close, so a CLI that spawns a resident child (agent-browser, a dev server, an LSP client) keeps the handle open and hangs until the tool is killed, leaving orphan processes that stall later commands. ' +
+    'Declare the PARAM only when the idiom is genuinely required (the command exits on its own); the timeout stays the backstop. Nothing destructive is at stake, so it works in child processes too.';
 
   const paramConventions = [
     '### PARAM Conventions',
-    'Most PARAMs are free-form descriptors — you choose the key to describe the OBJECT. A few reserved PARAMs change how the bash judge routes the command:',
+    'Most PARAMs are free-form descriptors — you choose the key to describe the OBJECT. A few reserved PARAMs change how the bash judge routes the command. Without one, a block returns a Socratic Hint that names the *existence* of an override but withholds the exact key/value — consult this section to find it.',
+    '',
+    outputSmellLine,
+    '  - Normal fix: drop the idiom (stderr already reaches you in the combined output; a command reads stdin without one), or ask the CLI for bounded output (`--max-output`, `--json`, `-q`).',
+    '  - Example: `RUN SYSTEM output_smell=i_know TO capture the merged stderr of a self-terminating script`',
     '',
     dangerousLine,
     '  - Only affects `destructive` and `irreversible` categories. The `system` category (e.g. `git commit`, `npm publish`) is a routing nudge, NOT a danger gate — it stays hard-blocked with no escape hatch (use the dedicated tool, e.g. `git_commit`, instead).',

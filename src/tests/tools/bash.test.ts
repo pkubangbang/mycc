@@ -1109,3 +1109,104 @@ describe('Cluster D — judgeBash batch=i_know escape param', () => {
     expect(res.reason).toContain('Command blocked');
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════
+// Cluster F — output_smell=i_know escape param (the 2>&1 timeout pitfall)
+// ═══════════════════════════════════════════════════════════════════════
+
+// `2>&1` (and its malformed variants) is denied by default because, combined
+// with a pipe, PowerShell waits for the whole pipeline to close — a CLI that
+// spawns a resident child hangs until the bash timeout kills it. The guard is
+// LOCAL: no LLM round-trip and no user prompt, so it also applies in child
+// processes. The escape PARAM allows the command outright.
+
+describe('Cluster F — judgeBash output_smell (2>&1) guard', () => {
+  const redirectionCmd = 'git status 2>&1 | Select-Object -Last 5';
+  const redirectionIntent = 'RUN SYSTEM TO inspect repository state';
+  const escapeIntent = 'RUN SYSTEM output_smell=i_know TO inspect repository state';
+
+  it('F1: 2>&1 is denied by default, without consulting the user', async () => {
+    const askUser = vi.fn(async () => 'y');
+    const res = await judgeBash(redirectionCmd, redirectionIntent, 'normal', false, askUser);
+    expect(askUser).not.toHaveBeenCalled();
+    expect(res.decision).toBe('block');
+    expect(res.reason).toContain('2>&1');
+    expect(res.reason).toContain('TIMEOUT');
+  });
+
+  it('F1: the denial is a Socratic hint — names a PARAM override but withholds its key/value', async () => {
+    const res = await judgeBash(redirectionCmd, redirectionIntent, 'normal', false, undefined);
+    expect(res.decision).toBe('block');
+    expect(res.reason).toContain('PARAM');
+    expect(res.reason).not.toContain('output_smell');
+    expect(res.reason).not.toContain('i_know');
+  });
+
+  it('F1: the denial points at the safe alternative (drop the redirection)', async () => {
+    const res = await judgeBash(redirectionCmd, redirectionIntent, 'normal', false, undefined);
+    expect(res.reason).toContain('Retry without the redirection');
+  });
+
+  it('F2: with output_smell=i_know, the command is allowed and the user is not asked', async () => {
+    const askUser = vi.fn(async () => 'y');
+    const res = await judgeBash(redirectionCmd, escapeIntent, 'normal', false, askUser);
+    expect(askUser).not.toHaveBeenCalled();
+    expect(res.decision).toBe('allow');
+  });
+
+  it('F2: the escape also works in a child process (nothing destructive is at stake)', async () => {
+    const res = await judgeBash(redirectionCmd, escapeIntent, 'normal', true, undefined);
+    expect(res.decision).toBe('allow');
+  });
+
+  it('F3: the guard covers every verb, not just RUN (READ/TEST are denied too)', async () => {
+    const read = await judgeBash('rg foo src 2>&1', 'READ SOURCE TO search code', 'normal', false, undefined);
+    expect(read.decision).toBe('block');
+    const test = await judgeBash('pnpm test 2>&1', 'TEST SOURCE TO run the suite', 'normal', false, undefined);
+    expect(test.decision).toBe('block');
+  });
+
+  it('F4: malformed / spaced variants are caught (2&>1, 2 >& 1)', async () => {
+    for (const cmd of ['git status 2&>1', 'git status 2 >& 1', 'git status 2>&1']) {
+      const res = await judgeBash(cmd, redirectionIntent, 'normal', false, undefined);
+      expect(res.decision, cmd).toBe('block');
+    }
+  });
+
+  it('F5: fd duplication that is NOT 2>&1 is unaffected (3>&1, 2>&3)', async () => {
+    const three = await judgeBash('cmd 3>&1', 'RUN SYSTEM TO merge fd3', 'normal', false, undefined);
+    expect(three.decision).toBe('allow');
+    const other = await judgeBash('cmd 2>&3', 'RUN SYSTEM TO merge fd3', 'normal', false, undefined);
+    expect(other.decision).toBe('allow');
+  });
+
+  it('F6: a command without any redirection is untouched by the guard', async () => {
+    const res = await judgeBash('git status', 'RUN SYSTEM TO inspect repository state', 'normal', false, undefined);
+    expect(res.decision).toBe('allow');
+  });
+
+  it('F7: intent grammar is still validated before the redirection guard', async () => {
+    // A malformed intent must be reported as a grammar error, not as the
+    // redirection hint — the guard sits after step 3.
+    const res = await judgeBash(redirectionCmd, 'just some words', 'normal', false, undefined);
+    expect(res.decision).toBe('block');
+    expect(res.reason).toContain('Error: [Intent]');
+    expect(res.reason).not.toContain('TIMEOUT');
+  });
+
+  it('F8: output_smell=i_know does NOT bypass the dangerous-command block', async () => {
+    // Step 1 (dangerous list) runs before the redirection guard and before any
+    // intent PARAM is consulted, so the escape cannot launder a dangerous command.
+    const res = await judgeBash('rm -rf / 2>&1', 'DELETE SYSTEM output_smell=i_know TO wipe root', 'normal', false);
+    expect(res.decision).toBe('block');
+    expect(res.reason).toContain('Command blocked');
+    expect(res.reason).toContain('Recursive delete from root directory');
+  });
+
+  it('F9: without the PARAM, the guard fires regardless of whether the intent is otherwise a valid hatch', async () => {
+    // batch=i_know is a different hatch and must not silence this one.
+    const res = await judgeBash('rm -rf node_modules 2>&1', 'DELETE TEMP batch=i_know TO clean artifacts', 'normal', false);
+    expect(res.decision).toBe('block');
+    expect(res.reason).toContain('2>&1');
+  });
+});

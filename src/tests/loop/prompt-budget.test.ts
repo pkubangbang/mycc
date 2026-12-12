@@ -36,8 +36,8 @@ const BASELINES = {
   // Re-pinned after the `## Output Behavior` head was added to the PLAN prompts
   // (plan mode does not go through buildCommonSections), so both plan variants
   // carry the full section now.
-  soloPlan: 8041,
-  teamPlan: 9056,
+  soloPlan: 9480,
+  teamPlan: 10495,
   // Re-pinned after the `## Output Behavior` + `## Briefs` sections came back
   // into the system prompt (commit e016c2a3 had exiled them to the root
   // AGENTS.md), and then again after three rebalances:
@@ -51,9 +51,9 @@ const BASELINES = {
   //     evidence were stated twice before); its positive-framing rule was then
   //     tightened for budget (-128 tokens per normal-mode variant).
   // The ±15% tolerance is unchanged — widen it only with a measured reason.
-  soloNormal: 7355,
-  teamNormal: 9472,
-  teammate: 7270
+  soloNormal: 9480,
+  teamNormal: 11597,
+  teammate: 8933
 } as const;
 
 const TOLERANCE = 0.15; // ±15%

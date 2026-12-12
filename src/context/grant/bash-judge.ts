@@ -32,6 +32,67 @@ function declaresBatchIKnow(intent: string): boolean {
 }
 
 /**
+ * Does the command merge stderr into stdout (`2>&1`, including malformed
+ * variants like `2&>1` and spaced forms like `2 >& 1`)?
+ *
+ * Design: this redirection is the recurring cause of the bash TIMEOUT, not a
+ * property of the command being judged. Under PowerShell, `2>&1` combined with
+ * a pipe (`2>&1 | Select-Object`) makes the shell wait for the WHOLE pipeline
+ * to close, so a CLI that spawns a resident child (agent-browser, playwright,
+ * a dev-server wrapper, an LSP client) prints its output, keeps the handle
+ * open, and the call hangs until the bash tool's timeout kills it — taking the
+ * daemon down with it and leaving orphan processes that make the NEXT commands
+ * time out too (see skills/environment-detection/powershell-cheatsheet.md).
+ *
+ * The match runs on the raw command text (quotes are not parsed): a `2>&1`
+ * inside a quoted string is rare, and a false positive is cheap — the agent is
+ * told the redirection is the suspected pitfall and can drop it or declare the
+ * escape PARAM, rather than losing the turn to a 3-minute hang.
+ */
+function matchesOutputSmell(command: string): boolean {
+  return /2\s*(?:>&|&>)\s*1(?![0-9])/.test(command);
+}
+
+/**
+ * Detect the `output_smell=i_know` escape-hatch PARAM in a raw intent string.
+ *
+ * Design: `matchesOutputSmell()` denies by default because the redirection is
+ * the common timeout pitfall. The Intent Lang provides a PARAM that lets the
+ * agent honestly declare it knows the risk and needs the redirection anyway
+ * (e.g. the command exits on its own and the merged stream is wanted). When
+ * present, the local guard allows the command; the bash tool's own timeout
+ * remains the backstop. No user prompt is involved — nothing destructive is at
+ * stake, only the agent's own time — so the escape is unavailable-free (works
+ * in child processes too).
+ *
+ * Lightweight substring check on the raw intent, like the other two hatches.
+ */
+function declaresOutputSmellIKnow(intent: string): boolean {
+  return /\boutput_smell=i_know\b/.test(intent);
+}
+
+/**
+ * The warning shown when a command is denied for `2>&1` WITHOUT the escape
+ * param. Socratic in the same way as dangerousSocraticHint: it names the
+ * pitfall, says the Intent Lang provides a PARAM override, and WITHHOLDS the
+ * exact key/value — the agent must consult the PARAM conventions to find
+ * `output_smell`. It also states the safe alternative (drop the redirection)
+ * so the next run can simply not use it.
+ */
+function outputSmellHint(): string {
+  return (
+    'Command blocked: it contains a `2>&1` stderr-to-stdout redirection, the common ' +
+    'cause of a bash TIMEOUT (with a pipe, PowerShell waits for the whole pipeline to ' +
+    'close and a CLI holding its output handle — agent-browser, a dev server, an LSP ' +
+    'client — hangs until the tool is killed, leaving orphan processes).\n\n' +
+    'Retry without the redirection and let stderr appear in the combined output, or ask ' +
+    'the CLI for bounded output itself (e.g. `--max-output`, `--json`, `-q`). If the ' +
+    'redirection is genuinely required, the Intent Lang provides a PARAM that declares ' +
+    'your awareness and allows it — consult the intent language PARAM conventions.'
+  );
+}
+
+/**
  * Detect the `dangerous=i_know` escape-hatch PARAM in a raw intent string.
  *
  * Design: dangerous commands are blocked by default. The Intent Lang provides a
@@ -294,6 +355,17 @@ export async function judgeBash(
       decision: 'block',
       reason: `Error: [Intent] ${validation.error}${validation.hint ? `\nHint: ${validation.hint}` : ''}`
     };
+  }
+
+  // Step 3.5: stderr-to-stdout redirection (`2>&1`) is denied by default.
+  //
+  // This is a TIME guard, not a danger guard: the redirection is the common
+  // cause of a bash TIMEOUT (see matchesOutputSmell). It is local and prompt-free,
+  // so it applies to every verb and to child processes as well; the only way
+  // past it is the `output_smell=i_know` PARAM, which the agent learns from the
+  // Socratic hint plus the intent language PARAM conventions.
+  if (matchesOutputSmell(command) && !declaresOutputSmellIKnow(intent)) {
+    return { decision: 'block', reason: outputSmellHint() };
   }
 
   // Step 4: Mode + verb check
