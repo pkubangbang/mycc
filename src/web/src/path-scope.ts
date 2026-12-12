@@ -28,6 +28,7 @@
  * Reordering the chips would silently right-align a GRANT segment, so the
  * trailing position is asserted in path-scope-picker.test.ts.
  */
+import { computed, type ComputedRef } from 'vue';
 import type { CardPayload, PathScopePayload, PathScopeSegment } from './types';
 
 /** How one chip renders for a given hover/preview index. */
@@ -44,6 +45,14 @@ export interface ChipState {
   focused: boolean;
   /** What clicking grants: a folder subtree, the last chip's file, or nothing for DENY. */
   grants: 'file' | 'folder_recursive' | 'none';
+  /** True for the non-interactive `…` chip that stands for a collapsed run. */
+  collapsed?: boolean;
+  /**
+   * The v-for key. Unique across the row — the `…` chip carries its own key
+   * because its `index` deliberately repeats the tail chip a click there would
+   * mean, and `index` is what a click resolves against.
+   */
+  key: string;
 }
 
 /** The path ask carried by a card, if any. */
@@ -68,6 +77,7 @@ export function chipStates(scope: PathScopePayload, hoverIndex: number | null): 
   const denyFocused = hoverIndex === scope.segments.length;
   const states: ChipState[] = scope.segments.map((seg: PathScopeSegment, i: number) => ({
     index: i,
+    key: `chip-${i}`,
     label: seg.label,
     prefix: seg.prefix,
     // TERMINAL IS POSITIONAL: only the last chip stands for the file itself. A
@@ -80,6 +90,7 @@ export function chipStates(scope: PathScopePayload, hoverIndex: number | null): 
   }));
   states.push({
     index: scope.segments.length,
+    key: `chip-${scope.segments.length}`,
     label: 'DENY',
     prefix: '',
     terminal: false,
@@ -107,4 +118,82 @@ export function scopeHint(state: ChipState): string {
   if (state.grants === 'none') return '';
   if (state.grants === 'file') return `仅允许这一文件：${state.prefix}`;
   return `允许该目录及其所有子目录：${state.prefix}`;
+}
+
+// ── Long-list rendering: the deep-path collapse ──
+//
+// The chip box a card reserves holds `PICKER_ROWS` chip lines. A path with more
+// segments than that still fits the box, but every extra chip is a DOM node the
+// browser lays out on each hover (the hover chain re-styles every chip up to the
+// pointed one) — measurable on a deep path, pointless below ~25 segments.
+// Past {@link PICKER_DEEP_THRESHOLD} chips the row keeps the first head, the
+// two ancestors of the requested item, and the item itself, drawing one
+// non-interactive ellipsis chip (`grants: 'none'`, `collapsed: true`) for the
+// hidden run. The chain semantics are untouched: the hidden middle chips only
+// ever grant a folder prefix the head already grants a superset of.
+export const PICKER_ROWS = 2;
+/** Chip count (DENY included) above which the hidden middle is collapsed. */
+export const PICKER_DEEP_THRESHOLD = 25;
+/** Head chips kept by the collapse: the drive and the first folder. */
+export const PICKER_HEAD = 2;
+
+/**
+ * Collapse the hidden middle of a deep path. Identity for a path at or below
+ * {@link PICKER_DEEP_THRESHOLD} chips, so the common card renders one chip per
+ * segment exactly as before.
+ */
+export function compactChips(chips: ChipState[]): ChipState[] {
+  if (chips.length <= PICKER_DEEP_THRESHOLD) return chips;
+  // Last two grant chips = the requested item's parent and the item itself.
+  const tailStart = Math.max(PICKER_HEAD, chips.length - 1 - 2);
+  const hidden = tailStart - PICKER_HEAD;
+  if (hidden <= 0) return chips;
+  // The ellipsis takes the index of the chip it STANDS FOR + 1 (the first tail
+  // chip), so it can never shadow a real chip's index when `pickChip` resolves
+  // the clicked chip by index. The template renders it non-interactive
+  // (`collapsed`), so the dead entry is never a click target.
+  const ellipsis: ChipState = {
+    index: tailStart,
+    key: 'collapsed',
+    label: `… ${hidden} …`,
+    prefix: '',
+    terminal: false,
+    active: false,
+    focused: false,
+    grants: 'none',
+    collapsed: true
+  };
+  return [...chips.slice(0, PICKER_HEAD), ellipsis, ...chips.slice(tailStart)];
+}
+
+/** Everything the picker renders, derived once per hover change. */
+export interface PickerView {
+  chips: ChipState[];
+  /** What the pointed chip grants; '' at rest and for the ellipsis/DENY. */
+  preview: string;
+  /** True when the chip list needs the box to scroll instead of clip. */
+  deep: boolean;
+}
+
+/**
+ * The reactive view model of one pathscope card, for `CardItem.vue` to render.
+ *
+ * `hoverIndex` is the only writable input; `chips` is a computed so hovering
+ * recomputes the chip array ONCE per pointer move instead of re-running
+ * `chipStates` inside the template on every render, and the static
+ * (non-hover) fields of chips outside the hovered chain are reused by identity
+ * — the row keeps stable vnodes for the chips a hover does not touch.
+ */
+export function usePickerView(
+  scope: PathScopePayload | undefined,
+  hoverIndex: ComputedRef<number | null>
+): ComputedRef<PickerView> {
+  return computed<PickerView>(() => {
+    if (!scope) return { chips: [], preview: '', deep: false };
+    const full = chipStates(scope, hoverIndex.value);
+    // '' at rest (null) and for DENY: both have nothing to promise.
+    const preview = hoverIndex.value === null ? '' : scopeHint(full[hoverIndex.value]);
+    const chips = compactChips(full);
+    return { chips, preview, deep: chips.length > PICKER_ROWS * 6 };
+  });
 }

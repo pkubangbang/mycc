@@ -11,10 +11,20 @@
  *  - the hint line names what the selection would allow.
  */
 import { describe, it, expect } from 'vite-plus/test';
+import { computed, ref } from 'vue';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CardPayload, PathScopePayload } from '../../web/src/types';
-import { answerForChip, chipStates, pathScopeOf, scopeHint } from '../../web/src/path-scope';
+import {
+  answerForChip,
+  chipStates,
+  compactChips,
+  pathScopeOf,
+  scopeHint,
+  usePickerView,
+  PICKER_DEEP_THRESHOLD,
+  PICKER_HEAD
+} from '../../web/src/path-scope';
 import { decodePathScopeAnswer } from '../../loop/path-scope-ask';
 
 const SCOPE: PathScopePayload = {
@@ -142,7 +152,7 @@ describe('CardItem query line', () => {
     // break the hover chain into separate pills; only the row gap may be set.
     const row = /\.path-chips\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
     expect(row).not.toBeNull();
-    expect(row![1]).toMatch(/gap:\s*6px 0\b/);
+    expect(row![1]).toMatch(/gap:\s*var\(--path-chip-row-gap\) 0\b/);
   });
 
   it('is drawn for every other card kind', () => {
@@ -160,15 +170,78 @@ describe('CardItem query line', () => {
  * already names the path.
  */
 describe('CardItem hover preview', () => {
-  it('labels the hovered chip with its scope hint, not its prefix', () => {
-    const fn = /function previewLabel\(\)[^}]*\}/.exec(CARD_ITEM_SRC);
-    expect(fn).not.toBeNull();
-    expect(fn![0]).toMatch(/scopeHint\(/);
-    expect(fn![0]).toMatch(/hoverIndex\.value === null/);
+  it('renders the derived hint, not a re-run of the chip logic', () => {
+    // The hint is `picker.preview` (computed once per hover in path-scope.ts);
+    // re-deriving it in the template would re-run chipStates on every render.
+    expect(CARD_ITEM_SRC).toMatch(/<div class="path-preview">\{\{ picker\.preview \}\}<\/div>/);
+    expect(CARD_ITEM_SRC).not.toMatch(/previewLabel\(\)/);
   });
 
-  it('renders nothing when no chip is hovered', () => {
-    expect(CARD_ITEM_SRC).toMatch(/<div v-if="previewLabel\(\)" class="path-preview">/);
+  it('reserves the preview line so hovering never adds a row', () => {
+    // At rest the line exists (empty) and keeps one line's height; a
+    // `v-if` on it would reflow the whole card on every hover.
+    const block = /\.path-preview\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(block).not.toBeNull();
+    expect(block![1]).toMatch(/min-height:\s*1\.5em/);
+    expect(block![1]).toMatch(/max-height:\s*1\.5em/);
+    expect(block![1]).toMatch(/overflow:\s*hidden/);
+  });
+});
+
+/**
+ * Hover must not resize the card. The chip band reserves a FIXED height (one
+ * source: the `--path-chip-line` arithmetic in `.path-chip-box`), clips what
+ * wraps past it, and no hover/focus state may change a chip's box (weight,
+ * padding or border width) — all three are what caused the pointer moving
+ * across chip rows to reflow the content below the card.
+ */
+describe('CardItem path picker height stability', () => {
+  it('gives the chip box a fixed height from the shared line variable', () => {
+    const block = /\.path-chip-box\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(block).not.toBeNull();
+    expect(block![1]).toMatch(/--path-chip-line:\s*calc\(14px \* 1\.5 \+ 4px \+ 2px\)/);
+    expect(block![1]).toMatch(/height:\s*calc\(2 \* var\(--path-chip-line\) \+ var\(--path-chip-row-gap\)\)/);
+    // The clip/scroll boundary lives on the box, not on the chip row.
+    expect(block![1]).toMatch(/overflow:\s*auto/);
+    expect(block![1]).toMatch(/contain:\s*layout paint/);
+  });
+
+  it('keeps the chip row gap sourced from the box variable', () => {
+    const row = /\.path-chips\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(row).not.toBeNull();
+    expect(row![1]).toMatch(/gap:\s*var\(--path-chip-row-gap\) 0\b/);
+  });
+
+  it('declares the chip line-height the fixed height is computed from', () => {
+    const chip = /\.path-chip\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(chip).not.toBeNull();
+    expect(chip![1]).toMatch(/line-height:\s*1\.5/);
+    expect(chip![1]).toMatch(/font-weight:\s*400/);
+    expect(chip![1]).toMatch(/padding:\s*2px 1px/);
+    expect(chip![1]).toMatch(/border-bottom:\s*2px solid transparent/);
+  });
+
+  it('changes no size-affecting property on the focused chip', () => {
+    const focused = /\.path-chip\.path-chip-focused\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(focused).not.toBeNull();
+    expect(focused![1]).not.toMatch(/font-weight/);
+    expect(focused![1]).not.toMatch(/padding/);
+    expect(focused![1]).not.toMatch(/border(?:-width)?\s*:/);
+  });
+
+  it('clips every chip label to one ellipsised line so a long segment cannot widen the card', () => {
+    const chip = /\.path-chip\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(chip).not.toBeNull();
+    expect(chip![1]).toMatch(/max-width:\s*100%/);
+    expect(chip![1]).toMatch(/white-space:\s*nowrap/);
+    expect(chip![1]).toMatch(/overflow:\s*hidden/);
+    expect(chip![1]).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it('skips layout/paint for chips scrolled out of a collapsed deep row', () => {
+    const deep = /\.path-chips\.is-deep\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(deep).not.toBeNull();
+    expect(deep![1]).toMatch(/content-visibility:\s*auto/);
   });
 });
 
@@ -178,5 +251,87 @@ describe('pathScopeOf', () => {
     expect(pathScopeOf(card)).toBe(SCOPE);
     const other = { cardId: 'c2', query: 'q', kind: 'choice' } as CardPayload;
     expect(pathScopeOf(other)).toBeUndefined();
+  });
+});
+
+// ── Long-list rendering: compactChips ──
+//
+// A path deep enough to wrap far past the reserved chip rows is collapsed to
+// head + `…` + tail, so the browser lays out a bounded number of buttons no
+// matter how many segments the server sent. Identity below the threshold keeps
+// the ordinary card one-chip-per-segment.
+const DEEP: PathScopePayload = {
+  requestedPath: 'D:\\a\\b\\c\\d\\e\\f\\g\\h\\i\\j\\k\\l\\m\\n\\o\\p\\q\\r\\s\\t\\u\\v\\w\\x\\y\\z\\file.txt',
+  tool: 'edit_file',
+  segments: 'abcdefghijklmnopqrstuvwxyz'.split('').map((ch) => ({ label: `${ch}\\`, prefix: `D:\\${ch}` }))
+};
+
+describe('compactChips', () => {
+  it('is the identity for a path at or below the threshold', () => {
+    const chips = chipStates(SCOPE, null);
+    expect(chips.length).toBeLessThanOrEqual(PICKER_DEEP_THRESHOLD);
+    expect(compactChips(chips)).toBe(chips);
+  });
+
+  it('bounds a deep path to head + ellipsis + tail + DENY', () => {
+    const full = chipStates(DEEP, null);
+    expect(full.length).toBeGreaterThan(PICKER_DEEP_THRESHOLD);
+    const compact = compactChips(full);
+    expect(compact.length).toBe(PICKER_HEAD + 1 + 3);
+    expect(compact.length).toBeLessThan(full.length);
+  });
+
+  it('keeps the drive, the collapsing chip and the requested item', () => {
+    const compact = compactChips(chipStates(DEEP, null));
+    expect(compact[0].label).toBe('a\\');
+    expect(compact[2].collapsed).toBe(true);
+    expect(compact[2].label).toMatch(/^… \d+ …$/);
+    // The requested file and its parent stay reachable, so `y` / `yy` on the
+    // tail still answer exactly what they answered on the full row.
+    expect(compact[compact.length - 3].grants).toBe('folder_recursive');
+    expect(compact[compact.length - 2].grants).toBe('file');
+    expect(compact[compact.length - 2].label).toBe('z\\');
+    expect(compact[compact.length - 1].label).toBe('DENY');
+  });
+
+  it('keys every chip uniquely and resolves a click to a real chip', () => {
+    // Two separate contracts: the v-for KEY is unique (`chip.key`), while a
+    // click resolves by `index` — and the `…` deliberately carries the tail
+    // chip's index, so `pickChip`'s exact-index lookup lands on the real chip
+    // and the template's `collapsed` guard keeps the dead entry unclickable.
+    const compact = compactChips(chipStates(DEEP, 3));
+    const keys = compact.map((c) => c.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    const ellipsis = compact.find((c) => c.collapsed);
+    expect(ellipsis?.key).toBe('collapsed');
+    expect(ellipsis?.grants).toBe('none');
+    const firstTail = compact.filter((c) => !c.collapsed).find((c) => c.index === ellipsis!.index);
+    expect(firstTail?.label).toBe('y\\');
+    expect(firstTail?.grants).toBe('folder_recursive');
+  });
+
+  it('keeps the hover chain highlighted through the collapse', () => {
+    // Hovering the requested file still lights the head and the tail chips.
+    const compact = compactChips(chipStates(DEEP, DEEP.segments.length - 1));
+    expect(compact[0].active).toBe(true);
+    expect(compact[compact.length - 2].focused).toBe(true);
+  });
+});
+
+describe('usePickerView', () => {
+  it('derives chips and the preview once per hover index', () => {
+    const hover = ref<number | null>(null);
+    const view = usePickerView(SCOPE, computed(() => hover.value));
+    expect(view.value.preview).toBe('');
+    hover.value = 1;
+    expect(view.value.chips.find((c) => c.focused)?.label).toBe('dev\\');
+    expect(view.value.preview).toBe(scopeHint(chipStates(SCOPE, 1)[1]));
+    hover.value = SCOPE.segments.length;
+    expect(view.value.preview).toBe('');
+  });
+
+  it('is empty for a card without a pathscope payload', () => {
+    const view = usePickerView(undefined, computed(() => null));
+    expect(view.value).toEqual({ chips: [], preview: '', deep: false });
   });
 });

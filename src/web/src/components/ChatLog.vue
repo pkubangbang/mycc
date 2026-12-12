@@ -89,6 +89,20 @@ const capacity = ref(INITIAL_VISIBLE); // x
 const tailBuffer = ref(0); // t
 const trackingTail = ref(true); // pinned to the live tail?
 
+// ── Keep the LIVE tail rendering, let history go lazy ──
+//
+// The collapse window above bounds how many rows EXIST (x + t, up to
+// MAX_VISIBLE). This bounds how many of them the browser LAYS OUT and PAINTS:
+// every row except the newest RECENT_ROWS carries off-screen style containment
+// (see `.chat-msg-row:not(.is-recent)`), so scrolling back through a long
+// history does not re-layout a thousand message components per frame.
+//
+// The live tail is exempt on purpose. Streamed agent output grows the newest
+// row continuously; a skipped subtree (content-visibility) would report a
+// stale box and make the tail-follow / scroll-button / "↑ prev" measurements
+// read the previous frame's geometry.
+const RECENT_ROWS = 8;
+
 // Read the current collapse state as a plain object (for the pure reducer).
 function collapseState(): CollapseState {
   return {
@@ -751,7 +765,10 @@ onMounted(() => {
       :key="messageKey(msg, index)"
       :data-msg-key="messageKey(msg, index)"
       class="chat-msg-row"
-      :class="{ 'is-prev-await-target': prevAwaitTargetKey !== null && prevAwaitTargetKey === messageKey(msg, index) }"
+      :class="{
+        'is-prev-await-target': prevAwaitTargetKey !== null && prevAwaitTargetKey === messageKey(msg, index),
+        'is-recent': index >= visibleMessages.length - RECENT_ROWS
+      }"
     >
       <CardItem v-if="msg.type === 'card' && msg.card" :card="msg.card" />
       <!-- Card row whose payload was lost (server snapshot without card data /
@@ -899,6 +916,20 @@ onMounted(() => {
    geometry getBoundingClientRect needs. */
 .chat-msg-row {
   display: contents;
+}
+/* Chatlog rendering performance: every row OUTSIDE the live tail skips layout
+   and paint until it comes near the viewport. An off-screen row then reports
+   its ESTIMATE (contain-intrinsic-size) instead of a measured box — that is
+   fine for the scroller as a whole, and the one operation that needs a real
+   measurement (loadMore's scroll anchoring) reads an element that is on screen
+   by construction. `contain-intrinsic-size: auto <estimate>` remembers each
+   row's last rendered height, so a row that scrolls back into view does not
+   resize the list. The scroll-margin rule below still applies to the tail
+   (`is-prev-await-target` sits on a recent row), and the skip only ever
+   changes WHEN a box is computed, never the document it produces. */
+.chat-msg-row:not(.is-recent) > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 /* The "↑ prev" jump destination (ChatLog.jumpToPrevAwait). The row whose message
    key the handler stored carries this class, so at most ONE row has it; the

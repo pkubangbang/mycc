@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import type { CardPayload } from '../types';
 import { chatApi } from '../main';
-import { answerForChip, chipStates, pathScopeOf, scopeHint } from '../path-scope';
+import { answerForChip, pathScopeOf, usePickerView } from '../path-scope';
 
 // Cards answered in THIS page lifetime, keyed by stable cardId. Component
 // state (`responded`) dies on remount — and a /history 200 remounts every
@@ -126,24 +126,23 @@ const pathScope = pathScopeOf(props.card);
 // then BLANK — the request sentence above already states the exact same path,
 // so a resting preview would only print it a third time.
 const hoverIndex = ref<number | null>(null);
-
-function chips() {
-  return pathScope ? chipStates(pathScope, hoverIndex.value) : [];
-}
+// The rendered chips, the preview and the overflow flag, derived once per hover
+// change (see usePickerView). CardItem is presentation only: it writes
+// `hoverIndex` and renders `picker`.
+const picker = usePickerView(
+  pathScope,
+  computed(() => hoverIndex.value)
+);
 
 /**
- * The hover hint: what the pointed chip would grant. Empty at rest, and
- * `scopeHint` rather than the prefix — the prefix repeats text already on the
- * chip row, while the hint is the only place the card says the CONSEQUENCE
+ * `picker` is the whole derived view: `picker.chips` is the compact row, and
+ * `picker.preview` is the hover hint — what the pointed chip would GRANT. It is
+ * `scopeHint` rather than the prefix because the prefix repeats text already on
+ * the chip row, while the hint is the only place the card says the CONSEQUENCE
  * ("allows this directory and its subdirectories" / "this file only" / deny).
+ *
+ * Hover (or keyboard focus) selects a chip and lights up its ancestors.
  */
-function previewLabel(): string {
-  if (!pathScope || hoverIndex.value === null) return '';
-  const chip = chips()[hoverIndex.value];
-  return chip ? scopeHint(chip) : '';
-}
-
-/** Hover (or keyboard focus) selects a chip and lights up its ancestors. */
 function focusChip(index: number): void {
   if (responded.value) return;
   hoverIndex.value = index;
@@ -154,8 +153,12 @@ function clearChip(): void {
 }
 
 function pickChip(index: number): void {
-  const state = chips()[index];
+  // The compact row's index is the FULL chip index (see compactChips): look the
+  // chip up in the rendered row, never in the uncompacted list.
+  const state = picker.value.chips.find((c) => c.index === index);
   if (!state) return;
+  // The `…` run is not a choice: a click there must not answer `n`.
+  if (state.collapsed) return;
   // A click queued in the same tick as the latch (Enter/Space auto-repeat) must
   // not send a second answer for an already-answered card.
   if (responded.value) return;
@@ -270,30 +273,43 @@ function pickChip(index: number): void {
            file only; DENY answers `n`. The picker is the whole answer surface:
            there is no free-text path box on this card. -->
       <template v-else-if="card.kind === 'pathscope'">
-        <div class="path-chips" @mouseleave="clearChip">
-          <button
-            v-for="chip in chips()"
-            :key="chip.index"
-            class="path-chip"
-            :class="{
-              'path-chip-active': chip.active,
-              'path-chip-focused': chip.focused,
-              'path-chip-terminal': chip.terminal,
-              'path-chip-deny': chip.grants === 'none'
-            }"
-            :disabled="responded"
-            @mouseenter="focusChip(chip.index)"
-            @focus="focusChip(chip.index)"
-            @blur="clearChip"
-            @click="pickChip(chip.index)"
-          >
-            {{ chip.label }}
-          </button>
+        <!-- The chip box has a FIXED height (a two-row line block with the
+             overflow clipped), so hovering a chip cannot resize the card. The
+             block is also its own scroll container, which is what keeps a
+             pathological path (hundreds of segments) from painting hundreds of
+             buttons into a clipped overflow region. -->
+        <div class="path-chip-box">
+          <div class="path-chips" :class="{ 'is-deep': picker.deep }" @mouseleave="clearChip">
+            <button
+              v-for="chip in picker.chips"
+              :key="chip.key"
+              class="path-chip"
+              :class="{
+                'path-chip-active': chip.active,
+                'path-chip-focused': chip.focused,
+                'path-chip-terminal': chip.terminal,
+                'path-chip-deny': chip.grants === 'none' && !chip.collapsed,
+                'path-chip-collapsed': chip.collapsed
+              }"
+              :disabled="responded"
+              :aria-hidden="chip.collapsed ? 'true' : undefined"
+              :tabindex="chip.collapsed ? -1 : undefined"
+              :title="chip.collapsed ? `${chip.label} 个中间目录已折叠（点击两端可授权）` : undefined"
+              @mouseenter="focusChip(chip.index)"
+              @focus="focusChip(chip.index)"
+              @blur="clearChip"
+              @click="pickChip(chip.index)"
+            >
+              {{ chip.label }}
+            </button>
+          </div>
         </div>
         <!-- Hover-only: says what the pointed chip GRANTS. At rest it is
              empty, because the request sentence above already names the path
-             and the chips already spell it segment by segment. -->
-        <div v-if="previewLabel()" class="path-preview">{{ previewLabel() }}</div>
+             and the chips already spell it segment by segment. The line keeps
+             a reserved min-height so showing/hiding it never reflows the card
+             below. -->
+        <div class="path-preview">{{ picker.preview }}</div>
       </template>
 
       <!-- confirm kind: option buttons + free-text input.
@@ -508,7 +524,28 @@ function pickChip(index: number): void {
    The chips read as ONE path: each keeps the separator the server baked into
    its label, so concatenation alone shows `D:\dev\mycc-test\.mycc\.env`. The
    hovered chain lights up progressively (ancestor = light, focused = strong)
-   so the user sees exactly what a click would grant. */
+   so the user sees exactly what a click would grant.
+
+   HEIGHT IS FIXED. The card's height must not depend on what the pointer is
+   over: `line1` is reserved for the always-present chip box (PICKER_ROWS chip
+   lines) and `line2` for the always-present preview line. Both are
+   single-source numbers here — nothing measures them in JS — and the chip box
+   clips whatever wraps past the reserved rows, so a deep path can never grow
+   the card either. */
+.path-chip-box {
+  --path-chip-line: calc(14px * 1.5 + 4px + 2px);
+  --path-chip-row-gap: 6px;
+  height: calc(2 * var(--path-chip-line) + var(--path-chip-row-gap));
+  /* The box is the overflow boundary of the fixed band: a path longer than the
+     reserved rows is cut here instead of inflating the card. It is also a
+     scroll container, so a deep list stays reachable (wheel / touch), and
+     `contain: layout paint` keeps a re-style of any chip from dirtying layout
+     outside it. */
+  overflow: auto;
+  contain: layout paint;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 .path-chips {
   display: flex;
   flex-wrap: wrap;
@@ -517,16 +554,37 @@ function pickChip(index: number): void {
      chip's label already ends where the next begins (`D:\` `dev\`), so zero
      is what makes the row read as ONE path — and what lets the hover chain
      highlight as a single unbroken strip. */
-  gap: 6px 0;
+  gap: var(--path-chip-row-gap) 0;
+}
+/* Long-list rendering: `picker.deep` (see compactChips) means the row was
+   COLLAPSED — the expanded one would not fit the reserved rows. Skipping layout
+   and paint for the chips scrolled out of the band keeps a path with hundreds of
+   segments as cheap to render as the six chips actually drawn. */
+.path-chips.is-deep {
+  content-visibility: auto;
 }
 .path-chip {
   background: none;
   color: var(--text-secondary);
   border: none;
+  /* A chip is shrinkable and clipped to ONE line: a pathological single
+     segment (`a-very-long-folder-name…`, hundreds of chars) must wrap nothing
+     and widen nothing — the box stays the same width before and after the
+     pointer reaches it. `max-width: 100%` keeps a lone chip inside the row. */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 2px 1px;
   font-size: 14px;
   font-family: inherit;
+  line-height: 1.5;
   cursor: pointer;
+  /* NO layout-affecting state on hover: weight, padding and border width are
+     the same at rest and when focused (the focus ring is a background +
+     underline colour, not a size), so pointing at a chip cannot re-wrap the
+     row or move a neighbour. */
+  font-weight: 400;
   border-bottom: 2px solid transparent;
   transition:
     color 0.12s,
@@ -541,12 +599,13 @@ function pickChip(index: number): void {
   color: var(--accent);
   background: var(--bubble-prompt-hover, rgba(127, 127, 127, 0.12));
 }
-/* The hovered chip itself. */
+/* The hovered chip itself. Colour only — a weight change would re-measure the
+   chip text and could re-wrap the row under the pointer (the card's height is
+   fixed, so that reflow would show as a jump inside the band). */
 .path-chip.path-chip-focused {
   color: var(--accent);
   background: var(--accent-disabled);
   border-bottom-color: var(--accent);
-  font-weight: 600;
 }
 /* The final chip stands for the FILE, not its folder — dashed underline marks
    that a click grants one file instead of a subtree. */
@@ -565,10 +624,27 @@ function pickChip(index: number): void {
   border-radius: 6px;
   border-bottom-width: 1px;
 }
+/* The `…` chip standing for a collapsed run of middle directories (see
+   compactChips). It is NOT an answer: muted, not clickable, and it keeps the
+   path's inline rhythm so the row still reads as one path. */
+.path-chip.path-chip-collapsed {
+  color: var(--text-secondary);
+  opacity: 0.7;
+  cursor: default;
+  padding: 2px 4px;
+  letter-spacing: 1px;
+}
 .path-preview {
   margin-top: 8px;
   font-size: 13px;
+  line-height: 1.5;
   color: var(--text-primary);
   word-break: break-all;
+  /* Line 2 is RESERVED: the line exists at rest (empty) and while hovered, so
+     the pointer moving between chips never adds or removes a row. One line
+     tall and clipped — a long path hint cannot grow the card either. */
+  min-height: 1.5em;
+  max-height: 1.5em;
+  overflow: hidden;
 }
 </style>
