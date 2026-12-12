@@ -81,7 +81,12 @@ describe('installVerboseLog — failure latch (no sync write spin)', () => {
   let logPath: string;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-verbose-'));
+    // REALPATH THE FIXTURE: `installVerboseLog` builds its path from
+    // `process.cwd()`, which the OS reports already-resolved. On macOS
+    // `os.tmpdir()` is `/var/folders/...`, a symlink to `/private/var/...`, so
+    // comparing against the un-resolved mkdtemp path fails on a correct
+    // implementation. Both sides must name the same directory.
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-verbose-')));
     fs.mkdirSync(path.join(tmpDir, '.mycc'), { recursive: true });
     logPath = path.join(tmpDir, '.mycc', `verbose-lead-${FIXED_TS}.log`);
     vi.useFakeTimers({ toFake: ['Date'] });

@@ -73,6 +73,25 @@ function withoutColumns(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
+/** The plain `ps -o args=` read for a pid, with an explicit environment. */
+function plainArgs(pid: number, env: NodeJS.ProcessEnv): string {
+  return execFileSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf-8', env }).trim();
+}
+
+/**
+ * The width a BSD/macOS `ps` truncates to, read from the terminal it inherits
+ * (`process.stdout`). `null` when there is no terminal: with no tty BSD ps
+ * prints the WIDE form regardless of COLUMNS, so no narrow width exists to
+ * reproduce the defect with.
+ *
+ * GNU ps takes its width from COLUMNS instead — callers use that directly and
+ * never reach here.
+ */
+function ttyColumns(): number | null {
+  const columns = process.stdout.columns;
+  return typeof columns === 'number' && columns > 0 ? columns : null;
+}
+
 /** The module whose `ps` argv this suite pins (identity read for stopPeer). */
 const LIFECYCLE_SRC = path.join(process.cwd(), 'scripts', 'mycc-compose', 'lib', 'peers-lifecycle.ts');
 
@@ -133,7 +152,7 @@ describe('runPs — the single ps invocation primitive', () => {
     expect(Number.isFinite(Date.parse(pinned))).toBe(true);
   });
 
-  itPosix('does not truncate the command line to COLUMNS', async () => {
+  itPosix('does not truncate the command line to COLUMNS', async (ctx) => {
     const PADDING = 200; // far beyond COLUMNS=20
     const child = await spawnNamedChild(PADDING);
     try {
@@ -154,11 +173,26 @@ describe('runPs — the single ps invocation primitive', () => {
       // this host is wide enough to keep the name). Without forcing it here
       // the "plain read truncates" premise silently holds-and-passes and the
       // test cannot see a removed `-ww`.
-      const raw = execFileSync('ps', ['-p', String(child.pid), '-o', 'args='], {
-        encoding: 'utf-8',
-        env: { ...process.env, COLUMNS: '20' }
-      }).trim();
-      expect(raw.length).toBeLessThanOrEqual(21);
+      //
+      // The narrow width is PLATFORM-SPECIFIC because the width ps honours is:
+      // GNU ps reads `COLUMNS` from the environment, BSD/macOS ps ignores it
+      // and reads the terminal width (falling back to a default with no tty).
+      // A hard-coded `COLUMNS=20` reproduces the defect on Linux only; on BSD
+      // the premise must be checked, never assumed.
+      const truncated =
+        process.platform === 'linux'
+          ? plainArgs(child.pid, { ...process.env, COLUMNS: '20' })
+          : (() => {
+              const columns = ttyColumns();
+              if (columns === null) return null;
+              return plainArgs(child.pid, { ...process.env, COLUMNS: String(columns) });
+            })();
+      // A host that refuses to truncate at any obtainable width cannot
+      // reproduce the defect; skip with the reason instead of asserting a
+      // premise the host contradicts.
+      if (truncated === null) ctx.skip(`ps does not truncate to a narrow width on ${process.platform}`);
+      const raw = truncated;
+      expect(raw.length).toBeLessThan(PADDING);
       expect(raw).not.toContain('--name grp:owner');
 
       // CONTRACT: the module's reader recovers the full command line even

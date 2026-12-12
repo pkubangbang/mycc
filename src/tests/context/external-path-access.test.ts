@@ -56,8 +56,10 @@ vi.mock('../../engine/ollama.js', () => ({
 }));
 
 /** The tool's target: a file outside the workspace. */
-const REQUESTED = path.join('D:', 'dev', 'mycc-test', '.mycc', '.env');
-const REQUESTED_DIR = path.join('D:', 'dev', 'mycc-test', '.mycc');
+/** The tool's target: a file outside the workspace, under THIS host's root. */
+const HOST_ROOT = path.parse(process.cwd()).root;
+const REQUESTED = path.join(HOST_ROOT, 'dev', 'mycc-test', '.mycc', '.env');
+const REQUESTED_DIR = path.dirname(REQUESTED);
 
 describe('requestExternalPathAccess — decision table', () => {
   let tmpDir: string;
@@ -115,7 +117,7 @@ describe('requestExternalPathAccess — decision table', () => {
   });
 
   it('a typed path that does NOT cover the request denies and names it', async () => {
-    const other = path.join('D:', 'dev', 'other');
+    const other = path.join(HOST_ROOT, 'dev', 'other');
     const result = await answerWith(other);
     expect(result.approved).toBe(false);
     expect(result.reason).toContain('only');
@@ -123,7 +125,7 @@ describe('requestExternalPathAccess — decision table', () => {
   });
 
   it('a SIBLING prefix denies — "mycc-testX" does not contain "mycc-test\\…"', async () => {
-    const sibling = path.join('D:', 'dev', 'mycc-testX');
+    const sibling = path.join(HOST_ROOT, 'dev', 'mycc-testX');
     const result = await answerWith(sibling);
     expect(result.approved).toBe(false);
   });
@@ -139,14 +141,14 @@ describe('requestExternalPathAccess — decision table', () => {
   });
 
   it('the encoded custom answer that misses the request denies', async () => {
-    const result = await answerWith(encodePathScopeAnswer({ scope: 'custom', path: path.join('D:', 'dev', 'other') }));
+    const result = await answerWith(encodePathScopeAnswer({ scope: 'custom', path: path.join(HOST_ROOT, 'dev', 'other') }));
     expect(result.approved).toBe(false);
   });
 
   it('a chip answer grants the PREFIX it names, not the file’s own folder', async () => {
     // Clicking the `mycc-test\` chip promises that subtree; the ask must honour
     // it rather than falling back to `REQUESTED_DIR`'s parent.
-    const chipPath = path.join('D:', 'dev', 'mycc-test');
+    const chipPath = path.join(HOST_ROOT, 'dev', 'mycc-test');
     const result = await answerWith(encodePathScopeAnswer({ scope: 'folder_recursive', path: chipPath }));
     expect(result.approved).toBe(true);
 
