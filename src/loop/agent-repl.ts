@@ -142,7 +142,9 @@ export async function main(): Promise<void> {
         tool: 'card',
         // `text` is the row's plain body — also what a reader that does not
         // understand `card` still sees, so it must be the human question, not a
-        // JSON dump.
+        // JSON dump. A pathscope card's `query` is already the request sentence
+        // (agent-io narrows it before the broadcast, so a row reader and the
+        // browser agree); the terminal-only y/yy/n legend never lived here.
         text: card.query,
         at: new Date().toISOString(),
         card

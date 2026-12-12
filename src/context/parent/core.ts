@@ -17,12 +17,13 @@ import { filetypeinfo } from '../../utils/magic-bytes.js';
 import { formatVisionFramePrompt, VISION_MAX_WIDTH, type VisionFrame } from '../../utils/vision-frame.js';
 import { BaseCore } from '../shared/base-core.js';
 import { evaluateGrant, isPathContained, isPlanModeWritablePath } from '../grant/grant-evaluator.js';
-import { isWebUiUp } from '../../loop/loop-events.js';
+import { tryGetServeHub } from '../../serve/serve-registry.js';
 import { atomicWrite } from '../../utils/atomic-write.js';
 import {
   actionForTool,
   buildPathScopeAsk,
   decodePathScopeAnswer,
+  pathScopeLegend,
   pathScopeQuestion,
   type PathScopeKind,
   type PathScopeAsk
@@ -323,16 +324,34 @@ export class Core extends BaseCore implements CoreModule {
   }
 
   /**
+   * True iff the WebUI can actually ANSWER an ask right now — a running serve
+   * hub with at least one attached browser. Deliberately the same condition
+   * `agentIO.ask` uses to pick its transport: the terminal branch (which
+   * carries the y/yy/n/<path> legend) is the one taken when the card branch is
+   * NOT, so a running hub with no browser must land there.
+   */
+  private static webClientAttached(): boolean {
+    const hub = tryGetServeHub();
+    return !!(hub?.isRunning() && hub.hasWebClient());
+  }
+
+  /**
    * Ask user a question and wait for response
    * In main process: uses agentIO.ask() directly
    * In child process: routes to main via IPC (overridden in ChildCore)
-   * @param query - The question to ask
+   * @param query - The question to ask — the QUESTION ONLY. A surface with its
+   *                own answer controls (the webui card) shows exactly this; the
+   *                terminal appends the shorthand legend its own parser accepts
+   *                (`terminalNote`), so no surface ever displays a token it
+   *                cannot answer or parses the text to decide what to show.
    * @param asker - Name of who is asking (required)
+   * @param options - `terminalNote` is TERMINAL-ONLY display text (the y/yy/n/
+   *                  <path> legend); it never reaches the webui card.
    */
   async question(
     query: string,
     asker: string,
-    options?: { onEsc?: string; onEnter?: string; pathScope?: PathScopeAsk }
+    options?: { onEsc?: string; onEnter?: string; pathScope?: PathScopeAsk; terminalNote?: string }
   ): Promise<AskResult> {
     // Validate query
     if (!query || typeof query !== 'string') {
@@ -369,18 +388,39 @@ export class Core extends BaseCore implements CoreModule {
     // pending. The asker name is not part of the card — the dashed
     // '--------------------' separator brief below stays a terminal-only
     // visual divider, which is why the serve branch skips it.
-    if (isWebUiUp()) {
+    // In serve (webui) mode the ask routes through agentIO.ask's serve
+    // branch, where it is a BLOCKING card (`askViaCard`): the loop stops
+    // until the card is answered, and the composer is locked while it is
+    // pending. The asker name is not part of the card — the dashed
+    // '--------------------' separator brief below stays a terminal-only
+    // visual divider, which is why the serve branch skips it.
+    //
+    // The browser-presence answer is passed DOWN as the transport decision
+    // instead of being re-derived inside ask(): ask() also evaluates this
+    // predicate, and asking the hub twice would let a disconnect in between
+    // move the ask to the terminal — which, on this path, carries the legend
+    // only when the caller knows it took the terminal branch.
+    const webClientAttached = Core.webClientAttached();
+    if (webClientAttached) {
       const answer = await agentIO.ask(query, {
         onEsc: options?.onEsc,
         onEnter: options?.onEnter,
-        pathScope: options?.pathScope
+        pathScope: options?.pathScope,
+        forceTerminal: !webClientAttached
       });
       return { question: query, answer, reason: '', source: 'user' };
     }
 
-    // Terminal mode: display who is asking, then the query (via agentIO.ask)
+    // The terminal shows the question followed by its OWN answer legend; the
+    // card receives the question alone (the legend is display text for a
+    // keyboard, not part of what the user is being asked).
+    const terminalQuery = options?.terminalNote ? `${query}\n${options.terminalNote}` : query;
     this.brief('info', 'question', '--------------------', `${asker} has a question`);
-    const answer = await agentIO.ask(query, { onEsc: options?.onEsc, onEnter: options?.onEnter });
+    const answer = await agentIO.ask(terminalQuery, {
+      onEsc: options?.onEsc,
+      onEnter: options?.onEnter,
+      forceTerminal: !webClientAttached
+    });
     return { question: query, answer, reason: '', source: 'user' };
   }
 
@@ -870,22 +910,18 @@ export class Core extends BaseCore implements CoreModule {
       return { approved: true, resolvedPath: requestedPath };
     }
 
-    // Build the grant prompt
-    const dirName = path.dirname(requestedPath);
-    const fileName = path.basename(requestedPath);
+    // The QUESTION is the ask's own sentence; the shorthand legend is the
+    // TERMINAL's answer surface (`terminalNote`) — its parser accepts exactly
+    // those tokens. The webui card receives the question alone and renders
+    // chips instead, so it never shows an answer it cannot accept.
     const action = this.externalAction(tool);
-    const prompt =
-      `${pathScopeQuestion(action, requestedPath)}\n` +
-      `  y  = allow ${fileName} only\n` +
-      `  yy = allow ${dirName}${path.sep} and all subdirectories\n` +
-      `  n  = deny\n` +
-      `  <path> = allow that path and everything inside it`;
+    const prompt = pathScopeQuestion(action, requestedPath);
+    const terminalNote = pathScopeLegend(requestedPath, path.sep);
 
-    // The webui card carries the same ask as DATA (clickable path chips), so
-    // its labels stay plain while the terminal keeps the explanatory lines.
     const { answer: response } = await this.question(prompt, 'lead', {
       onEsc: 'n',
-      pathScope: buildPathScopeAsk(tool, requestedPath, path.sep)
+      pathScope: buildPathScopeAsk(tool, requestedPath, path.sep),
+      terminalNote
     });
     const answer = response.trim();
 
@@ -936,7 +972,8 @@ export class Core extends BaseCore implements CoreModule {
     if (typed?.scope === 'folder_recursive' && typed.path !== undefined && typed.path.trim() === '') {
       return { approved: false, resolvedPath: requestedPath, reason: 'Access denied by user' };
     }
-    const folderTarget = typed?.scope === 'folder_recursive' && typed.path ? path.resolve(typed.path) : dirName;
+    const folderTarget =
+      typed?.scope === 'folder_recursive' && typed.path ? path.resolve(typed.path) : path.dirname(requestedPath);
     // The prefix travels FROM THE CLIENT (card chip / typed path / hostile
     // page), so it is validated like the custom branch above: a prefix that
     // does not contain the requested file promises less than it grants and is

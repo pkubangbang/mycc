@@ -16,6 +16,14 @@
  * still accepted as a shorthand; only an ABANDONED card's answer (a plain
  * sentence) fails to decode, which is exactly the intent: it must never be
  * mistaken for a user verdict.
+ *
+ * ── The ask is a QUESTION; the legend is a SURFACE artefact ──
+ * {@link pathScopeQuestion} returns the question alone ("mycc wants to edit the
+ * file at …"). The `y`/`yy`/`n`/`<path>` shorthand legend is printed by the
+ * TERMINAL, because the terminal user answers by typing those tokens. A surface
+ * with its own answer controls (the webui card: one chip per path segment plus
+ * DENY) shows the question and nothing else. No surface ever parses the
+ * question to decide what to display — the ask's `mode` decides that.
  */
 
 /** What a path-scope answer grants. */
@@ -156,13 +164,32 @@ export function buildPathScopeAsk(tool: string, requestedPath: string, sep = '/'
 }
 
 /**
- * The human sentence shown above the chips. `action` is a verb phrase
- * (`edit`, `read`, `write`) so one card serves read_file / write_file /
- * edit_file without pretending a read is a write.
+ * The QUESTION, and only the question. `action` is a verb phrase (`edit`,
+ * `read`, `write`) so one card serves read_file / write_file / edit_file
+ * without pretending a read is a write.
+ *
+ * The terminal appends its own answer legend (see {@link pathScopeLegend});
+ * a surface with its own
+ * answer controls (the webui card) shows this sentence alone.
  */
 export function pathScopeQuestion(action: string, requestedPath: string): string {
+  return `mycc wants to ${action} the file at "${requestedPath}".`;
+}
+
+/**
+ * The answer legend the TERMINAL prints under a pathscope question. Every token
+ * here is one the terminal's own parser accepts (`parsePathScopeShorthand`), so
+ * the legend can never advertise an answer the surface cannot take.
+ */
+export function pathScopeLegend(requestedPath: string, sep = '/'): string {
+  const segments = splitPathSegments(requestedPath, sep);
+  const fileName = segments.length > 0 ? (segments[segments.length - 1].label ?? '') : '';
+  const dirName = requestedPath.replace(/[\\/][^\\/]*$/, '');
   return (
-    `mycc wants to ${action} the file at "${requestedPath}".\n` + `Approve by selecting the path to allow, or deny:`
+    `  y  = allow ${fileName} only\n` +
+    `  yy = allow ${dirName}${sep} and all subdirectories\n` +
+    `  n  = deny\n` +
+    `  <path> = allow that path and everything inside it`
   );
 }
 

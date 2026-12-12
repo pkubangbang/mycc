@@ -41,6 +41,7 @@ function logSteeringWipe(reason: string): void {
 }
 import { tryGetServeHub, type ServeHubLike } from './serve-registry.js';
 import { agentIO } from '../loop/agent-io.js';
+import { toAskSpec, toCardWire } from '../loop/ask-spec.js';
 import { tryDisplayWrapUp } from '../loop/esc-wrap-up.js';
 import { ServeDetachedExitError } from './serve-errors.js';
 import { shouldDaemon } from '../config.js';
@@ -200,16 +201,18 @@ export class WebInputProvider implements InputProvider {
     // renders an inline clickable Yes/No next to the bubble (CardItem.vue)
     // and keeps the regular input box enabled.
     const cardId = `retry-${Date.now()}`;
-    hub.broadcastCard({
-      type: 'card',
-      cardId,
-      query: 'Retry?',
-      kind: 'confirm',
-      options: [
-        { label: 'Yes', value: 'y' },
-        { label: 'No', value: 'n' }
-      ]
-    });
+    // Built by the ask wire's ONE source (`toCardWire`) like every other card:
+    // a retry prompt is a confirm ask with a Yes/No choice pair, so deriving it
+    // here keeps its shape identical to a lead-side ask card.
+    hub.broadcastCard(
+      toCardWire(
+        toAskSpec('Retry the failed request?', {
+          onEnter: 'y',
+          onEsc: 'n'
+        }),
+        cardId
+      )
+    );
     const answer = await hub.waitForCardResponse(cardId, { askCard: true });
 
     if (!hub.isRunning()) {

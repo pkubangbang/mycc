@@ -30,7 +30,8 @@
  *    then treats the body as the whole truth.
  */
 import { stripAnsi } from './serve-utils.js';
-import type { LogEntry } from './serve-types.js';
+import type { CardMessage, LogEntry } from './serve-types.js';
+import { isAskKind } from '../loop/question-center.js';
 import { readTranscript, type DisplayNote, type TranscriptRecord } from '../loop/triologue/transcript.js';
 
 /** Map a journal role onto the chat row's `type`. */
@@ -198,26 +199,21 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
   // the card contract and survive a reload. Rebuilt field-by-field, never spread:
   // the file is untrusted input, so a stray extra key must not reach the client.
   if (record.type === 'card' && record.card) {
-    const card = record.card as {
-      cardId?: string;
-      query?: string;
-      kind?: string;
-      options?: NonNullable<LogEntry['card']>['options'];
-      initialContent?: string;
-      placeholder?: string;
-      pathscope?: NonNullable<LogEntry['card']>['pathscope'];
-    };
+    const card = record.card as Partial<CardMessage>;
     row.type = 'card';
     row.card = {
       type: 'card',
       cardId: card.cardId ?? '',
       query: card.query ?? '',
-      kind: (card.kind ?? 'input') as never,
+      // An unknown kind from a hand-edited journal degrades to a plain input
+      // card: the client renders `query` as text and offers the free-text box,
+      // which is the only control that needs no declared choices.
+      kind: isAskKind(card.kind) ? card.kind : 'input',
       ...(card.options !== undefined ? { options: card.options } : {}),
       ...(card.initialContent !== undefined ? { initialContent: card.initialContent } : {}),
       ...(card.placeholder !== undefined ? { placeholder: card.placeholder } : {}),
       ...(projectPathScope(card.pathscope) !== undefined ? { pathscope: projectPathScope(card.pathscope) } : {})
-    } as LogEntry['card'];
+    };
   }
   return stamp(row);
 }

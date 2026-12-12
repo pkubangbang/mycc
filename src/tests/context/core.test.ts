@@ -7,7 +7,6 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
 import { Core } from '../../context/parent/core.js';
-import { isWebUiUp, setWebUiUp } from '../../loop/loop-events.js';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -18,6 +17,7 @@ vi.mock('../../loop/agent-io.js', () => ({
     log: vi.fn(),
     error: vi.fn(),
     warn: vi.fn(),
+    brief: vi.fn(),
     ask: vi.fn()
   }
 }));
@@ -40,6 +40,17 @@ vi.mock('../../engine/ollama.js', () => ({
 }));
 vi.mock('../../engine/chat-helpers.js', () => ({
   retryWithBackoff: vi.fn(async (fn: any) => fn())
+}));
+
+// Mock the serve hub registry: `Core.question()` asks it whether a WebUI client
+// can answer an ask right now (`isRunning()` + `hasWebClient()`), which decides
+// between the browser card and the terminal prompt with its legend.
+const hubState = vi.hoisted(() => ({ running: false, clients: 0 }));
+vi.mock('../../serve/serve-registry.js', () => ({
+  tryGetServeHub: () => ({
+    isRunning: () => hubState.running,
+    hasWebClient: () => hubState.clients > 0
+  })
 }));
 
 // Mock config
@@ -70,6 +81,7 @@ vi.mock('../../context/child/ipc-helpers.js', () => ({
 // Import ChildCore AFTER mocking ipc-helpers
 import { ChildCore } from '../../context/child/core.js';
 import { ipc } from '../../context/child/ipc-helpers.js';
+import { agentIO } from '../../loop/agent-io.js';
 
 // ============================================================================
 // Parent Core Tests - Mode System
@@ -106,30 +118,53 @@ describe('Core (Parent) - Mode System', () => {
     });
   });
 
-  describe('Serve State (loop-events holder)', () => {
-    // The serve layer owns a single process-wide boolean in
-    // src/loop/loop-events.ts (setWebUiUp/isWebUiUp). Core no longer keeps a
-    // copy: readers ask the holder directly, so there is nothing on Core to
-    // round-trip through a signal. These tests pin the holder's semantics that
-    // replace the retired `serve_state` event.
-    it('should start with the WebUI reported down', () => {
-      expect(isWebUiUp()).toBe(false);
+  describe('Serve State (ask transport gate)', () => {
+    // The serve layer owns a single process-wide "WebUI up" flag in
+    // src/loop/loop-events.ts. Core no longer reads it directly: what decides
+    // the ask transport is whether a browser can ANSWER right now — a running
+    // hub with an attached client — because that is exactly the condition
+    // agentIO.ask uses before it broadcasts a card.
+    afterEach(() => {
+      hubState.running = false;
+      hubState.clients = 0;
+      (agentIO.ask as unknown as ReturnType<typeof vi.fn>).mockReset();
     });
 
-    it('should flip true on setWebUiUp(true), false on setWebUiUp(false)', () => {
-      setWebUiUp(true);
-      expect(isWebUiUp()).toBe(true);
-      setWebUiUp(false);
-      expect(isWebUiUp()).toBe(false);
+    it('should report no attached client while the hub is down', () => {
+      expect(Core['webClientAttached']()).toBe(false);
     });
 
-    it('should stay true across a restart (a recycle is not a stop)', () => {
-      // restartServe() calls stop(true) → start() internally, re-setting the
-      // flag to true at the end; the loop must never observe a "down" blip.
-      setWebUiUp(true);
-      setWebUiUp(false); // stop() inside restartServe
-      setWebUiUp(true); // restartServe() re-set on the same port
-      expect(isWebUiUp()).toBe(true);
+    it('should report no attached client while the hub runs with no browser', () => {
+      hubState.running = true;
+      expect(Core['webClientAttached']()).toBe(false);
+    });
+
+    it('should report an attached client once a browser connects', () => {
+      hubState.running = true;
+      hubState.clients = 1;
+      expect(Core['webClientAttached']()).toBe(true);
+    });
+
+    it('should ask the browser (no terminal legend) when a client is attached', async () => {
+      hubState.running = true;
+      hubState.clients = 1;
+      (agentIO.ask as unknown as ReturnType<typeof vi.fn>).mockResolvedValue('y');
+
+      await core.question('Allow?', 'tester', { terminalNote: 'y = allow' });
+
+      const sent = (agentIO.ask as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(sent).toBe('Allow?');
+    });
+
+    it('should keep the terminal legend when serve runs but no browser is attached', async () => {
+      hubState.running = true;
+      hubState.clients = 0;
+      (agentIO.ask as unknown as ReturnType<typeof vi.fn>).mockResolvedValue('y');
+
+      await core.question('Allow?', 'tester', { terminalNote: 'y = allow only\nn = deny' });
+
+      const sent = (agentIO.ask as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      expect(sent).toBe('Allow?\ny = allow only\nn = deny');
     });
   });
 

@@ -11,8 +11,10 @@
  *  - the hint line names what the selection would allow.
  */
 import { describe, it, expect } from 'vite-plus/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { CardPayload, PathScopePayload } from '../../web/src/types';
-import { answerForChip, chipStates, pathScopeOf, previewPath, scopeHint } from '../../web/src/path-scope';
+import { answerForChip, chipStates, pathScopeOf, scopeHint } from '../../web/src/path-scope';
 import { decodePathScopeAnswer } from '../../loop/path-scope-ask';
 
 const SCOPE: PathScopePayload = {
@@ -33,6 +35,16 @@ describe('chipStates', () => {
     expect(chips.map((c) => c.label)).toEqual(['D:\\', 'dev\\', 'mycc-test\\', '.mycc\\', '.env', 'DENY']);
   });
 
+  it('keeps DENY last so the row can pin it to the right edge', () => {
+    const chips = chipStates(SCOPE, null);
+    const deny = chips[chips.length - 1];
+    // The stylesheet right-aligns the row's final chip (`margin-left: auto`);
+    // moving DENY anywhere else would silently right-align a grant segment.
+    expect(deny.grants).toBe('none');
+    expect(chips.slice(0, -1).every((c) => c.grants !== 'none')).toBe(true);
+    expect(deny.index).toBe(SCOPE.segments.length);
+  });
+
   it('highlights the hovered chip and its ancestors only', () => {
     const chips = chipStates(SCOPE, 1);
     expect(chips.map((c) => c.active)).toEqual([true, true, false, false, false, false]);
@@ -48,17 +60,6 @@ describe('chipStates', () => {
 
   it('highlights nothing when no chip is hovered', () => {
     expect(chipStates(SCOPE, null).every((c) => !c.active)).toBe(true);
-  });
-});
-
-describe('previewPath', () => {
-  it('previews the hovered prefix, not the full requested path', () => {
-    expect(previewPath(SCOPE, 1)).toBe('D:\\dev');
-    expect(previewPath(SCOPE, 3)).toBe('D:\\dev\\mycc-test\\.mycc');
-  });
-
-  it('falls back to the full requested path when nothing is hovered', () => {
-    expect(previewPath(SCOPE, null)).toBe(SCOPE.requestedPath);
   });
 });
 
@@ -83,7 +84,9 @@ describe('answers', () => {
     const chips = chipStates(SCOPE, null);
     expect(scopeHint(chips[1])).toContain('D:\\dev');
     expect(scopeHint(chips[4])).toContain(SCOPE.requestedPath);
-    expect(scopeHint(chips[5])).toContain('拒绝');
+    // DENY says nothing: the button already reads DENY, and a resting hint
+    // would only repeat it under the row.
+    expect(scopeHint(chips[5])).toBe('');
   });
 });
 
@@ -112,24 +115,60 @@ describe('picker ↔ server codec agreement', () => {
 });
 
 /**
- * What CardItem.vue draws in its query line. It is `v-if="kind !== 'pathscope'"`,
- * so a pathscope card shows NO query: the ask's prose is the terminal's
- * (requested path + y/yy/n shorthand legend), and the chip row already states
- * every scope the picker accepts.
+ * What CardItem.vue draws in its query line: `card.query` for EVERY kind,
+ * pathscope included. The chip row states the scopes; the query states the
+ * request ("mycc wants to edit the file at …"), which no chip can say.
+ *
+ * Asserted against the SFC SOURCE, not a mirror of the template: a local
+ * `return card.query` helper passes even when the template re-adds a
+ * `v-if="kind !== 'pathscope'"` guard.
  */
-function visibleQuery(card: CardPayload): string {
-  return card.kind === 'pathscope' ? '' : card.query;
-}
+const CARD_ITEM_SRC = readFileSync(resolve(__dirname, '../../web/src/components/CardItem.vue'), 'utf8');
 
 describe('CardItem query line', () => {
-  it('is hidden on a pathscope card — the chips carry the ask', () => {
-    const card = { cardId: 'c1', query: 'mycc wants to read the file at "D:\\\\x"', kind: 'pathscope' } as CardPayload;
-    expect(visibleQuery(card)).toBe('');
+  it('is drawn on a pathscope card — the request sentence is the title', () => {
+    expect(CARD_ITEM_SRC).toMatch(/<div class="card-query">\{\{ card\.query \}\}<\/div>/);
+    expect(CARD_ITEM_SRC).not.toMatch(/v-if="[^"]*card\.kind[^"]*pathscope/);
+  });
+
+  it('right-aligns the DENY chip, which is the last chip of the row', () => {
+    // The row's final chip carries the right push; DENY's trailing position is
+    // what makes that rule land on the refusal instead of a grant segment.
+    expect(CARD_ITEM_SRC).toMatch(/\.path-chip\.path-chip-deny\s*\{[^}]*margin-left:\s*auto/);
+  });
+
+  it('keeps the chip row a single unbroken strip at rest', () => {
+    // A non-zero COLUMN gap would insert spacing between `D:\` and `dev\` and
+    // break the hover chain into separate pills; only the row gap may be set.
+    const row = /\.path-chips\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
+    expect(row).not.toBeNull();
+    expect(row![1]).toMatch(/gap:\s*6px 0\b/);
   });
 
   it('is drawn for every other card kind', () => {
-    const card = { cardId: 'c2', query: 'Save tmux session? [y/N]', kind: 'choice' } as CardPayload;
-    expect(visibleQuery(card)).toBe('Save tmux session? [y/N]');
+    // The same unguarded `<div class="card-query">` serves every kind, so the
+    // source assertion above covers choice/confirm/input/notice as well.
+    expect((CARD_ITEM_SRC.match(/class="card-query"/g) ?? []).length).toBe(1);
+  });
+});
+
+/**
+ * The hover line under the chip row. It states the CONSEQUENCE of the pointed
+ * chip (`scopeHint`), not its prefix — the prefix is already spelled by the
+ * chips themselves, so repeating it makes the card say the same path twice.
+ * It renders only while a chip is hovered: at rest the request sentence above
+ * already names the path.
+ */
+describe('CardItem hover preview', () => {
+  it('labels the hovered chip with its scope hint, not its prefix', () => {
+    const fn = /function previewLabel\(\)[^}]*\}/.exec(CARD_ITEM_SRC);
+    expect(fn).not.toBeNull();
+    expect(fn![0]).toMatch(/scopeHint\(/);
+    expect(fn![0]).toMatch(/hoverIndex\.value === null/);
+  });
+
+  it('renders nothing when no chip is hovered', () => {
+    expect(CARD_ITEM_SRC).toMatch(/<div v-if="previewLabel\(\)" class="path-preview">/);
   });
 });
 

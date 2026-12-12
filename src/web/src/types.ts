@@ -3,6 +3,9 @@
  */
 
 import type { CrossroadCardWire } from '../../loop/crossroad-card';
+import type { AskWire } from '../../loop/ask-spec';
+import type { AskKind } from '../../loop/question-center';
+import type { PathScopeAsk } from '../../loop/path-scope-ask';
 
 export type MessageType =
   | 'user'
@@ -355,22 +358,17 @@ export interface InstanceIdentity {
   bootToken: string | null;
 }
 
-/** One clickable chip of the requested path (pathscope cards). */
-export interface PathScopeSegment {
-  /** Chip text, e.g. `D:\`, `dev\`, `.env`. */
-  label: string;
-  /** The absolute path this chip grants (its own path, not the leaf). */
-  prefix: string;
-  /** True on the final chip, which stands for the file itself. */
-  terminal?: boolean;
-}
+/**
+ * One clickable chip of the requested path (pathscope cards).
+ *
+ * The wire shape is the one the ask itself carries — a chip is a segment of
+ * `PathScopeAsk.segments` (src/loop/path-scope-ask.ts), never a parallel
+ * description of it.
+ */
+export type PathScopeSegment = PathScopeAsk['segments'][number];
 
 /** The external-path permission ask, carried as data on a `pathscope` card. */
-export interface PathScopePayload {
-  requestedPath: string;
-  tool: string;
-  segments: PathScopeSegment[];
-}
+export type PathScopePayload = PathScopeAsk;
 
 /** A single option in a choice/confirm card. */
 export interface CardOption {
@@ -383,16 +381,15 @@ export interface CardOption {
   isDefault?: boolean;
 }
 
-/** How an interactive card renders (mirrors the server's CardMessage.kind). */
-export type CardKind = 'input' | 'confirm' | 'choice' | 'notice' | 'pathscope';
+/** How an interactive card renders — the ask's own mode, not a UI invention. */
+export type CardKind = AskKind;
 
-/** Payload for an interactive card (type === 'card'). Rendered by CardItem.vue. */
-export interface CardPayload {
-  cardId: string;
-  query: string;
-  kind: CardKind;
-  options?: CardOption[];
-  initialContent?: string;
-  placeholder?: string;
-  pathscope?: PathScopePayload;
-}
+/**
+ * Payload for an interactive card (type === 'card'). Rendered by CardItem.vue.
+ *
+ * DERIVED from the wire type the backend produces (`AskWire`, src/loop/ask-spec.ts):
+ * dropping the discriminant and keeping the rest. A field added to the ask or
+ * the card wire therefore appears here without a second edit, and a card field
+ * the backend does not send cannot be read here at all.
+ */
+export type CardPayload = Omit<AskWire, 'type'>;

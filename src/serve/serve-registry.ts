@@ -124,7 +124,13 @@ export interface ServeHubLike {
   isInputBlocked(): boolean;
 
   // ── card bridge ──
-  broadcastCard(card: unknown): void;
+  /**
+   * Send one ask card to every client. Typed with the CARD CONTRACT, not
+   * `unknown`: `ask-spec.ts` builds the wire, and this signature is what makes
+   * a field dropped or added there break at compile time instead of silently on
+   * one surface (a missing `kind` used to be a runtime bug, not a type error).
+   */
+  broadcastCard(card: CardMessage): void;
   /**
    * Wait for a card's answer. `askCard` registers the id as a LEAD-SIDE ASK
    * (agent-io's blocking ask card) so `abortAskCards()` can cancel it on an

@@ -57,10 +57,10 @@ export interface PendingQuestion {
 }
 
 /**
- * How a lead-side ask's answer surface renders it. Derived by
- * agent-io.ts's `classifyAsk` from the same grammar the terminal LineEditor
- * honours, so the webui blocking card offers the same buttons the terminal
- * would accept (no divergence between the two surfaces):
+ * How a lead-side ask's answer surface renders it. Declared at the ask's
+ * SOURCE by `toAskSpec` (src/loop/ask-spec.ts) from the same grammar the
+ * terminal LineEditor honours, so the webui blocking card offers the same
+ * buttons the terminal would accept (no divergence between the two surfaces):
  * - `input`   — free text only.
  * - `confirm` — one button for `options.onEnter` (Enter-to-continue).
  * - `choice`  — one button per trailing `[a/B/c]` token (uppercase = default).
@@ -75,12 +75,61 @@ export interface PendingQuestion {
  */
 export type AskKind = 'input' | 'confirm' | 'choice' | 'notice' | 'pathscope';
 
+/**
+ * Runtime guard for {@link AskKind}.
+ *
+ * A card read back from the journal is untrusted input: `kind` selects which
+ * answer controls a surface renders, so a hand-edited or legacy record must not
+ * reach a component as an unhandled mode. The guard keeps the list of kinds in
+ * one place — adding a kind here (and to the union) is the whole change.
+ */
+export function isAskKind(value: unknown): value is AskKind {
+  return value === 'input' || value === 'confirm' || value === 'choice' || value === 'notice' || value === 'pathscope';
+}
+
 /** One selectable answer on a `choice`/`confirm`/`notice` ask. */
 export interface AskChoice {
   label: string;
   value: string;
   /** True for the bracket's uppercase token (the Enter/default answer). */
   isDefault?: boolean;
+}
+
+/**
+ * ONE ask, as every surface receives it.
+ *
+ * `question` is the complete sentence the user is being asked — no legend, no
+ * terminal shorthand, nothing a surface has to strip. `mode` says HOW the ask
+ * is answered, which is what selects the answer controls:
+ *
+ *  - `free`      a textarea (`input`);
+ *  - `confirm`   Continue / Cancel;
+ *  - `choice`    one button per `choices` token;
+ *  - `notice`    a single OK;
+ *  - `pathscope` the nested path picker (`pathScope` payload).
+ *
+ * A surface renders `question` verbatim and adds only what ITS OWN answer
+ * controls need. The terminal additionally prints the `y`/`yy`/`n`/`<path>`
+ * legend because the terminal user answers by TYPING those tokens; the webui
+ * card shows the chips instead and therefore prints no legend. Neither side
+ * parses the question text to decide what to show.
+ */
+export interface AskSpec {
+  /** The question, exactly as both surfaces display it. */
+  question: string;
+  mode: AskKind;
+  /** `choice` / `confirm` / `notice`: the selectable answers. */
+  choices?: AskChoice[];
+  /** `pathscope`: the structured permission ask behind the chips. */
+  pathScope?: import('./path-scope-ask.js').PathScopeAsk;
+  /** Enter's default answer, where the surface offers one. */
+  onEnter?: string;
+  /** ESC's default answer (the safe/deny value in auto mode). */
+  onEsc?: string;
+  /** Pre-filled text of the answer box. */
+  initialContent?: string;
+  /** Placeholder of the answer box. */
+  placeholder?: string;
 }
 
 /** The queue plus its version — the unit of client adoption. */

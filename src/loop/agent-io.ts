@@ -17,7 +17,8 @@ import { getToolColor } from '../utils/tool-colors.js';
 import { slashRegistry } from '../slashes/index.js';
 import { tryGetServeHub, onServeHubReady, type ServeHubLike } from '../serve/serve-registry.js';
 import { ServeDetachedExitError } from '../serve/serve-errors.js';
-import type { AskKind, AskChoice } from './question-center.js';
+import { toAskSpec, toCardWire } from './ask-spec.js';
+import type { AskSpec } from './question-center.js';
 import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
 import type { DisplayNote } from './triologue/transcript.js';
@@ -128,7 +129,11 @@ export interface AskOptions {
   onEsc?: string;
   /** Value to resolve with when Enter pressed on empty input. If not set, returns ''. */
   onEnter?: string;
-  /** Force the terminal LineEditor even while the WebUI server is running. */
+  /** Force the terminal LineEditor even while the WebUI server is running.
+   *  `Core.question()` sets it from the SAME browser-presence predicate
+   *  `ask()` would evaluate, so the transport is decided ONCE by the caller
+   *  that also owns the terminal legend — a browser that disconnects in the
+   *  meantime cannot move the ask from the card to a legend-less prompt. */
   forceTerminal?: boolean;
   /** Id of a queued teammate question this terminal prompt is currently answering. */
   questionId?: number;
@@ -140,8 +145,7 @@ export interface AskOptions {
    *  onEnter or '' as usual); it only changes the webui card kind. */
   notice?: boolean;
   /** External-path permission ask: renders as a `pathscope` card carrying the
-   *  requested path split into clickable chips (see path-scope-ask.ts). The
-   *  caller keeps its own prompt text for the terminal path and for replay. */
+   *  requested path split into clickable chips (see path-scope-ask.ts). */
   pathScope?: PathScopeAsk;
 }
 
@@ -152,11 +156,11 @@ export interface AskOptions {
  * default token, or undefined if the query has no such bracket or no
  * uppercase (default-marked) token.
  *
- * This mirrors the serve-mode card classification logic in ask() so that the
- * terminal path honors the same Enter-on-empty convention: when the user
- * presses Enter on an empty input, the question resolves to the bracket's
- * default rather than a bare '' - keeping terminal and serve behavior in
- * sync and removing the need for every caller to patch its own "empty
+ * This mirrors the bracket convention `ask-spec.ts` uses for a card's default
+ * choice so that the terminal path honors the same Enter-on-empty rule: when
+ * the user presses Enter on an empty input, the question resolves to the
+ * bracket's default rather than a bare '' - keeping terminal and serve behavior
+ * in sync and removing the need for every caller to patch its own "empty
  * means default" check (the bug that caused git_commit's "User responded:
  * "" when Enter meant No").
  *
@@ -175,66 +179,6 @@ function parseBracketDefault(query: string): string | undefined {
     }
   }
   return undefined;
-}
-
-/**
- * Classify an ask for the webui answer surface, mirroring the terminal's own
- * acceptance rules so both surfaces offer the same answers.
- *
- * Precedence: `notice` (an instruction + one OK button, answer normally '')
- * beats a trailing bracket (button per token) beats a bare `onEnter` (a
- * single Continue button) beats free text. Whether an empty answer is
- * acceptable is the surface's rule, not this classifier's: the dock reads
- * `onEnter === ''` (QuestionDock.vue) and the card renders per `kind`.
- */
-function classifyAsk(
-  query: string,
-  options?: { onEnter?: string; onEsc?: string; notice?: boolean; pathScope?: PathScopeAsk }
-): { kind: AskKind; choices?: AskChoice[] } {
-  const labelFor = (tok: string): string => {
-    const lower = tok.toLowerCase();
-    if (lower === 'y') return 'Yes';
-    if (lower === 'n') return 'No';
-    if (lower === 'q') return 'Quit';
-    return tok;
-  };
-
-  if (options?.pathScope) {
-    return {
-      kind: 'pathscope',
-      choices: [{ label: 'Deny', value: 'n', isDefault: true }]
-    };
-  }
-
-  if (options?.notice) {
-    return {
-      kind: 'notice',
-      choices: [{ label: 'OK', value: options.onEnter ?? '', isDefault: true }]
-    };
-  }
-
-  const querySansMarker = query.replace(/\s*>\s*$/, '');
-  const bracketMatch = querySansMarker.match(/\[([^\]]+)\]$/);
-  if (bracketMatch) {
-    const choices = bracketMatch[1].split('/').map((tok) => ({
-      label: labelFor(tok),
-      value: tok.toLowerCase(),
-      isDefault: tok !== tok.toLowerCase()
-    }));
-    return { kind: 'choice', choices };
-  }
-
-  if (options?.onEnter !== undefined) {
-    return {
-      kind: 'confirm',
-      choices: [
-        { label: 'Continue', value: options.onEnter, isDefault: true },
-        { label: 'Cancel', value: options.onEsc ?? '' }
-      ]
-    };
-  }
-
-  return { kind: 'input' };
 }
 
 /**
@@ -1031,20 +975,13 @@ class AgentIO {
    * card must not be mistaken for a user "No". A headless daemon exits rather
    * than hanging on a card nobody can see.
    */
-  private async askViaCard(hub: ServeHubLike, query: string, options?: AskOptions): Promise<string> {
-    const classified = classifyAsk(query, options);
+  private async askViaCard(hub: ServeHubLike, spec: AskSpec): Promise<string> {
+    // The spec is built by `ask()` so the card and the transport decision are
+    // projections of the SAME read; this method only delivers it.
     this.askCardPending = true;
     try {
       const cardId = `ask-${Date.now()}-${++this.askCardSeq}`;
-      hub.broadcastCard({
-        type: 'card',
-        cardId,
-        query,
-        kind: classified.kind,
-        options: classified.choices,
-        initialContent: options?.initialContent,
-        pathscope: options?.pathScope
-      });
+      hub.broadcastCard(toCardWire(spec, cardId));
       const answer = await hub.waitForCardResponse(cardId, { askCard: true });
       if (!hub.isRunning()) {
         // A restart in progress keeps the same resolver alive on the same
@@ -1088,6 +1025,12 @@ class AgentIO {
     // client state.
     const hub = tryGetServeHub();
 
+    // The card is built HERE, before the transport is chosen, and then CARRIED
+    // into the card branch. Building it inside `askViaCard` would let a second
+    // `toAskSpec` run after the caller had already picked a branch, and the two
+    // reads of the same query could disagree.
+    const spec = toAskSpec(query, options);
+
     // Webui transport: a BLOCKING card. A lead-side ask stops the loop, so it
     // must look like a stop — it never rides the browsable question dock
     // (docs/question-dock-prototype.md §3.4: teammate questions go to the
@@ -1095,10 +1038,10 @@ class AgentIO {
     // the card is outstanding, exactly like the Retry confirm.
     //
     // Broadcasting to zero clients would strand this await forever, so the
-    // card path requires a live attached browser; forceTerminal pins a prior
-    // prompt-stage transport decision across a browser-connect race.
+    // card path requires a live attached browser; forceTerminal pins the
+    // transport the CALLER already decided on (see AskOptions.forceTerminal).
     if (!options?.forceTerminal && hub?.isRunning() && hub.hasWebClient()) {
-      return this.askViaCard(hub, query, options);
+      return this.askViaCard(hub, spec);
     }
 
     const useAsPrompt = options?.useAsPrompt ?? false;

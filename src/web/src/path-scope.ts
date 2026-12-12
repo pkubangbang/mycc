@@ -6,14 +6,27 @@
  * mounting a component.
  *
  * Semantics (the whole picker in three lines):
- *  - hovering/focusing chip i highlights chips 0..i and previews prefix[i] —
- *    hovering `dev\` under `D:\` shows "D:\dev";
+ *  - hovering/focusing chip i highlights chips 0..i and shows what chip i
+ *    would GRANT ({@link scopeHint}) — the row itself already spells the path;
  *  - clicking chip i (i < last) grants prefix[i] AND everything under it (`yy`);
  *  - clicking the LAST chip grants that file only (`y`).
  *
  * The answer is the single string the server decodes (src/loop/path-scope-ask.ts):
  * `{"scope":"folder_recursive"|"file"}` for chips, `{"scope":"custom","path":…}`
  * for a typed path, and the bare `n` the classifier gives the DENY button.
+ *
+ * ── Row layout (the order is part of the contract) ──
+ * DENY is the LAST chip ({@link chipStates} pushes it after the segments) and
+ * the stylesheet pins that last chip to the right edge (`margin-left: auto`),
+ * mirroring the terminal ask, whose `n = deny` line closes the legend:
+ *
+ *   ┌──────────────────────────────────────────────────────────┐
+ *   │ D:\  dev\  mycc-test\  .mycc\  .env                  DENY │
+ *   └──────────────────────────────────────────────────────────┘
+ *    └────────── grant segments (y / yy) ──────────┘      └ n ┘
+ *
+ * Reordering the chips would silently right-align a GRANT segment, so the
+ * trailing position is asserted in path-scope-picker.test.ts.
  */
 import type { CardPayload, PathScopePayload, PathScopeSegment } from './types';
 
@@ -29,7 +42,7 @@ export interface ChipState {
   active: boolean;
   /** True for the chip being hovered/focused (the strongest highlight). */
   focused: boolean;
-  /** What clicking grants: a file for DENY, a folder subtree otherwise. */
+  /** What clicking grants: a folder subtree, the last chip's file, or nothing for DENY. */
   grants: 'file' | 'folder_recursive' | 'none';
 }
 
@@ -77,16 +90,6 @@ export function chipStates(scope: PathScopePayload, hoverIndex: number | null): 
   return states;
 }
 
-/**
- * The live preview shown while hovering: the full path the click would grant.
- * `prefix` is already the cumulative absolute path of the chip (see
- * splitPathSegments on the server), so `D:\` → `dev\` reads `D:\dev`.
- */
-export function previewPath(scope: PathScopePayload, hoverIndex: number | null): string {
-  if (hoverIndex === null || hoverIndex < 0 || hoverIndex >= scope.segments.length) return scope.requestedPath;
-  return scope.segments[hoverIndex].prefix;
-}
-
 /** The answer string for clicking a chip (`n` for DENY). */
 export function answerForChip(state: ChipState): string {
   if (state.grants === 'none') return 'n';
@@ -99,9 +102,9 @@ export function answerForChip(state: ChipState): string {
   return JSON.stringify({ scope: 'file' });
 }
 
-/** The hint line under the chip row. */
+/** The hint line under the chip row. Empty for DENY: the button already says it. */
 export function scopeHint(state: ChipState): string {
-  if (state.grants === 'none') return '拒绝，不允许访问该文件';
+  if (state.grants === 'none') return '';
   if (state.grants === 'file') return `仅允许这一文件：${state.prefix}`;
   return `允许该目录及其所有子目录：${state.prefix}`;
 }

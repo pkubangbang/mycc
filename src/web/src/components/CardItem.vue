@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import type { CardPayload } from '../types';
 import { chatApi } from '../main';
-import { answerForChip, chipStates, pathScopeOf, previewPath } from '../path-scope';
+import { answerForChip, chipStates, pathScopeOf, scopeHint } from '../path-scope';
 
 // Cards answered in THIS page lifetime, keyed by stable cardId. Component
 // state (`responded`) dies on remount — and a /history 200 remounts every
@@ -122,16 +122,25 @@ function onReasonKeydown(event: KeyboardEvent): void {
 // The picker is the ONLY way to answer: there is no free-text path box, so the
 // browser card offers strictly fewer choices than the CLI prompt.
 const pathScope = pathScopeOf(props.card);
-// Null when nothing is hovered/focused: no chip is highlighted and the preview
-// shows the full requested path.
+// Null when nothing is hovered/focused: no chip is highlighted. The preview is
+// then BLANK — the request sentence above already states the exact same path,
+// so a resting preview would only print it a third time.
 const hoverIndex = ref<number | null>(null);
 
 function chips() {
   return pathScope ? chipStates(pathScope, hoverIndex.value) : [];
 }
 
+/**
+ * The hover hint: what the pointed chip would grant. Empty at rest, and
+ * `scopeHint` rather than the prefix — the prefix repeats text already on the
+ * chip row, while the hint is the only place the card says the CONSEQUENCE
+ * ("allows this directory and its subdirectories" / "this file only" / deny).
+ */
 function previewLabel(): string {
-  return pathScope ? previewPath(pathScope, hoverIndex.value) : '';
+  if (!pathScope || hoverIndex.value === null) return '';
+  const chip = chips()[hoverIndex.value];
+  return chip ? scopeHint(chip) : '';
 }
 
 /** Hover (or keyboard focus) selects a chip and lights up its ancestors. */
@@ -160,12 +169,11 @@ function pickChip(index: number): void {
 <template>
   <div class="card-row">
     <div class="card-bubble" :class="{ responded }">
-      <!-- The query line is OMITTED on a pathscope card: its text is the
-           terminal's ask (the requested path plus the y/yy/n shorthand
-           legend), and the chip row below already states both the requested
-           path and every grant scope. Drawing it here repeated the same path
-           twice and advertised shorthands the picker does not accept. -->
-      <div v-if="card.kind !== 'pathscope'" class="card-query">{{ card.query }}</div>
+      <!-- Every kind keeps its request sentence, pathscope included: the query
+           is the ONLY line that says who wants to touch what, and the server
+           sends the pathscope card a sentence the picker can honour (no y/yy/n
+           legend — the chips ARE those choices). -->
+      <div class="card-query">{{ card.query }}</div>
 
       <!-- input kind: textarea + submit -->
       <template v-if="card.kind === 'input'">
@@ -271,8 +279,7 @@ function pickChip(index: number): void {
               'path-chip-active': chip.active,
               'path-chip-focused': chip.focused,
               'path-chip-terminal': chip.terminal,
-              'path-chip-deny': chip.grants === 'none',
-              'path-chip-default': chip.grants === 'none'
+              'path-chip-deny': chip.grants === 'none'
             }"
             :disabled="responded"
             @mouseenter="focusChip(chip.index)"
@@ -283,7 +290,10 @@ function pickChip(index: number): void {
             {{ chip.label }}
           </button>
         </div>
-        <div class="path-preview">{{ previewLabel() }}</div>
+        <!-- Hover-only: says what the pointed chip GRANTS. At rest it is
+             empty, because the request sentence above already names the path
+             and the chips already spell it segment by segment. -->
+        <div v-if="previewLabel()" class="path-preview">{{ previewLabel() }}</div>
       </template>
 
       <!-- confirm kind: option buttons + free-text input.
@@ -503,7 +513,11 @@ function pickChip(index: number): void {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0;
+  /* Row gap separates the wrapped rows; the COLUMN gap is 0 because every
+     chip's label already ends where the next begins (`D:\` `dev\`), so zero
+     is what makes the row read as ONE path — and what lets the hover chain
+     highlight as a single unbroken strip. */
+  gap: 6px 0;
 }
 .path-chip {
   background: none;
@@ -540,15 +554,16 @@ function pickChip(index: number): void {
   border-bottom-style: dashed;
 }
 .path-chip.path-chip-deny {
-  margin-left: 10px;
+  /* DENY closes the row: `margin-left: auto` pins it to the RIGHT edge of the
+     chip line regardless of how many path segments wrap onto it, so the
+     refusal never sits mid-row next to a segment the user meant to grant.
+     A plain outlined button (not `card-option-default`) — DENY is a choice,
+     not a recommended default. */
+  margin-left: auto;
   padding: 2px 10px;
   border: 1px solid var(--bubble-prompt-border);
   border-radius: 6px;
   border-bottom-width: 1px;
-}
-.path-chip.path-chip-deny.path-chip-default {
-  border-color: var(--accent);
-  font-weight: 600;
 }
 .path-preview {
   margin-top: 8px;

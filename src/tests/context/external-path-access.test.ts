@@ -37,6 +37,7 @@ vi.mock('../../loop/agent-io.js', async () => {
       error: vi.fn(),
       warn: vi.fn(),
       verbose: vi.fn(),
+      brief: vi.fn(),
       ask: (...args: unknown[]) => askMock(...args)
     }
   };

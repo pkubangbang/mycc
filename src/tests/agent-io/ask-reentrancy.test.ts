@@ -209,4 +209,43 @@ describe('ask() re-entrancy guard', () => {
 
     expect(io.askResolver).toBeNull();
   });
+
+  it('broadcasts a serve card built from the AskSpec (question + declared kind)', async () => {
+    const broadcastCard = vi.fn();
+    let settle: ((value: string | null) => void) | null = null;
+    tryGetServeHub.mockReturnValue({
+      isRunning: () => true,
+      hasWebClient: () => true,
+      broadcastCard,
+      waitForCardResponse: (_id: string, opts: { askCard?: boolean }): Promise<string | null> => {
+        expect(opts).toEqual({ askCard: true });
+        return new Promise<string | null>((resolve) => {
+          settle = resolve;
+        });
+      }
+    } as never);
+
+    // The ask IS the question now: no legend is glued on, because the terminal
+    // prints it from the card's `kind` and the browser renders chips instead.
+    const question = 'mycc wants to edit the file at "D:\\\\x".';
+    const pending = agentIO.ask(question, {
+      onEsc: 'n',
+      pathScope: {
+        requestedPath: 'D:\\\\x',
+        tool: 'edit_file',
+        segments: [{ label: 'D:\\\\', prefix: 'D:\\\\' }, { label: 'x', prefix: 'D:\\\\x', terminal: true }]
+      }
+    });
+
+    // The card MUST keep its kind: CardItem branches on it, and a missing kind
+    // degrades the pathscope card to an unanswerable plain input.
+    expect(broadcastCard).toHaveBeenCalledTimes(1);
+    const card = broadcastCard.mock.calls[0][0] as { kind: string; query: string; pathscope?: unknown };
+    expect(card.kind).toBe('pathscope');
+    expect(card.pathscope).toBeDefined();
+    expect(card.query).toBe(question);
+
+    settle!('n');
+    await expect(pending).resolves.toBe('n');
+  });
 });
