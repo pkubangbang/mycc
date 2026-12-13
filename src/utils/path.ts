@@ -65,6 +65,37 @@ export function isInsideWorkspace(resolved: string, workdir: string): boolean {
 }
 
 /**
+ * A `read_file` continuation anchor: `<path>::<line>` with a 1-based line.
+ *
+ * The greedy `.*` prefix makes the match split on the LAST `::`, so a Windows
+ * drive letter (`d:\dir\f.ts`) or a file whose name itself contains `::` still
+ * parses correctly. The 1–9 digit cap keeps an overflowing line number from
+ * being accepted. The anchor is read_file's own OUTPUT (a presentation of an
+ * unread remainder), never a filesystem identity: it is stripped here before
+ * the path reaches resolvePath / path grants.
+ */
+const READ_ANCHOR_RE = /^(.*)::(\d{1,9})$/;
+
+/**
+ * Split a read continuation anchor into its filesystem path and start line.
+ *
+ * A string that is not an anchor is returned unchanged with `startLine: 1`,
+ * so callers can apply this unconditionally.
+ */
+export function splitReadAnchor(rawPath: string): { path: string; startLine: number } {
+  const m = READ_ANCHOR_RE.exec(rawPath);
+  if (!m) return { path: rawPath, startLine: 1 };
+  const startLine = Number(m[2]);
+  if (m[1].length === 0 || startLine < 1) return { path: rawPath, startLine: 1 };
+  return { path: m[1], startLine };
+}
+
+/** Render the anchor a truncated `read_file` result appends for continuation. */
+export function formatReadAnchor(rawPath: string, line: number): string {
+  return `${rawPath}::${line}`;
+}
+
+/**
  * Equality test for two directory paths, tolerant of the differences the OS
  * itself ignores.
  *

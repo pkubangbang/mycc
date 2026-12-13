@@ -8,6 +8,7 @@ import * as path from 'path';
 import { readTool } from '../../tools/read.js';
 
 import type { AgentContext } from '../../types.js';
+import { splitReadAnchor, formatReadAnchor } from '../../utils/path.js';
 import { createMockContext, createTempDir, removeTempDir, runTool, testSignal } from './test-utils.js';
 describe('readTool', () => {
   let tempDir: string;
@@ -197,6 +198,212 @@ describe('readTool', () => {
     expect(readTool.name).toBe('read_file');
     expect(readTool.scope).toEqual(['main', 'child']);
     expect(readTool.input_schema.required).toContain('path');
+  });
+
+  // ── continuation anchor: `path::line` ──
+
+  /** A file whose line N is `lineN`, long enough to force a line-limit read. */
+  function writeNumberedFile(name: string, lineCount: number): string {
+    const file = path.join(tempDir, name);
+    const body = Array.from({ length: lineCount }, (_, i) => `line${i + 1}`).join('\n');
+    fs.writeFileSync(file, body);
+    return file;
+  }
+
+  it('should emit a continuation anchor when the line limit truncates', async () => {
+    writeNumberedFile('big.txt', 1200);
+
+    const result = await runTool(readTool, ctx, { path: 'big.txt' }, testSignal);
+
+    // 1200 lines, default cap 1000 → the 1001st line is the unread remainder.
+    expect(result).toContain('Lines: 1000/1200');
+    expect(result).toContain('200 more lines not shown');
+    expect(result).toContain('big.txt::1001');
+    // The anchor is on its own line so a copy-paste yields a clean path.
+    expect(result.split('\n')).toContain('big.txt::1001');
+  });
+
+  it('should read from a continuation anchor for the remainder', async () => {
+    writeNumberedFile('big.txt', 1200);
+
+    const result = await runTool(readTool, ctx, { path: 'big.txt::1001' }, testSignal);
+
+    // Only the tail is returned, and the header names the range it covers.
+    expect(result).toContain('line1001');
+    expect(result).toContain('line1200');
+    expect(result).not.toContain('line1000\n');
+    expect(result).toContain('Lines: 1001-1200/1200');
+    // Reaching EOF emits no further anchor.
+    expect(result).not.toContain('big.txt::1201');
+    expect(result).not.toContain('more lines not shown');
+  });
+
+  it('should chain anchors so a continuation is itself continuable', async () => {
+    writeNumberedFile('big.txt', 2500);
+
+    const first = await runTool(readTool, ctx, { path: 'big.txt' }, testSignal);
+    expect(first).toContain('big.txt::1001');
+
+    const second = await runTool(readTool, ctx, { path: 'big.txt::1001' }, testSignal);
+    expect(second).toContain('line1001');
+    expect(second).toContain('Lines: 1001-2000/2500');
+    expect(second).toContain('big.txt::2001');
+
+    const third = await runTool(readTool, ctx, { path: 'big.txt::2001' }, testSignal);
+    expect(third).toContain('line2500');
+    expect(third).toContain('Lines: 2001-2500/2500');
+  });
+
+  it('should apply limit from the anchor start line', async () => {
+    writeNumberedFile('big.txt', 10);
+
+    const result = await runTool(readTool, ctx, { path: 'big.txt::3', limit: 2 }, testSignal);
+
+    expect(result).toContain('line3');
+    expect(result).toContain('line4');
+    expect(result).not.toContain('line1\n');
+    expect(result).not.toContain('line2\n');
+    expect(result).not.toContain('line5');
+    expect(result).toContain('Lines: 3-4/10');
+    expect(result).toContain('big.txt::5');
+  });
+
+  it('should round-trip an anchor through a subdirectory path', async () => {
+    const subdir = path.join(tempDir, 'subdir');
+    fs.mkdirSync(subdir);
+    fs.writeFileSync(path.join(subdir, 'nested.txt'), 'a\nb\nc\nd');
+
+    const result = await runTool(readTool, ctx, { path: 'subdir/nested.txt::2' }, testSignal);
+
+    expect(result).toContain('File: subdir/nested.txt');
+    expect(result).toContain('Lines: 2-4/4');
+    expect(result).not.toContain('\nb\nb');
+  });
+
+  it('should report an anchor past the end of the file instead of an empty body', async () => {
+    writeNumberedFile('short.txt', 5);
+
+    const result = await runTool(readTool, ctx, { path: 'short.txt::99' }, testSignal);
+
+    expect(result).toContain('No content at line 99');
+    expect(result).toContain('short.txt has only 5 lines');
+    expect(result).not.toContain('::100');
+  });
+
+  it('should not emit an anchor for a complete read', async () => {
+    fs.writeFileSync(path.join(tempDir, 'small.txt'), 'one\ntwo');
+
+    const result = await runTool(readTool, ctx, { path: 'small.txt' }, testSignal);
+
+    expect(result).toContain('one\ntwo');
+    expect(result).not.toContain('small.txt::');
+    expect(result).toContain('Lines: 2');
+  });
+
+  it('should emit a continuation anchor when the char limit truncates', async () => {
+    const previous = process.env.TOKEN_THRESHOLD;
+    process.env.TOKEN_THRESHOLD = '100'; // char limit = 50 chars
+    try {
+      const file = path.join(tempDir, 'chars.txt');
+      fs.writeFileSync(file, Array.from({ length: 40 }, (_, i) => `row${i + 1}`).join('\n'));
+
+      const result = await runTool(readTool, ctx, { path: 'chars.txt' }, testSignal);
+
+      expect(result).toContain('more chars not shown');
+      // The anchor resumes at the first line not fully shown.
+      expect(result).toMatch(/chars\.txt::\d+/);
+      expect(result).toContain('by passing this anchor');
+    } finally {
+      if (previous === undefined) delete process.env.TOKEN_THRESHOLD;
+      else process.env.TOKEN_THRESHOLD = previous;
+    }
+  });
+
+  it('should treat a non-numeric :: suffix as part of the file path', async () => {
+    // A literal `::` is not expressible in a Windows name (NTFS rejects `:`),
+    // so the parse-level contract is pinned by the splitReadAnchor cases below;
+    // here we only assert the handler reads a normal file whose path ends in a
+    // non-numeric `::`-free suffix without inventing an anchor.
+    fs.writeFileSync(path.join(tempDir, 'normal.txt'), 'literal content');
+
+    const result = await runTool(readTool, ctx, { path: 'normal.txt' }, testSignal);
+
+    expect(result).toContain('literal content');
+    expect(result).toContain('File: normal.txt');
+    expect(result).not.toContain('normal.txt::');
+  });
+
+  it('should keep the security guard on the stripped path', async () => {
+    // The anchor must not smuggle a traversal past requestExternalPathAccess.
+    const result = await runTool(readTool, ctx, { path: '../../../etc/passwd::5' }, testSignal);
+
+    expect(result).toContain('Error: Path escapes workspace');
+  });
+
+  describe('splitReadAnchor / formatReadAnchor', () => {
+    it('should return a plain path unchanged', () => {
+      expect(splitReadAnchor('src/tools/bash.ts')).toEqual({ path: 'src/tools/bash.ts', startLine: 1 });
+      expect(splitReadAnchor('')).toEqual({ path: '', startLine: 1 });
+    });
+
+    it('should split a relative anchor', () => {
+      expect(splitReadAnchor('README.md::20')).toEqual({ path: 'README.md', startLine: 20 });
+    });
+
+    it('should split an absolute Windows anchor on the last ::', () => {
+      expect(splitReadAnchor('d:\\dev\\mycc\\README.md::120')).toEqual({
+        path: 'd:\\dev\\mycc\\README.md',
+        startLine: 120
+      });
+    });
+
+    it('should split on the last :: when the name itself contains ::', () => {
+      expect(splitReadAnchor('weird::name.txt::7')).toEqual({ path: 'weird::name.txt', startLine: 7 });
+    });
+
+    it('should ignore a non-numeric suffix', () => {
+      expect(splitReadAnchor('a::b')).toEqual({ path: 'a::b', startLine: 1 });
+      expect(splitReadAnchor('a::b12')).toEqual({ path: 'a::b12', startLine: 1 });
+    });
+
+    it('should ignore a zero or empty-base anchor', () => {
+      expect(splitReadAnchor('a.txt::0')).toEqual({ path: 'a.txt::0', startLine: 1 });
+      expect(splitReadAnchor('::12')).toEqual({ path: '::12', startLine: 1 });
+    });
+
+    it('should format and re-split symmetrically', () => {
+      const anchor = formatReadAnchor('src/tools/read.ts', 1001);
+      expect(anchor).toBe('src/tools/read.ts::1001');
+      expect(splitReadAnchor(anchor)).toEqual({ path: 'src/tools/read.ts', startLine: 1001 });
+    });
+  });
+
+  it('should pass the start-line offset as the brief detail argument', async () => {
+    writeNumberedFile('big.txt', 1200);
+    const brief = ctx.core.brief as unknown as ReturnType<typeof vi.fn>;
+    brief.mockClear();
+
+    await runTool(readTool, ctx, { path: 'big.txt::1001' }, testSignal);
+
+    // The 4th argument is the greyed detail after the tool tag:
+    //   [read] big.txt (text) from line 1001
+    const readCall = brief.mock.calls.find((c) => c[1] === 'read' && String(c[2]).includes('big.txt'));
+    expect(readCall).toBeDefined();
+    expect(readCall![2]).toBe('big.txt (text)');
+    expect(readCall![3]).toBe('from line 1001');
+  });
+
+  it('should pass no detail argument for a first-page read', async () => {
+    fs.writeFileSync(path.join(tempDir, 'small.txt'), 'one\ntwo');
+    const brief = ctx.core.brief as unknown as ReturnType<typeof vi.fn>;
+    brief.mockClear();
+
+    await runTool(readTool, ctx, { path: 'small.txt' }, testSignal);
+
+    const readCall = brief.mock.calls.find((c) => c[1] === 'read' && String(c[2]).includes('small.txt'));
+    expect(readCall).toBeDefined();
+    expect(readCall![2]).toBe('small.txt (text)');
+    expect(readCall![3]).toBeUndefined();
   });
 
   // ── pure read: no handler intercepts special file types ──

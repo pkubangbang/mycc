@@ -101,6 +101,7 @@ interface ToolDefinition {
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | path | string | yes | File path relative to workspace root |
+| limit | number | no | Max lines to return (default and hard cap: 1000) |
 
 **Behavior**:
 - Detects file type (text vs binary); binary files return a description with size

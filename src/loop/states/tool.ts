@@ -15,6 +15,7 @@ import { isVerbose } from '../../config.js';
 import { loopEvents } from '../loop-events.js';
 import { stampBriefResult } from '../triologue/recap-note.js';
 import { isCancellation } from '../cancellation.js';
+import { splitReadAnchor } from '../../utils/path.js';
 
 // Tools that are purely exploratory (information gathering)
 const EXPLORATION_TOOLS = new Set([
@@ -202,8 +203,11 @@ export async function handleTool(env: MachineEnv, turn: TurnVars, chat: ChatData
               : (toolCall.function.arguments as Record<string, unknown>);
           const readPath = readArgs?.path;
           if (readPath && typeof readPath === 'string') {
+            // A `path::line` continuation anchor names the same file as its base
+            // path, so remember the base — downstream lookups resolve real files.
+            const basePath = splitReadAnchor(readPath).path;
             const list = (turn.lastReadFiles ??= []);
-            if (!list.includes(readPath) && list.length < MAX_READ_FILES_TRACKED) list.push(readPath);
+            if (!list.includes(basePath) && list.length < MAX_READ_FILES_TRACKED) list.push(basePath);
           }
         } catch {
           // Swallow — read-path capture is best-effort.
