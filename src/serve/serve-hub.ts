@@ -23,6 +23,7 @@ import { setResultCallback } from '../utils/letter-box.js';
 import { sendToParent } from '../utils/parent-ipc.js';
 import { getSteeringManager, joinSteeringNotes, type SteeringNote } from '../loop/steering-manager.js';
 import { getQuestionCenter } from '../loop/question-center.js';
+import { getChatFlow } from '../loop/chat-flow.js';
 import { setWebUiUp } from '../loop/loop-events.js';
 import { isWrapUpInFlight } from '../loop/wrap-up-state.js';
 import type { LogEntry, FileUploadEntry, CardMessage, SteeringDeliveredInput } from './serve-types.js';
@@ -105,6 +106,8 @@ export class ServeHub implements HubHandler, ServeHubLike {
   private unsubscribeSteering: (() => void) | null = null;
   /** QuestionDock observer unsubscribe token (see subscribeQuestions). */
   private unsubscribeQuestions: (() => void) | null = null;
+  /** Chat-flow observer unsubscribe token (see subscribeChatFlow). */
+  private unsubscribeChatFlow: (() => void) | null = null;
 
   // ── Queues + diagnostics (see serve-queues.ts) ──
   // The upload queue gets a LAZY view of `messageLog` (never the array itself):
@@ -117,7 +120,6 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   // ── Message log for reconnect replay ──
   private messageLog: LogEntry[] = [];
-  private static readonly MAX_LOG_SIZE = 1000;
 
   // ── Durable history source ──
   private transcriptPath: string | null = null;
@@ -457,9 +459,28 @@ export class ServeHub implements HubHandler, ServeHubLike {
     });
   }
 
+  /**
+   * Broadcast the append-only chat-flow log (events + decisions) to every
+   * client as one snapshot, so the webui renders question cards with their
+   * decisions inline. Emission is intrinsic to mutation (ChatFlow.onChange).
+   */
+  private subscribeChatFlow(): void {
+    this.unsubscribeChatFlow = getChatFlow().onChange((snap) => {
+      if (!this.isRunning()) return;
+      this.clients.broadcastBespoke('chat-flow', {
+        events: snap.events,
+        decisions: snap.decisions,
+        lastEventSeq: snap.lastEventSeq,
+        lastDecisionSeq: snap.lastDecisionSeq
+      });
+    });
+  }
+
   private unsubscribeSteeringObserver(): void {
     this.unsubscribeSteering?.();
     this.unsubscribeSteering = null;
+    this.unsubscribeChatFlow?.();
+    this.unsubscribeChatFlow = null;
   }
 
   private rewireOutputMirroringCallback(): void {
@@ -492,8 +513,13 @@ export class ServeHub implements HubHandler, ServeHubLike {
       resetFileUploads: () => this.resetFileUploads(),
       subscribeSteering: () => this.subscribeSteering(),
       subscribeQuestions: () => this.subscribeQuestions(),
+      subscribeChatFlow: () => this.subscribeChatFlow(),
       unsubscribeSteering: () => this.unsubscribeSteeringObserver(),
       unsubscribeQuestions: () => this.unsubscribeQuestionsObserver(),
+      unsubscribeChatFlow: () => {
+        this.unsubscribeChatFlow?.();
+        this.unsubscribeChatFlow = null;
+      },
       rewireOutputMirroring: () => this.rewireOutputMirroringCallback(),
       publishWebUiUp: () => this.publishWebUiUp(),
       log: (msg) => this.log(msg),
@@ -538,6 +564,24 @@ export class ServeHub implements HubHandler, ServeHubLike {
           type: 'question-state',
           questionRevision: questions.revision,
           questions: questions.questions
+        })
+      );
+    } catch {
+      /* ignore */
+    }
+    // Chat-flow decisions are part of the pulled connect state, not only the
+    // live push: a reconnecting/reloaded client adopts the whole decision log
+    // here (the client's chat-flow branch merges by questionId), so a card
+    // remounted after a collapse/scroll or a reconnect still shows its answer.
+    const flow = getChatFlow().snapshot();
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'chat-flow',
+          events: flow.events,
+          decisions: flow.decisions,
+          lastEventSeq: flow.lastEventSeq,
+          lastDecisionSeq: flow.lastDecisionSeq
         })
       );
     } catch {
@@ -707,16 +751,14 @@ export class ServeHub implements HubHandler, ServeHubLike {
       placeholder: card.placeholder,
       pathscope: card.pathscope ? sanitizePathScope(card.pathscope) : undefined
     };
-    const entry: LogEntry = { type: 'card', content: cleanCard.query, timestamp: Date.now() };
-    (entry as LogEntry & { card?: CardMessage }).card = cleanCard;
-    this.messageLog.push(entry);
-    if (this.messageLog.length > ServeHub.MAX_LOG_SIZE) {
-      this.messageLog.shift();
-    }
-    // JOURNAL the card as a note carrying its payload: without it a pending
-    // card had a live frame and NO replay — the page refreshed, the widget
-    // disappeared, and waitForCardResponse stayed blocked on a question the
-    // browser could no longer show.
+    // JOURNAL the card as a note carrying its payload: the transcript is the
+    // ONE durable store for a card — without it a pending card had a live
+    // frame and NO replay (a refresh dropped the widget while
+    // waitForCardResponse stayed blocked). The card is deliberately NOT also
+    // pushed to the seq-less serve-lifetime messageLog: selectHistoryPayload
+    // prepends those rows ahead of journaled rows on every /history response,
+    // so after a refresh the stale messageLog copy rendered at the very top,
+    // above the user bubble it followed (the card-order drift).
     this.journalCard(cleanCard);
     // SEND the flat payload — ONLY as the no-journal fallback. The card reaches
     // the client by EXACTLY ONE of two channels: the journaled row (carrying
@@ -732,8 +774,9 @@ export class ServeHub implements HubHandler, ServeHubLike {
 
   /**
    * Journal a card as a durable display note. A no-op when no writer is bound
-   * (teammate workers, tests), because the messageLog copy still serves that
-   * path — and a journal failure must never stop the card reaching the client.
+   * (teammate workers, tests), because the flat WS send in broadcastCard still
+   * serves that path — and a journal failure must never stop the card reaching
+   * the client.
    */
   private journalCard(card: CardMessage): void {
     if (!this.cardJournal) return;
