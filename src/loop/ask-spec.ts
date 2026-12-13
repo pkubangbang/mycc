@@ -121,6 +121,9 @@ export function toAskSpec(query: string, options?: AskSpecOptions): AskSpec {
 export interface AskWire {
   type: 'card';
   cardId: string;
+  /** Chat-flow questionId this card answers, so the webui can pair the card
+   *  with its decision (keyed by questionId in the chat-flow log). */
+  questionId?: string;
   query: string;
   kind: AskKind;
   options?: AskChoice[];
@@ -134,10 +137,11 @@ export interface AskWire {
  * single source both the live broadcast and the /history replay use, so a card
  * can never carry a legend on one path and not the other.
  */
-export function toCardWire(spec: AskSpec, cardId: string): AskWire {
+export function toCardWire(spec: AskSpec, cardId: string, questionId?: string): AskWire {
   return {
     type: 'card',
     cardId,
+    ...(questionId !== undefined ? { questionId } : {}),
     query: spec.question,
     kind: spec.mode,
     ...(spec.choices !== undefined ? { options: spec.choices } : {}),

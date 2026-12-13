@@ -62,9 +62,28 @@ export function wsDataToText(data: RawData): string {
   return data.toString('utf8');
 }
 
+/**
+ * Grace timers for the last-client abort, keyed by host. A page REFRESH
+ * momentarily drops every client and reconnects within a second or two —
+ * aborting the pending ask card on that transient gap auto-rejects a
+ * question the reloaded page was about to answer. The abort is therefore
+ * delayed; a reconnect (onWsConnection) cancels the pending timer.
+ */
+const lastClientAbortTimers = new WeakMap<WsEventHost, ReturnType<typeof setTimeout>>();
+
+/** Grace period before the last-client disconnect aborts ask cards. */
+const ASK_CARD_ABORT_GRACE_MS = 2000;
+
 /** A browser connected: register it and sync its state. */
 export function onWsConnection(host: WsEventHost, ws: WebSocket): void {
   host.clients.add(ws);
+  // A reload reconnects quickly: cancel the pending last-client abort so a
+  // refresh never auto-rejects the very card the reloaded page will show.
+  const pending = lastClientAbortTimers.get(host);
+  if (pending !== undefined) {
+    clearTimeout(pending);
+    lastClientAbortTimers.delete(host);
+  }
   host.replayConnectionState(ws);
   ws.on('message', (data) => {
     const text = wsDataToText(data);
@@ -104,7 +123,15 @@ export function onWsClose(host: WsEventHost, ws: WebSocket): void {
   if (host.clients.size === 0) {
     // No browser can answer a lead-side ask card now — cancel it so the tool
     // awaiting the card receives its "no answer" verdict instead of hanging.
-    host.abortAskCards();
+    // A page refresh momentarily drops every client and reconnects within a
+    // second: delay the abort past that grace window so a reload does NOT
+    // auto-reject the card the reloaded page is about to render and answer.
+    // A reconnect cancels the timer (see onWsConnection).
+    const timer = setTimeout(() => {
+      lastClientAbortTimers.delete(host);
+      if (host.isRunning() && host.clients.size === 0) host.abortAskCards();
+    }, ASK_CARD_ABORT_GRACE_MS);
+    lastClientAbortTimers.set(host, timer);
   }
 }
 

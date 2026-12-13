@@ -19,6 +19,7 @@ import { tryGetServeHub, onServeHubReady, type ServeHubLike } from '../serve/ser
 import { ServeDetachedExitError } from '../serve/serve-errors.js';
 import { toAskSpec, toCardWire } from './ask-spec.js';
 import type { AskSpec } from './question-center.js';
+import { getChatFlow } from './chat-flow.js';
 import { autoState } from './auto-state.js';
 import type { CrossroadCardWire } from './crossroad-card.js';
 import type { DisplayNote } from './triologue/transcript.js';
@@ -261,6 +262,8 @@ class AgentIO {
   private askRejecter: ((reason: unknown) => void) | null = null;
   /** Active Stage-B question id, if this LineEditor is answering a teammate question. */
   private activeQuestionPromptId: number | null = null;
+  /** Chat-flow questionId of the currently outstanding ask (for decision pairing). */
+  private activeQuestionId: string | null = null;
   /** The LineEditor's normal completion path, exposed for an answer from the WebUI dock. */
   private activeAskSubmit: ((value: string) => void) | null = null;
   /**
@@ -981,8 +984,12 @@ class AgentIO {
     this.askCardPending = true;
     try {
       const cardId = `ask-${Date.now()}-${++this.askCardSeq}`;
-      hub.broadcastCard(toCardWire(spec, cardId));
+      // Record the ask as a chat-flow EVENT (common parts only); the decision
+      // is appended by ask() when the answer comes back.
+      hub.broadcastCard(toCardWire(spec, cardId, this.activeQuestionId ?? undefined));
       const answer = await hub.waitForCardResponse(cardId, { askCard: true });
+      if (this.activeQuestionId)
+        getChatFlow().appendDecision(this.activeQuestionId, answer ?? ASK_CARD_ABANDONED_ANSWER);
       if (!hub.isRunning()) {
         // A restart in progress keeps the same resolver alive on the same
         // port — re-await it. A headless daemon must exit, not hang. The
@@ -1030,6 +1037,10 @@ class AgentIO {
     // `toAskSpec` run after the caller had already picked a branch, and the two
     // reads of the same query could disagree.
     const spec = toAskSpec(query, options);
+    // Mint the chat-flow question event ONCE so every answer path (card
+    // response, terminal answer, cancel) can append a decision PAIRED to it.
+    const questionId = getChatFlow().askQuestion(spec);
+    this.activeQuestionId = questionId;
 
     // Webui transport: a BLOCKING card. A lead-side ask stops the loop, so it
     // must look like a stop — it never rides the browsable question dock
@@ -1136,6 +1147,12 @@ class AgentIO {
             finalValue = options?.onEnter !== undefined ? options.onEnter : (parseBracketDefault(query) ?? value);
           }
           resolve(finalValue);
+          // Terminal ask answered: append the DECISION to the chat-flow log,
+          // paired with the question event ask() recorded, and echo it on the
+          // terminal so the CLI shows the same decision the webui card shows.
+          if (this.activeQuestionId) {
+            getChatFlow().appendDecision(this.activeQuestionId, finalValue);
+          }
 
           // Wake the next queued ask() so it can proceed
           this.drainAskQueue();

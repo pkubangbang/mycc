@@ -740,6 +740,9 @@ export class ServeHub implements HubHandler, ServeHubLike {
     const cleanCard: CardMessage = {
       type: 'card',
       cardId: card.cardId,
+      // questionId pairs the card with its chat-flow decision so the answer
+      // survives a /history replay (CardItem looks the decision up by it).
+      ...(card.questionId !== undefined ? { questionId: card.questionId } : {}),
       query: stripAnsi(card.query),
       kind: card.kind,
       options: card.options?.map((opt) => ({

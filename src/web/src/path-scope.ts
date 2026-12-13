@@ -120,6 +120,42 @@ export function scopeHint(state: ChipState): string {
   return `允许该目录及其所有子目录：${state.prefix}`;
 }
 
+/**
+ * Interpret a card's decision into user-facing prose. Path-scope answers are
+ * JSON documents (`{"scope":"file"}` etc.), which are never shown verbatim:
+ * a grant renders as `√ <path>` naming exactly what was clicked (the file's
+ * full path for a terminal chip, the chip's own prefix for a folder chip), and
+ * a DENY renders as `× DENIED`. Anything else (a bare token, free text) is
+ * shown as-is.
+ */
+export function friendlyDecision(answer: string, requestedPath?: string): string {
+  const trimmed = answer.trim();
+  if (trimmed === 'n' || trimmed.toLowerCase() === 'no') return '× DENIED';
+  if (!trimmed.startsWith('{')) return answer;
+  let parsed: { scope?: unknown; path?: unknown };
+  try {
+    parsed = JSON.parse(trimmed) as { scope?: unknown; path?: unknown };
+  } catch {
+    return answer;
+  }
+  const scope = parsed.scope;
+  const path = typeof parsed.path === 'string' && parsed.path.trim() !== '' ? parsed.path : requestedPath;
+  if (scope === 'file') {
+    // A file chip stands for the file itself: show its NAME (`√ test.md`),
+    // not the whole absolute path.
+    const name = path
+      ? path
+          .replace(/[\\/]+$/, '')
+          .split(/[\\/]/)
+          .pop()
+      : '';
+    return name ? `√ ${name}` : '√';
+  }
+  if (scope === 'folder_recursive') return path ? `√ ${path}` : '√';
+  if (scope === 'custom') return path ? `√ ${path}` : '√';
+  return answer;
+}
+
 // ── Long-list rendering: the deep-path collapse ──
 //
 // The chip box a card reserves holds `PICKER_ROWS` chip lines. A path with more

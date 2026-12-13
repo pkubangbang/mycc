@@ -131,7 +131,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
     // note (one record, one row) rather than replayed from the serve-lifetime
     // log, so a pending card cannot silently vanish and leave the agent blocked
     // on a question the browser can no longer show.
-    const card = note.card;
+    const card = note.card as Partial<CardMessage> | undefined;
     if (card) {
       // Rebuilt field-by-field, not spread: the file is untrusted input, so the
       // row can carry ONLY the members of the card contract — a stray extra key
@@ -146,6 +146,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
         card: {
           type: 'card',
           cardId: card.cardId,
+          ...(card.questionId !== undefined ? { questionId: card.questionId } : {}),
           query: card.query,
           kind: card.kind,
           ...(card.options !== undefined ? { options: card.options } : {}),
@@ -204,6 +205,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
     row.card = {
       type: 'card',
       cardId: card.cardId ?? '',
+      ...(card.questionId !== undefined ? { questionId: card.questionId } : {}),
       query: card.query ?? '',
       // An unknown kind from a hand-edited journal degrades to a plain input
       // card: the client renders `query` as text and offers the free-text box,

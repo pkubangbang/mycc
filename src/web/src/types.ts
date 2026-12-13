@@ -16,6 +16,7 @@ export type MessageType =
   | 'prompt'
   | 'system'
   | 'card'
+  | 'chat-flow'
   | 'steer-state'
   | 'question-state'
   | 'clear-history'
@@ -119,6 +120,13 @@ export interface ChatMessage {
    *  'question-state' broadcast. Teammate questions only — a lead-side ask is
    *  a blocking card (see docs/question-dock-prototype.md §3.4). */
   questions?: PendingQuestion[];
+  /** Chat-flow: append-only event log (ask events carry the question). */
+  events?: ChatFlowEvent[];
+  /** Chat-flow: append-only decision log (paired to events by questionId). */
+  decisions?: ChatFlowDecision[];
+  /** Chat-flow high-water marks for incremental sync. */
+  lastEventSeq?: number;
+  lastDecisionSeq?: number;
   /**
    * STRUCTURED crossroad card — attached to the ONE crossroad note (see
    * src/loop/crossroad-card.ts). Carries the drafted directions, which one was
@@ -135,6 +143,8 @@ export interface ChatMessage {
   // `card` payload onto the persisted message. Declared optional so every
   // other MessageType stays a valid ChatMessage without these fields.
   cardId?: string;
+  /** Chat-flow questionId this card answers; the decision log is keyed by it. */
+  questionId?: string;
   query?: string;
   kind?: CardKind;
   options?: CardOption[];
@@ -166,6 +176,24 @@ export type WebuiPhase = 'idle' | 'submitted' | 'working' | 'prompt' | 'card' | 
 export interface SteeringNote {
   id: number;
   text: string;
+}
+
+/** Chat-flow event (replica of src/loop/chat-flow.ts ChatEvent). */
+export interface ChatFlowEvent {
+  seq: number;
+  at: number;
+  kind: 'user' | 'assistant' | 'tool' | 'ask';
+  questionId?: string;
+  ask?: import('../../loop/question-center').AskSpec;
+  text?: string;
+}
+
+/** Chat-flow decision (replica of src/loop/chat-flow.ts ChatDecision). */
+export interface ChatFlowDecision {
+  seq: number;
+  at: number;
+  questionId: string;
+  answer: string;
 }
 
 /** A pending teammate question, replica of the server's question-center

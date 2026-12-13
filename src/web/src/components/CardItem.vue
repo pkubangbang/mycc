@@ -2,15 +2,58 @@
 import { computed, ref } from 'vue';
 import type { CardPayload } from '../types';
 import { chatApi } from '../main';
-import { answerForChip, pathScopeOf, usePickerView } from '../path-scope';
+import { useChatStore } from '../stores/chat-store';
+import { answerForChip, pathScopeOf, usePickerView, friendlyDecision } from '../path-scope';
+
+// The decision for THIS card, rendered INSIDE the bubble (one card, one
+// answer — no separate outer "user chooses X" label). With an old backend
+// that never sends chat-flow frames the map is empty and nothing shows.
+const store = useChatStore();
+// Decisions are keyed by the chat-flow questionId; the card carries it so the
+// answer renders back on the same card. Falls back to cardId for old servers.
+// The decision may arrive keyed by questionId (live broadcast) while a
+// history-projected row only carries cardId (or vice versa), so a single-key
+// lookup misses after a remount and the answer vanishes from the card. Check
+// both identities.
+const decision = computed(
+  () => store.decisionByQuestion[props.card.questionId ?? ''] ?? store.decisionByQuestion[props.card.cardId]
+);
+// The friendly decision needs the card's requested path: a `file` chip answer
+// carries no path of its own, so `√ test.md` has to name the clicked terminal
+// segment from the pathscope payload.
+const decisionText = computed(() => (decision.value ? friendlyDecision(decision.value, pathScope?.requestedPath) : ''));
 
 // Cards answered in THIS page lifetime, keyed by stable cardId. Component
 // state (`responded`) dies on remount — and a /history 200 remounts every
 // row (fresh ids → fresh v-for keys) — so an answered blocking ask would
 // re-enable its buttons and invite a duplicate `card-response`. This set
-// survives remounts; cleared implicitly by a page reload, which also clears
-// the server's expectation (abandoned cards resolve to null).
-const answeredCards = new Set<string>();
+// survives remounts AND a page reload: it is mirrored into localStorage, so a
+// decision made before the reload still greys out the replayed card. The
+// stored value is only a UI latch — a replayed card the server still expects
+// an answer for is re-answerable by clearing site data; the latch never
+// sends a second `card-response` on its own.
+const ANSWERED_CARDS_KEY = 'mycc-answered-cards';
+
+function loadAnsweredCards(): Set<string> {
+  const set = new Set<string>();
+  try {
+    const raw = localStorage.getItem(ANSWERED_CARDS_KEY);
+    if (raw) for (const id of JSON.parse(raw) as string[]) set.add(id);
+  } catch {
+    // Corrupt/unavailable storage: start empty rather than crash the card.
+  }
+  return set;
+}
+
+const answeredCards = loadAnsweredCards();
+
+function persistAnsweredCards(): void {
+  try {
+    localStorage.setItem(ANSWERED_CARDS_KEY, JSON.stringify([...answeredCards]));
+  } catch {
+    // Storage full/blocked: the in-memory set still covers this page.
+  }
+}
 
 const props = defineProps<{ card: CardPayload }>();
 
@@ -33,6 +76,7 @@ function submitInput(): void {
   // card with an undelivered answer (blocking ask stranded until re-broadcast).
   if (!chatApi.sendCardResponse(props.card.cardId, value)) return;
   answeredCards.add(props.card.cardId);
+  persistAnsweredCards();
   responded.value = true;
 }
 
@@ -41,6 +85,7 @@ function selectOption(value: string): void {
   // Same latch-only-on-sent rule as submitInput.
   if (!chatApi.sendCardResponse(props.card.cardId, value)) return;
   answeredCards.add(props.card.cardId);
+  persistAnsweredCards();
   responded.value = true;
 }
 
@@ -86,6 +131,7 @@ function submitReason(): void {
   // Latch-only-on-sent (see submitInput).
   if (!chatApi.sendCardResponse(props.card.cardId, reason)) return;
   answeredCards.add(props.card.cardId);
+  persistAnsweredCards();
   responded.value = true;
   reasonOpen.value = false;
 }
@@ -126,12 +172,15 @@ const pathScope = pathScopeOf(props.card);
 // then BLANK — the request sentence above already states the exact same path,
 // so a resting preview would only print it a third time.
 const hoverIndex = ref<number | null>(null);
+// The chip the user CLICKED, latched so the ancestor streak stays lit after
+// the pointer leaves and the card shows what was granted.
+const pickedIndex = ref<number | null>(null);
 // The rendered chips, the preview and the overflow flag, derived once per hover
-// change (see usePickerView). CardItem is presentation only: it writes
-// `hoverIndex` and renders `picker`.
+// change (see usePickerView). CardItem is presentation only: it writes the
+// effective index (hover wins over the latched pick) and renders `picker`.
 const picker = usePickerView(
   pathScope,
-  computed(() => hoverIndex.value)
+  computed(() => hoverIndex.value ?? pickedIndex.value)
 );
 
 /**
@@ -165,7 +214,9 @@ function pickChip(index: number): void {
   // Latch-only-on-sent, same as every other card answer.
   if (!chatApi.sendCardResponse(props.card.cardId, answerForChip(state))) return;
   answeredCards.add(props.card.cardId);
+  persistAnsweredCards();
   responded.value = true;
+  pickedIndex.value = index;
 }
 </script>
 
@@ -177,6 +228,14 @@ function pickChip(index: number): void {
            sends the pathscope card a sentence the picker can honour (no y/yy/n
            legend — the chips ARE those choices). -->
       <div class="card-query">{{ card.query }}</div>
+      <!-- The decision, INSIDE the same card: one question card shows its own
+           answer (the paired decision from the chat-flow log), rendered as
+           friendly prose rather than the raw answer string. For pathscope
+           cards the decision renders BELOW the chip row instead (see that
+           branch), so the request sentence stays on top. No separate bare
+           "lead has a question" card and no outer "user chooses X" label —
+           with an old backend this renders nothing. -->
+      <div v-if="decision && card.kind !== 'pathscope'" class="card-decision">{{ decisionText }}</div>
 
       <!-- input kind: textarea + submit -->
       <template v-if="card.kind === 'input'">
@@ -309,7 +368,11 @@ function pickChip(index: number): void {
              and the chips already spell it segment by segment. The line keeps
              a reserved min-height so showing/hiding it never reflows the card
              below. -->
-        <div class="path-preview">{{ picker.preview }}</div>
+        <div class="path-preview" :class="{ 'has-decision': !!decision }">{{ picker.preview }}</div>
+        <!-- The decision for a pathscope card renders DIRECTLY below the chip
+             row (no blank reserved line, no divider box), as friendly prose
+             instead of the raw encoded answer. -->
+        <div v-if="decision" class="card-decision card-decision--inline">{{ decisionText }}</div>
       </template>
 
       <!-- confirm kind: option buttons + free-text input.
@@ -406,6 +469,18 @@ function pickChip(index: number): void {
   font-size: 14px;
   line-height: 1.5;
   margin-bottom: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* The paired decision, rendered inside the same card bubble. */
+.card-decision {
+  margin-bottom: 10px;
+  padding: 4px 10px;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -535,7 +610,10 @@ function pickChip(index: number): void {
 .path-chip-box {
   --path-chip-line: calc(14px * 1.5 + 4px + 2px);
   --path-chip-row-gap: 6px;
-  height: calc(2 * var(--path-chip-line) + var(--path-chip-row-gap));
+  /* Auto height capped at the two reserved rows: a short path uses one row and
+     the second row collapses instead of showing as an empty line, while a deep
+     path still clips at the cap instead of growing the card. */
+  max-height: calc(2 * var(--path-chip-line) + var(--path-chip-row-gap));
   /* The box is the overflow boundary of the fixed band: a path longer than the
      reserved rows is cut here instead of inflating the card. It is also a
      scroll container, so a deep list stays reachable (wheel / touch), and
@@ -641,10 +719,25 @@ function pickChip(index: number): void {
   color: var(--text-primary);
   word-break: break-all;
   /* Line 2 is RESERVED: the line exists at rest (empty) and while hovered, so
-     the pointer moving between chips never adds or removes a row. One line
-     tall and clipped — a long path hint cannot grow the card either. */
+     the pointer moving between chips never adds or removes a row. The hint
+     may WRAP past one line on a narrow screen — clipping it there dropped the
+     tail of the granted path, so the full text must stay visible. */
   min-height: 1.5em;
-  max-height: 1.5em;
-  overflow: hidden;
+}
+/* Once a decision exists the reserved preview line collapses, so the decision
+   sits directly under the chip row with no visible blank line between them. */
+.path-preview.has-decision {
+  margin-top: 0;
+  min-height: 0;
+}
+/* Inline decision (pathscope): no box, no divider, no extra margins — just the
+   `√ <path>` / `× DENIED` line itself. */
+.card-decision--inline {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding: 0;
+  border-left: none;
+  background: none;
+  border-radius: 0;
 }
 </style>

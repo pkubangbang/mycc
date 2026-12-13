@@ -75,6 +75,18 @@ export const useChatStore = defineStore('chat', () => {
   // question, and the dock/dialog never patch incrementally.
   const questionRevision = ref(-1);
   const questionQueue = ref<PendingQuestion[]>([]);
+  // Chat-flow DECISION replica (src/loop/chat-flow.ts owns the log): the
+  // user's answer to each ask, keyed by questionId. Adopted wholesale from
+  // 'chat-flow' frames. An OLD backend never sends the frame, so this stays
+  // empty and cards render exactly as before — the new UI degrades safely.
+  const decisionByQuestion = ref<Record<string, string>>({});
+
+  /** Adopt a chat-flow decision frame; the newest decision per question wins. */
+  function adoptDecisions(decisions: { questionId: string; answer: string }[]): void {
+    const next = { ...decisionByQuestion.value };
+    for (const d of decisions) next[d.questionId] = d.answer;
+    decisionByQuestion.value = next;
+  }
   const messages = ref<ChatMessage[]>([]);
   const teammateMessages = ref<ChatMessage[]>([]);
   // Monotonic counter incremented on every AUTHORITATIVE /history
@@ -301,6 +313,8 @@ export const useChatStore = defineStore('chat', () => {
     steeringRevision,
     questionQueue,
     questionRevision,
+    decisionByQuestion,
+    adoptDecisions,
     pendingSteeringReview,
     messages,
     teammateMessages,

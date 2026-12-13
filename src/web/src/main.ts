@@ -393,9 +393,21 @@ async function fetchHistory(): Promise<boolean> {
       messages: store.messages,
       teammateMessages: store.teammateMessages
     });
+    // A card row can arrive by TWO routes at once — the live broadcast (insertRow
+    // dedupes it there by cardId, but it carries no journal seq) and this
+    // history fold (deduped by seq only). Both surviving drew the question card
+    // twice at the top of the log, so collapse card rows by cardId after the
+    // fold: first copy wins, later duplicates drop.
+    const seenCardIds = new Set<string>();
+    const dedupedMessages = folded.messages.filter((m) => {
+      if (m.type !== 'card' || !m.card?.cardId) return true;
+      if (seenCardIds.has(m.card.cardId)) return false;
+      seenCardIds.add(m.card.cardId);
+      return true;
+    });
     // In-place splice, not re-assignment: `store.messages` is a reactive array
     // other modules (chatlog-cache, dump) hold references to.
-    store.messages.splice(0, store.messages.length, ...folded.messages);
+    store.messages.splice(0, store.messages.length, ...dedupedMessages);
     store.teammateMessages.splice(0, store.teammateMessages.length, ...folded.teammateMessages);
     lastRenderedSeq = folded.watermark;
     // Bump the history revision so the ChatLog collapse watcher resets its

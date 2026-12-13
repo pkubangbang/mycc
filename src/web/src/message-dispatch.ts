@@ -28,7 +28,7 @@
  * submitted       → working        → auto?await:idle   → prompt        → card      → await            (no-op)       (n/a)
  * working         (no-op)          → auto?await:idle   → prompt        → card      (stay, flip auto) (no-op)       (n/a)
  * prompt          → working        (no-op)             (stay prompt)   → card      → await            (no-op)       (n/a)
- * card            → working        (no-op)             → prompt        (n/a)      (n/a)              (no-op)       → working
+ * card            (hold card)      (no-op)             → prompt        (n/a)      (n/a)              (no-op)       → working
  * await           → working        (no-op)             → prompt        → card      (stay await)       → idle        (n/a)
  * ```
  *
@@ -87,6 +87,8 @@ export interface DispatchState {
   populateSteeringReview: () => void;
   /** QuestionDock: wholesale adoption of the server's question queue. */
   adoptQuestions: (revision: number, questions: PendingQuestion[]) => boolean;
+  /** Chat-flow: adopt decision records (keyed by questionId). */
+  adoptDecisions: (decisions: { questionId: string; answer: string }[]) => void;
 }
 
 /**
@@ -229,10 +231,12 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     state.showRetry = false;
     const nested = msg.card;
     const cardId = msg.cardId ?? nested?.cardId;
+    const questionId = msg.questionId ?? nested?.questionId;
     const query = msg.query ?? nested?.query ?? msg.content;
     const kind = msg.kind ?? nested?.kind ?? 'input';
     const cardPayload = {
       cardId: cardId ?? '',
+      ...(questionId !== undefined ? { questionId } : {}),
       query,
       kind,
       options: msg.options ?? nested?.options,
@@ -319,6 +323,14 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     return;
   }
 
+  if (msg.type === 'chat-flow') {
+    // Chat-flow append-only log: feed the decision side to the store so each
+    // card renders its answer inline. An old backend never sends this frame,
+    // so nothing degrades. State report, never chat content.
+    state.adoptDecisions(msg.decisions ?? []);
+    return;
+  }
+
   if (msg.type === 'file-upload' || msg.type === 'file-flush') {
     // File upload echo/drain — no client-side effects (handled server-side).
     return;
@@ -358,8 +370,14 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
   if (msg.type === 'running') {
     if (msg.content === 'on') {
       // running:on → working (from any phase that isn't already working;
-      // staying working is a harmless no-op).
-      state.setPhase('working');
+      // staying working is a harmless no-op). EXCEPT from `card`: a pending
+      // blocking ask card means the loop is parked mid-tool, not running, and
+      // a reconnect replays running:on AFTER /history already set phase=card,
+      // so letting card→working fire would light the 停止 button over a
+      // blocked card (the CLI shows no such running state). Hold `card`.
+      if (state.phase !== 'card') {
+        state.setPhase('working');
+      }
     } else {
       // running:off is a NO-OP unless phase === 'working' or 'submitted'.
       // Prevents reconnect reordering from clobbering a stable

@@ -98,6 +98,10 @@ export interface LifecycleHost {
   subscribeQuestions(): void;
   /** Tear down the question subscription (paired with subscribeQuestions). */
   unsubscribeQuestions(): void;
+  /** Subscribe to chat-flow mutations (resolves once per start()). */
+  subscribeChatFlow(): void;
+  /** Tear down the chat-flow subscription (paired with subscribeChatFlow). */
+  unsubscribeChatFlow(): void;
   /** Re-wire output/result mirroring after a successful recycle. */
   rewireOutputMirroring(): void;
   /** Publish the serve-layer UP seam (`setWebUiUp(true)`). */
@@ -138,6 +142,7 @@ export class ServeLifecycleState {
     this.host.unsubscribeSteering();
     this.host.subscribeSteering();
     this.host.subscribeQuestions();
+    this.host.subscribeChatFlow();
 
     try {
       await this.host.startStack(port, this.state.host);
@@ -161,6 +166,7 @@ export class ServeLifecycleState {
       // its teardown here.
       this.host.unsubscribeSteering();
       this.host.unsubscribeQuestions();
+      this.host.unsubscribeChatFlow();
       throw err;
     }
   }
@@ -203,6 +209,7 @@ export class ServeLifecycleState {
       // BOTH paths or the recycled hub would emit twice per mutation.
       this.host.unsubscribeSteering();
       this.host.unsubscribeQuestions();
+      this.host.unsubscribeChatFlow();
     } finally {
       this.state.stopping = false;
     }

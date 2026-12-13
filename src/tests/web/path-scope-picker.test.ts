@@ -138,7 +138,9 @@ const CARD_ITEM_SRC = readFileSync(resolve(__dirname, '../../web/src/components/
 describe('CardItem query line', () => {
   it('is drawn on a pathscope card — the request sentence is the title', () => {
     expect(CARD_ITEM_SRC).toMatch(/<div class="card-query">\{\{ card\.query \}\}<\/div>/);
-    expect(CARD_ITEM_SRC).not.toMatch(/v-if="[^"]*card\.kind[^"]*pathscope/);
+    // The query line itself must never be kind-gated; only the DECISION line
+    // moves below the chip row for pathscope cards.
+    expect(CARD_ITEM_SRC).not.toMatch(/<div v-if="[^"]*card\.kind[^"]*" class="card-query">/);
   });
 
   it('right-aligns the DENY chip, which is the last chip of the row', () => {
@@ -173,18 +175,20 @@ describe('CardItem hover preview', () => {
   it('renders the derived hint, not a re-run of the chip logic', () => {
     // The hint is `picker.preview` (computed once per hover in path-scope.ts);
     // re-deriving it in the template would re-run chipStates on every render.
-    expect(CARD_ITEM_SRC).toMatch(/<div class="path-preview">\{\{ picker\.preview \}\}<\/div>/);
+    expect(CARD_ITEM_SRC).toMatch(/<div class="path-preview"[^>]*>\{\{ picker\.preview \}\}<\/div>/);
     expect(CARD_ITEM_SRC).not.toMatch(/previewLabel\(\)/);
   });
 
   it('reserves the preview line so hovering never adds a row', () => {
     // At rest the line exists (empty) and keeps one line's height; a
-    // `v-if` on it would reflow the whole card on every hover.
+    // `v-if` on it would reflow the whole card on every hover. The line
+    // must NOT be clamped (no max-height/overflow): on a narrow screen a
+    // long path hint wraps, and clipping it there drops the tail.
     const block = /\.path-preview\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
     expect(block).not.toBeNull();
     expect(block![1]).toMatch(/min-height:\s*1\.5em/);
-    expect(block![1]).toMatch(/max-height:\s*1\.5em/);
-    expect(block![1]).toMatch(/overflow:\s*hidden/);
+    expect(block![1]).not.toMatch(/max-height/);
+    expect(block![1]).not.toMatch(/overflow:\s*hidden/);
   });
 });
 
@@ -196,11 +200,14 @@ describe('CardItem hover preview', () => {
  * across chip rows to reflow the content below the card.
  */
 describe('CardItem path picker height stability', () => {
-  it('gives the chip box a fixed height from the shared line variable', () => {
+  it('caps the chip box height at the two reserved rows from the shared line variable', () => {
     const block = /\.path-chip-box\s*\{([^}]*)\}/.exec(CARD_ITEM_SRC);
     expect(block).not.toBeNull();
     expect(block![1]).toMatch(/--path-chip-line:\s*calc\(14px \* 1\.5 \+ 4px \+ 2px\)/);
-    expect(block![1]).toMatch(/height:\s*calc\(2 \* var\(--path-chip-line\) \+ var\(--path-chip-row-gap\)\)/);
+    // max-height (not a fixed height): a short path's unused second row
+    // collapses, a deep path still clips at the cap.
+    expect(block![1]).toMatch(/max-height:\s*calc\(2 \* var\(--path-chip-line\) \+ var\(--path-chip-row-gap\)\)/);
+    expect(block![1]).not.toMatch(/^\s*height:/m);
     // The clip/scroll boundary lives on the box, not on the chip row.
     expect(block![1]).toMatch(/overflow:\s*auto/);
     expect(block![1]).toMatch(/contain:\s*layout paint/);
