@@ -348,321 +348,7 @@ export class ParentContext implements AgentContext {
    */
   initializeIpcHandlers(): void {
     // Register all IPC handlers
-    const handlers: IpcHandlerRegistration[] = [
-      // Issue handlers
-      {
-        messageType: 'db_issue_get',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { id } = payload as { id: number };
-          const issue = await ctx.issue.getIssue(id);
-          sendResponse('db_result', true, issue);
-        }
-      },
-      {
-        messageType: 'db_issue_list',
-        module: 'issue',
-        handler: async (_sender, _payload, ctx, sendResponse) => {
-          const issues = await ctx.issue.listIssues();
-          sendResponse('db_result', true, issues);
-        }
-      },
-      {
-        messageType: 'db_issue_create',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const {
-            title,
-            content,
-            blockedBy = []
-          } = payload as {
-            title: string;
-            content: string;
-            blockedBy?: number[];
-          };
-          const id = await ctx.issue.createIssue(title, content, blockedBy);
-          sendResponse('db_result', true, { id });
-        }
-      },
-      {
-        messageType: 'db_issue_claim',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { id, owner } = payload as { id: number; owner: string };
-          const claimed = await ctx.issue.claimIssue(id, owner);
-          sendResponse('db_result', true, { claimed });
-        }
-      },
-      {
-        messageType: 'db_issue_publish',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { id } = payload as { id: number };
-          const published = await ctx.issue.publishIssue(id);
-          sendResponse('db_result', true, { published });
-        }
-      },
-      {
-        messageType: 'db_issue_close',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { id, status, comment, poster } = payload as {
-            id: number;
-            status: 'completed' | 'failed' | 'abandoned';
-            comment?: string;
-            poster?: string;
-          };
-          await ctx.issue.closeIssue(id, status, comment, poster);
-          sendResponse('db_result', true);
-        }
-      },
-      {
-        messageType: 'db_issue_comment',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { id, comment, poster } = payload as { id: number; comment: string; poster?: string };
-          await ctx.issue.addComment(id, comment, poster);
-          sendResponse('db_result', true);
-        }
-      },
-      {
-        messageType: 'db_block_add',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { blocker, blocked } = payload as { blocker: number; blocked: number };
-          await ctx.issue.createBlockage(blocker, blocked);
-          sendResponse('db_result', true);
-        }
-      },
-      {
-        messageType: 'db_block_remove',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { blocker, blocked } = payload as { blocker: number; blocked: number };
-          await ctx.issue.removeBlockage(blocker, blocked);
-          sendResponse('db_result', true);
-        }
-      },
-      {
-        messageType: 'db_issue_clear_all',
-        module: 'issue',
-        handler: async (_sender, _payload, ctx, sendResponse) => {
-          ctx.issue.clearAll();
-          sendResponse('db_result', true);
-        }
-      },
-      // Team handlers
-      {
-        messageType: 'team_print',
-        module: 'team',
-        handler: async (_sender, _payload, ctx, sendResponse) => {
-          try {
-            const result = ctx.team.printTeam();
-            sendResponse('team_result', true, { message: result });
-          } catch (err) {
-            sendResponse('team_result', false, undefined, (err as Error).message);
-          }
-        }
-      },
-      // Wiki handlers
-      {
-        messageType: 'wiki_prepare',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { document } = payload as { document: Parameters<WikiModule['prepare']>[0] };
-          const result = await ctx.wiki.prepare(document);
-          sendResponse('wiki_result', true, result);
-        }
-      },
-      {
-        messageType: 'wiki_put',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { hash, document } = payload as { hash: string; document: Parameters<WikiModule['put']>[1] };
-          const result = await ctx.wiki.put(hash, document);
-          sendResponse('wiki_result', true, result);
-        }
-      },
-      {
-        messageType: 'wiki_get',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { query, options } = payload as { query: string; options?: Parameters<WikiModule['get']>[1] };
-          const results = await ctx.wiki.get(query, options);
-          sendResponse('wiki_result', true, results);
-        }
-      },
-      {
-        messageType: 'wiki_delete',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { hash } = payload as { hash: string };
-          const result = await ctx.wiki.delete(hash);
-          sendResponse('wiki_result', true, result);
-        }
-      },
-      {
-        messageType: 'wiki_get_by_domain',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { domain } = payload as { domain: string };
-          const results = await ctx.wiki.getByDomain(domain);
-          sendResponse('wiki_result', true, results);
-        }
-      },
-      {
-        messageType: 'wiki_batch_put',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { entries } = payload as {
-            entries: Parameters<WikiModule['batchPut']>[0];
-          };
-          const results = await ctx.wiki.batchPut(entries);
-          sendResponse('wiki_result', true, results);
-        }
-      },
-      {
-        messageType: 'wiki_wal_get',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { date } = payload as { date?: string };
-          const entries = await ctx.wiki.getWAL(date);
-          sendResponse('wiki_result', true, entries);
-        }
-      },
-      {
-        messageType: 'wiki_wal_append',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { entry } = payload as { entry: Parameters<WikiModule['appendWAL']>[0] };
-          await ctx.wiki.appendWAL(entry);
-          sendResponse('wiki_result', true);
-        }
-      },
-      {
-        messageType: 'wiki_rebuild',
-        module: 'wiki',
-        handler: async (_sender, _payload, ctx, sendResponse) => {
-          const result = await ctx.wiki.rebuild();
-          sendResponse('wiki_result', true, result);
-        }
-      },
-      // Domain handlers
-      {
-        messageType: 'wiki_domains_list',
-        module: 'wiki',
-        handler: async (_sender, _payload, ctx, sendResponse) => {
-          const domains = await ctx.wiki.listDomains();
-          sendResponse('wiki_result', true, domains);
-        }
-      },
-      {
-        messageType: 'wiki_domain_get',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { name } = payload as { name: string };
-          const domain = await ctx.wiki.getDomain(name);
-          sendResponse('wiki_result', true, domain);
-        }
-      },
-      {
-        messageType: 'wiki_domain_register',
-        module: 'wiki',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { name, description } = payload as { name: string; description?: string };
-          await ctx.wiki.registerDomain(name, description);
-          sendResponse('wiki_result', true);
-        }
-      },
-      // Core handlers
-      {
-        messageType: 'core_img_describe',
-        module: 'core',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { image, prompt, secondImage, aborted } = payload as {
-            image: string;
-            prompt?: string;
-            secondImage?: string;
-            aborted?: boolean;
-          };
-          try {
-            // A child can request an abort by passing aborted:true (from its
-            // imgDescribe signal). When set, create a pre-aborted signal so
-            // the engine's retryChat rejects immediately via StreamAbortedError
-            // rather than issuing a vision call that will be thrown away.
-            const signal: AbortSignal | undefined = aborted ? AbortSignal.abort() : undefined;
-            const result = await ctx.core.imgDescribe(image, prompt, signal, secondImage);
-            // The vision result is an object (description, confidence,
-            // disclaimer, annotations); it rides the IPC payload whole so the
-            // child gets the same trust metadata the lead does.
-            sendResponse('core_result', true, { vision: result });
-          } catch (err) {
-            sendResponse('core_result', false, undefined, (err as Error).message);
-          }
-        }
-      },
-      {
-        messageType: 'core_read_picture_cached',
-        module: 'core',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { imagePath, prompt, cacheToken, aborted } = payload as {
-            imagePath: string;
-            prompt?: string;
-            cacheToken?: string;
-            aborted?: boolean;
-          };
-          try {
-            // A child can request an abort by passing aborted:true (from its
-            // readPictureCached signal). Pre-abort the signal so the engine's
-            // retryChat rejects via StreamAbortedError instead of issuing a
-            // vision call that will be thrown away.
-            const signal: AbortSignal | undefined = aborted ? AbortSignal.abort() : undefined;
-            const result = await ctx.core.readPictureCached(imagePath, prompt, cacheToken, signal);
-            sendResponse('core_result', true, result);
-          } catch (err) {
-            sendResponse('core_result', false, undefined, (err as Error).message);
-          }
-        }
-      },
-      // Grant handler
-      {
-        messageType: 'grant_request',
-        module: 'grant',
-        handler: async (sender, payload, ctx, sendResponse) => {
-          const { tool, path, command, intent } = payload as {
-            tool: 'write_file' | 'edit_file' | 'bash';
-            path?: string;
-            command?: string;
-            intent?: string;
-          };
-          // Cast to Core to access getMode() (implementation-only method)
-          const core = ctx.core as Core;
-          const result = await evaluateGrant(sender, { tool, path, command, intent }, core);
-          // A child's refusal must reach the SAME denial ring the lead's path
-          // uses (Core.requestGrant), or a teammate's block never appears in
-          // the hint round's "Recent Permission Blocks".
-          if (!result.approved) {
-            core.recordChildDenial(sender, tool, { path, command, intent }, result.reason);
-          }
-          sendResponse('grant_result', true, result);
-        }
-      },
-      // External path access handler (for read/write/edit outside workspace)
-      {
-        messageType: 'external_path_access',
-        module: 'grant',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { tool, requestedPath } = payload as {
-            tool: 'read_file' | 'write_file' | 'edit_file';
-            requestedPath: string;
-          };
-          // Cast to Core to access requestExternalPathAccess
-          const core = ctx.core as Core;
-          const result = await core.requestExternalPathAccess(tool, requestedPath);
-          sendResponse('grant_result', true, result);
-        }
-      }
-    ];
+    const handlers: IpcHandlerRegistration[] = buildIpcHandlers();
 
     for (const handler of handlers) {
       this.teamModule.registerHandler(handler);
@@ -691,4 +377,331 @@ export class ParentContext implements AgentContext {
       }
     });
   }
+}
+/**
+ * buildIpcHandlers - every IPC handler the LEAD process serves to its
+ * teammates, as pure registrations over the `AgentContext` they are handed.
+ *
+ * It lives OUTSIDE `ParentContext` so the cross-process payload contracts
+ * (e.g. `core_img_describe` replying `{ vision }`) can be exercised without
+ * booting peer/filesync/wire state: a test takes the registration list and
+ * binds its own fake context. `initializeIpcHandlers` registers this exact
+ * list — there is no second copy to drift.
+ */
+export function buildIpcHandlers(): IpcHandlerRegistration[] {
+  return [
+    {
+      messageType: 'db_issue_get',
+      // Issue handlers
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { id } = payload as { id: number };
+        const issue = await ctx.issue.getIssue(id);
+        sendResponse('db_result', true, issue);
+      }
+    },
+    {
+      messageType: 'db_issue_list',
+      module: 'issue',
+      handler: async (_sender, _payload, ctx, sendResponse) => {
+        const issues = await ctx.issue.listIssues();
+        sendResponse('db_result', true, issues);
+      }
+    },
+    {
+      messageType: 'db_issue_create',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const {
+          title,
+          content,
+          blockedBy = []
+        } = payload as {
+          title: string;
+          content: string;
+          blockedBy?: number[];
+        };
+        const id = await ctx.issue.createIssue(title, content, blockedBy);
+        sendResponse('db_result', true, { id });
+      }
+    },
+    {
+      messageType: 'db_issue_claim',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { id, owner } = payload as { id: number; owner: string };
+        const claimed = await ctx.issue.claimIssue(id, owner);
+        sendResponse('db_result', true, { claimed });
+      }
+    },
+    {
+      messageType: 'db_issue_publish',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { id } = payload as { id: number };
+        const published = await ctx.issue.publishIssue(id);
+        sendResponse('db_result', true, { published });
+      }
+    },
+    {
+      messageType: 'db_issue_close',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { id, status, comment, poster } = payload as {
+          id: number;
+          status: 'completed' | 'failed' | 'abandoned';
+          comment?: string;
+          poster?: string;
+        };
+        await ctx.issue.closeIssue(id, status, comment, poster);
+        sendResponse('db_result', true);
+      }
+    },
+    {
+      messageType: 'db_issue_comment',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { id, comment, poster } = payload as { id: number; comment: string; poster?: string };
+        await ctx.issue.addComment(id, comment, poster);
+        sendResponse('db_result', true);
+      }
+    },
+    {
+      messageType: 'db_block_add',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { blocker, blocked } = payload as { blocker: number; blocked: number };
+        await ctx.issue.createBlockage(blocker, blocked);
+        sendResponse('db_result', true);
+      }
+    },
+    {
+      messageType: 'db_block_remove',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { blocker, blocked } = payload as { blocker: number; blocked: number };
+        await ctx.issue.removeBlockage(blocker, blocked);
+        sendResponse('db_result', true);
+      }
+    },
+    {
+      messageType: 'db_issue_clear_all',
+      module: 'issue',
+      handler: async (_sender, _payload, ctx, sendResponse) => {
+        ctx.issue.clearAll();
+        sendResponse('db_result', true);
+      }
+    },
+    // Team handlers
+    {
+      messageType: 'team_print',
+      module: 'team',
+      handler: async (_sender, _payload, ctx, sendResponse) => {
+        try {
+          const result = ctx.team.printTeam();
+          sendResponse('team_result', true, { message: result });
+        } catch (err) {
+          sendResponse('team_result', false, undefined, (err as Error).message);
+        }
+      }
+    },
+    // Wiki handlers
+    {
+      messageType: 'wiki_prepare',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { document } = payload as { document: Parameters<WikiModule['prepare']>[0] };
+        const result = await ctx.wiki.prepare(document);
+        sendResponse('wiki_result', true, result);
+      }
+    },
+    {
+      messageType: 'wiki_put',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { hash, document } = payload as { hash: string; document: Parameters<WikiModule['put']>[1] };
+        const result = await ctx.wiki.put(hash, document);
+        sendResponse('wiki_result', true, result);
+      }
+    },
+    {
+      messageType: 'wiki_get',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { query, options } = payload as { query: string; options?: Parameters<WikiModule['get']>[1] };
+        const results = await ctx.wiki.get(query, options);
+        sendResponse('wiki_result', true, results);
+      }
+    },
+    {
+      messageType: 'wiki_delete',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { hash } = payload as { hash: string };
+        const result = await ctx.wiki.delete(hash);
+        sendResponse('wiki_result', true, result);
+      }
+    },
+    {
+      messageType: 'wiki_get_by_domain',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { domain } = payload as { domain: string };
+        const results = await ctx.wiki.getByDomain(domain);
+        sendResponse('wiki_result', true, results);
+      }
+    },
+    {
+      messageType: 'wiki_batch_put',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { entries } = payload as {
+          entries: Parameters<WikiModule['batchPut']>[0];
+        };
+        const results = await ctx.wiki.batchPut(entries);
+        sendResponse('wiki_result', true, results);
+      }
+    },
+    {
+      messageType: 'wiki_wal_get',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { date } = payload as { date?: string };
+        const entries = await ctx.wiki.getWAL(date);
+        sendResponse('wiki_result', true, entries);
+      }
+    },
+    {
+      messageType: 'wiki_wal_append',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { entry } = payload as { entry: Parameters<WikiModule['appendWAL']>[0] };
+        await ctx.wiki.appendWAL(entry);
+        sendResponse('wiki_result', true);
+      }
+    },
+    {
+      messageType: 'wiki_rebuild',
+      module: 'wiki',
+      handler: async (_sender, _payload, ctx, sendResponse) => {
+        const result = await ctx.wiki.rebuild();
+        sendResponse('wiki_result', true, result);
+      }
+    },
+    // Domain handlers
+    {
+      messageType: 'wiki_domains_list',
+      module: 'wiki',
+      handler: async (_sender, _payload, ctx, sendResponse) => {
+        const domains = await ctx.wiki.listDomains();
+        sendResponse('wiki_result', true, domains);
+      }
+    },
+    {
+      messageType: 'wiki_domain_get',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { name } = payload as { name: string };
+        const domain = await ctx.wiki.getDomain(name);
+        sendResponse('wiki_result', true, domain);
+      }
+    },
+    {
+      messageType: 'wiki_domain_register',
+      module: 'wiki',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { name, description } = payload as { name: string; description?: string };
+        await ctx.wiki.registerDomain(name, description);
+        sendResponse('wiki_result', true);
+      }
+    },
+    // Core handlers
+    {
+      messageType: 'core_img_describe',
+      module: 'core',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { image, prompt, secondImage, aborted } = payload as {
+          image: string;
+          prompt?: string;
+          secondImage?: string;
+          aborted?: boolean;
+        };
+        try {
+          // A child can request an abort by passing aborted:true (from its
+          // imgDescribe signal). When set, create a pre-aborted signal so
+          // the engine's retryChat rejects immediately via StreamAbortedError
+          // rather than issuing a vision call that will be thrown away.
+          const signal: AbortSignal | undefined = aborted ? AbortSignal.abort() : undefined;
+          const result = await ctx.core.imgDescribe(image, prompt, signal, secondImage);
+          // The vision result is an object (description, confidence,
+          // disclaimer, annotations); it rides the IPC payload whole so the
+          // child gets the same trust metadata the lead does.
+          sendResponse('core_result', true, { vision: result });
+        } catch (err) {
+          sendResponse('core_result', false, undefined, (err as Error).message);
+        }
+      }
+    },
+    {
+      messageType: 'core_read_picture_cached',
+      module: 'core',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { imagePath, prompt, cacheToken, aborted } = payload as {
+          imagePath: string;
+          prompt?: string;
+          cacheToken?: string;
+          aborted?: boolean;
+        };
+        try {
+          // A child can request an abort by passing aborted:true (from its
+          // readPictureCached signal). Pre-abort the signal so the engine's
+          // retryChat rejects via StreamAbortedError instead of issuing a
+          // vision call that will be thrown away.
+          const signal: AbortSignal | undefined = aborted ? AbortSignal.abort() : undefined;
+          const result = await ctx.core.readPictureCached(imagePath, prompt, cacheToken, signal);
+          sendResponse('core_result', true, result);
+        } catch (err) {
+          sendResponse('core_result', false, undefined, (err as Error).message);
+        }
+      }
+    },
+    // Grant handler
+    {
+      messageType: 'grant_request',
+      module: 'grant',
+      handler: async (sender, payload, ctx, sendResponse) => {
+        const { tool, path, command, intent } = payload as {
+          tool: 'write_file' | 'edit_file' | 'bash';
+          path?: string;
+          command?: string;
+          intent?: string;
+        };
+        // Cast to Core to access getMode() (implementation-only method)
+        const core = ctx.core as Core;
+        const result = await evaluateGrant(sender, { tool, path, command, intent }, core);
+        // A child's refusal must reach the SAME denial ring the lead's path
+        // uses (Core.requestGrant), or a teammate's block never appears in
+        // the hint round's "Recent Permission Blocks".
+        if (!result.approved) {
+          core.recordChildDenial(sender, tool, { path, command, intent }, result.reason);
+        }
+        sendResponse('grant_result', true, result);
+      }
+    },
+    // External path access handler (for read/write/edit outside workspace)
+    {
+      messageType: 'external_path_access',
+      module: 'grant',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { tool, requestedPath } = payload as {
+          tool: 'read_file' | 'write_file' | 'edit_file';
+          requestedPath: string;
+        };
+        // Cast to Core to access requestExternalPathAccess
+        const core = ctx.core as Core;
+        const result = await core.requestExternalPathAccess(tool, requestedPath);
+        sendResponse('grant_result', true, result);
+      }
+    }
+  ];
 }
