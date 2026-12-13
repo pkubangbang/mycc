@@ -47,3 +47,36 @@ uses HotModuleReload and reflects changes in real time. mycc is under active
 development, so modifying/refactoring existing behavior to unlock new features
 is expected — pay attention to observability when you edit. The skill manager
 (`lfplater-skill-manager`) should be enabled in this repo; load it for details.
+
+## Working discipline (mandatory)
+
+Two standing corrections applied to how work is done in this repo.
+
+### Completeness over token thrift
+
+Never shrink the scope of a task to save tokens. A partial result is a
+disqualified result: when a defect is real, fix it end to end — every call
+site, its tests, and its docs — in the same turn, rather than landing half a
+change and reporting the rest as "next steps". Cost is a reason to be
+efficient in HOW the work is executed (one accurate read instead of five
+probes, batched independent calls), never a reason to do LESS of it.
+
+### The architect's eye (架构师之眼)
+
+Every request is decomposed into ATOMIC components before any code is written,
+and the atomic layer is finished BEFORE components are combined:
+
+1. **Decompose.** Split the request into the smallest independent components —
+   each one a single question with a single, directly checkable answer. A
+   component that is still ambiguous is not atomic yet.
+2. **Resolve each atom directly.** Every atomic component gets its own concrete
+   solution grounded in what the code actually says (read it once, precisely).
+   No assumptions, no "probably fine", and no atom silently dropped because it
+   looks expensive or uninteresting.
+3. **Then compose.** Only after every atom is resolved, combine them into
+   larger parts under the decision principles: user experience, architectural
+   structure, and the existing contracts. Composition is where the value of
+   the existing code is preserved and the new change earns its place.
+4. **Verify the composed whole.** The finished change must leave existing
+   behavior that is still valid intact — value accrues by making the prior
+   code keep working, not by replacing it.
