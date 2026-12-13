@@ -14,6 +14,7 @@ import { readPictureTool } from '../../tools/read-picture.js';
 
 import type { AgentContext, PictureResult } from '../../types.js';
 import { createMockContext, createTempDir, removeTempDir, runTool, testSignal } from './test-utils.js';
+import { visionDescription } from '../test-utils/vision-fixtures.js';
 describe('readPictureTool', () => {
   let tempDir: string;
   let ctx: AgentContext;
@@ -40,7 +41,7 @@ describe('readPictureTool', () => {
   it('should delegate to readPictureCached and format pairs + token on first read', async () => {
     makeImage('img.png');
     const result: PictureResult = {
-      pairs: [{ focus: 'general description', description: 'A login form with two fields.' }],
+      pairs: [{ focus: 'general description', description: visionDescription('A login form with two fields.') }],
       cacheToken: 'aaaaaaaaaaaaaaaa'
     };
     (ctx.core.readPictureCached as ReturnType<typeof vi.fn>).mockResolvedValue(result);
@@ -54,8 +55,14 @@ describe('readPictureTool', () => {
     expect(prompt).toBeUndefined();
     expect(cacheToken).toBeUndefined();
 
-    // Output contains the focus pair, the cache token, and the hint
-    expect(out).toContain('[general description]: A login form with two fields.');
+    // Output renders the pair as a JSON document: focus, description, the
+    // 0..10 confidence and the disclaimer ride together, so the reader cannot
+    // see an answer without its trust metadata.
+    expect(out).toContain('"focus": "general description"');
+    expect(out).toContain('"description": "A login form with two fields."');
+    expect(out).toContain('"confidence": 7');
+    expect(out).toContain('self-reported number from 0 to 10');
+    expect(out).toContain('```json');
     expect(out).toContain('Cache token: aaaaaaaaaaaaaaaa');
     expect(out).toContain('cache="aaaaaaaaaaaaaaaa"');
   });
@@ -64,8 +71,8 @@ describe('readPictureTool', () => {
     makeImage('img.png');
     const result: PictureResult = {
       pairs: [
-        { focus: 'general description', description: 'desc1' },
-        { focus: 'What text is visible?', description: 'desc2' }
+        { focus: 'general description', description: visionDescription('desc1') },
+        { focus: 'What text is visible?', description: visionDescription('desc2') }
       ],
       cacheToken: 'bbbbbbbbbbbbbbbb'
     };
@@ -88,8 +95,8 @@ describe('readPictureTool', () => {
     expect(cacheToken).toBe('aaaaaaaaaaaaaaaa');
 
     // Both pairs are rendered
-    expect(out).toContain('[general description]: desc1');
-    expect(out).toContain('[What text is visible?]: desc2');
+    expect(out).toContain('"description": "desc1"');
+    expect(out).toContain('"description": "desc2"');
     // The returned (new) token is surfaced
     expect(out).toContain('Cache token: bbbbbbbbbbbbbbbb');
   });
@@ -97,7 +104,7 @@ describe('readPictureTool', () => {
   it('should return cached pairs only when readPictureCached returns them (no vision detail at tool layer)', async () => {
     makeImage('img.png');
     const result: PictureResult = {
-      pairs: [{ focus: 'general description', description: 'cached desc' }],
+      pairs: [{ focus: 'general description', description: visionDescription('cached desc') }],
       cacheToken: 'cccccccccccccccc'
     };
     (ctx.core.readPictureCached as ReturnType<typeof vi.fn>).mockResolvedValue(result);
@@ -185,7 +192,7 @@ describe('readPictureTool', () => {
     fs.writeFileSync(file, Buffer.from('89504E470D0A1A0A', 'hex'));
 
     (ctx.core.readPictureCached as ReturnType<typeof vi.fn>).mockResolvedValue({
-      pairs: [{ focus: 'general description', description: 'nested' }],
+      pairs: [{ focus: 'general description', description: visionDescription('nested') }],
       cacheToken: 'dddddddddddddddd'
     });
 

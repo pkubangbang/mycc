@@ -3,6 +3,7 @@
  */
 
 import type { CoreModule, PictureResult, AskResult } from '../../types.js';
+import type { VisionDescription } from '../../utils/vision-schema.js';
 import type { AutoCommitEntry } from '../../loop/auto-state.js';
 import type { CrossroadCardWire } from '../../loop/crossroad-card.js';
 import { ipc, sendStatus } from './ipc-helpers.js';
@@ -100,16 +101,22 @@ export class ChildCore extends BaseCore implements CoreModule {
    *   creating a pre-aborted signal so the engine's retryChat rejects
    *   immediately via StreamAbortedError rather than issuing a vision call
    *   that would be thrown away.
-   * @returns Description of the image
+   * @returns The structured vision result (description, confidence 0..10,
+   *   disclaimer, annotations, frame, warnings)
    */
-  async imgDescribe(image: string, prompt?: string, signal?: AbortSignal, secondImage?: string): Promise<string> {
-    const response = await ipc.sendRequest<{ description: string }>('core_img_describe', {
+  async imgDescribe(
+    image: string,
+    prompt?: string,
+    signal?: AbortSignal,
+    secondImage?: string
+  ): Promise<VisionDescription> {
+    const response = await ipc.sendRequest<{ vision: VisionDescription }>('core_img_describe', {
       image,
       prompt,
       secondImage,
       aborted: signal?.aborted ?? false
     });
-    return response.description;
+    return response.vision;
   }
 
   /**

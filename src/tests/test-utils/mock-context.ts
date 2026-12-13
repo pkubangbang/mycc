@@ -18,6 +18,7 @@ import type {
   WikiModule,
   PeerModule
 } from '../../types.js';
+import { visionDescription } from './vision-fixtures.js';
 
 // ============================================================================
 // Mock Factories
@@ -36,7 +37,7 @@ export function createMockCore(overrides: Partial<CoreModule> = {}): CoreModule 
     question: vi.fn(async () => ({ question: '', answer: 'test response', reason: '', source: 'user' as const })),
     webSearch: vi.fn(async () => []),
     webFetch: vi.fn(async () => ({ title: '', url: '', content: '', links: [] })),
-    imgDescribe: vi.fn(async () => 'image description'),
+    imgDescribe: vi.fn(async () => visionDescription('image description')),
     readPictureCached: vi.fn(async () => ({ pairs: [], cacheToken: 'token' })),
     requestGrant: vi.fn(async () => ({ approved: true })),
     requestExternalPathAccess: vi.fn(async (_tool, path) => ({ approved: true, resolvedPath: path })),

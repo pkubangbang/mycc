@@ -22,8 +22,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import type { ToolDefinition, AgentContext } from '../types.js';
+import { renderVisionResult } from '../utils/vision-schema.js';
 import { isCancellation } from '../loop/cancellation.js';
-import { formatVisionFrameNote, type VisionFrame } from '../utils/vision-frame.js';
+import { formatVisionFrameNote } from '../utils/vision-frame.js';
 import {
   computePairDiff,
   DIFF_IDENTICAL_MIN_RATIO,
@@ -35,18 +36,6 @@ import {
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
-
-/**
- * The geometry of the image the vision model just saw.
- *
- * `CoreModule.imgDescribe` records it on the Core instance rather than in its
- * return value (the return type is the description string, shared with the
- * child IPC path). Absent when the core cannot measure the image.
- */
-function visionFrameOf(core: unknown): VisionFrame | undefined {
-  const frame = (core as { lastVisionFrame?: VisionFrame }).lastVisionFrame;
-  return frame && typeof frame.originalWidth === 'number' ? frame : undefined;
-}
 
 /** Default prompt for screen reading */
 const DEFAULT_PROMPT =
@@ -382,7 +371,12 @@ function buildDiagnostics(env: DetectedEnv, failures: string[]): string {
 export const screenTool: ToolDefinition = {
   name: 'screen',
   description:
-    'Capture a screenshot and use a vision model to read/describe screen content. On multi-monitor setups, pass desktop to capture a specific monitor (1-based: 1 = primary); omit for the primary monitor.',
+    'Capture a screenshot and use a vision model to read/describe screen content. Returns a JSON document ' +
+    '{description, confidence, disclaimer, annotations, coordinates, frame, warnings}: "confidence" is the ' +
+    'vision model’s self-report from 0 to 10 (larger = more confident) and is NOT calibrated; "annotations" ' +
+    'are labelled rectangles [x1,y1,x2,y2] in ORIGINAL monitor pixels (top-left/bottom-right). The ' +
+    'disclaimer tells how far to trust the reading — verify anything load-bearing before acting on it. ' +
+    'On multi-monitor setups, pass desktop to capture a specific monitor (1-based: 1 = primary); omit for the primary monitor.',
   input_schema: {
     type: 'object',
     properties: {
@@ -500,19 +494,20 @@ export const screenTool: ToolDefinition = {
         ctx.core.brief('warn', 'screen', `Diff skipped: ${(err as Error).message}`);
       }
 
-      // Describe via imgDescribe (handles resizing). Thread the handler's
-      // signal so ESC / the escAware abortController can interrupt a slow
-      // cloud vision model — retryChat honors it via the POST-race + collect
-      // stream watchdog.
-      const description = await ctx.core.imgDescribe(screenshotPath, customPrompt, signal, secondImage);
+      // Describe via imgDescribe (handles resizing + the JSON contract). Thread
+      // the handler's signal so ESC / the escAware abortController can
+      // interrupt a slow cloud vision model — retryChat honors it via the
+      // POST-race + collect stream watchdog.
+      const vision = await ctx.core.imgDescribe(screenshotPath, customPrompt, signal, secondImage);
       if (pendingBaseline) setScreenBaseline(pendingBaseline);
-      // Report the frame geometry alongside the description so the agent can
-      // convert a coordinate the model quoted back to the monitor's own
-      // pixels — imgDescribe downscales anything wider than 1920px. Read it
-      // AFTER the call: imgDescribe records the geometry it actually sent.
-      const frameNote = formatVisionFrameNote(visionFrameOf(ctx.core));
+      // The result is rendered as the JSON document the chat LLM reads: the
+      // prose answer, the self-reported confidence (0..10), the disclaimer
+      // telling it not to trust vision blindly, and the annotation rectangles
+      // in ORIGINAL monitor pixels. The frame note repeats the geometry in
+      // prose so a coordinate can be re-derived without parsing the JSON.
+      const frameNote = formatVisionFrameNote(vision.frame);
       const suffix = [diffNote, frameNote].filter(Boolean).join('\n\n');
-      return `## Screen Content\n\n${description}${suffix ? `\n\n${suffix}` : ''}`;
+      return `## Screen Content\n\n\`\`\`json\n${renderVisionResult(vision)}\n\`\`\`${suffix ? `\n\n${suffix}` : ''}`;
     } catch (error: unknown) {
       // Cancellation propagates; the `finally` below still removes the temp
       // screenshot, so rethrowing does not leak the file.

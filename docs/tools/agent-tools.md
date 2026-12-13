@@ -735,11 +735,35 @@ The agent learns the replacement from the `[System - Search]` project-context po
   A failed diff or a failed describe silently degrades to the single-image behaviour, and the
   baseline is only committed after a successful describe, so a retry still diffs against the last
   screen the model actually saw.
+- **Result is JSON** (see [Vision result contract](#vision-result-contract)): a fenced `json` block
+  holding `description`, `confidence`, `disclaimer`, `annotations`, `coordinates`, `frame`, `warnings`,
+  followed by the optional `_[diff: …]_` and `_[frame: …]_` notes.
 
 **Example**:
 ```json
 { "prompt": "What error message is shown in the terminal?" }
 ```
+
+#### Vision result contract
+
+`Core.imgDescribe` (`src/context/parent/core.ts`) asks the vision model for ONE JSON object
+(`VISION_JSON_SCHEMA` in `src/utils/vision-schema.ts`: Ollama `format`, OpenAI-compatible
+`response_format: json_object` with the schema restated in the prompt) and parses it with
+`parseVisionDescription`, which never throws. Both `screen` and `read_picture` render the result with
+`renderVisionResult`:
+
+| Field | Meaning |
+|---|---|
+| `description` | The model's prose answer to the caller's prompt |
+| `confidence` | Model self-report **0..10**, larger = more confident (10 = certain, 0 = pure guess). Not calibrated, and capped at 8 when the image was downscaled |
+| `disclaimer` | Fixed, code-authored `VISION_DISCLAIMER`: the output is advisory, the confidence scale, and what to verify against before acting |
+| `annotations` | 0..n `{label, x1, y1, x2, y2}` rectangles in **original-image** pixels, top-left/bottom-right (max 50) |
+| `coordinates` | The convention the boxes are expressed in |
+| `frame` | `originalWidth/Height` vs `sentWidth/Height` of the call |
+| `warnings` | What the parser repaired: prose fallback (confidence forced to 0), clamped confidence, a sub-1 value flagged as possibly a 0..1 scale, inverted/normalized/out-of-range boxes, the downscale note |
+
+Annotation coordinates are given by the model in the pixel space it SEES and multiplied back to
+original pixels by `frameScale` — never by the model, whose arithmetic is where the drift came from.
 
 ---
 
@@ -749,7 +773,7 @@ The agent learns the replacement from the `[System - Search]` project-context po
 
 **Scope**: `['main', 'child']`
 
-**Description**: Read and describe an image file using the vision model. Returns accumulated [focus, description] pairs and a cache token (M).
+**Description**: Read and describe an image file using the vision model. Returns accumulated [focus, description] pairs (each a vision result JSON document, see [Vision result contract](#vision-result-contract)) and a cache token (M).
 
 **Parameters**:
 | Name | Type | Required | Description |
@@ -759,8 +783,12 @@ The agent learns the replacement from the `[System - Search]` project-context po
 | cache | string | no | Cache token (M) from a previous read to add a new focus |
 
 **Behavior**:
-- Multi-focus caching: persists to `.mycc/imgcache/` on disk
-- Returns `PictureResult` with accumulated [focus, description] pairs and cache token
+- Multi-focus caching: persists to `.mycc/imgcache/` on disk, entries carry `version: 2` and store the
+  full structured vision result — an entry from before the JSON contract fails the version check and
+  is treated as a cache miss, so it is rewritten rather than rendered in a shape the tools no longer
+  understand
+- Returns `PictureResult` with accumulated `{focus, description}` pairs (each `description` is the
+  [vision result contract](#vision-result-contract) object) and cache token
 - Pass cache token back with a new prompt to add a focus without re-reading
 - Parent process touches cache files; child processes delegate via IPC
 

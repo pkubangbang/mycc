@@ -77,13 +77,10 @@ function sizeLabel(width: number, height: number): string {
  * The prompt appended to every vision call.
  *
  * Shape rules that matter:
- *  - EMPTY STRING when nothing was resized: the common case (a normal screen,
- *    a small photo) must keep today's prompt byte-identical, so this cannot
- *    quietly change how an unchanged image is described.
- *  - Even when nothing was resized the original size is still stated, because
- *    "how big is this image" is a question an image alone cannot answer: the
- *    model only ever sees pixels, never their count. That is the whole reason
- *    coordinate deduction failed.
+ *  - NEVER empty: even the common case (a normal screen, a small photo) states
+ *    the original size, because "how big is this image" is a question the
+ *    pixels alone cannot answer. Callers build their prompt as
+ *    `customPrompt + formatVisionFramePrompt(frame)`.
  *  - Phrased as a direct instruction in the second person, because the model
  *    receives it as the trailing part of its instruction — not as metadata it
  *    has to remember to consult.
@@ -120,6 +117,32 @@ export function formatVisionFramePrompt(frame: VisionFrame | undefined): string 
     `Report every position, size and bounding box in ORIGINAL-image pixel coordinates — ` +
     `multiply what you measure by the scale — in the ${original} frame. ` +
     'If you cannot convert reliably, say the coordinates are approximate rather than mixing the two frames.]'
+  );
+}
+
+/**
+ * The annotation clause for a call that may return rectangles.
+ *
+ * It names the pixel space the model SEES (`sentWidth×sentHeight`) and forbids
+ * the model from scaling: the exact multiply back to original pixels happens
+ * in `parseVisionDescription` (`frameScale`), where it is deterministic — a
+ * VLM asked to do the arithmetic itself reintroduces the coordinate drift this
+ * module exists to remove.
+ *
+ * @param frame - geometry of this call, or undefined when unmeasurable
+ */
+export function formatVisionAnnotationPrompt(frame: VisionFrame | undefined): string {
+  const sent = frame ? sizeLabel(frame.sentWidth, frame.sentHeight) : '';
+  if (!sent) {
+    return (
+      '\n\n[Annotations: the pixel size of this image is unknown, so do not report rectangle ' +
+      'coordinates. Return an empty annotations array and describe positions in words instead.]'
+    );
+  }
+  return (
+    `\n\n[Annotations: every rectangle coordinate must be in the pixel space of the image you are ` +
+    `looking at (${sent}) with the origin at the top-left. Do NOT rescale them to any other size — ` +
+    'the caller converts them to full-resolution pixels.]'
   );
 }
 

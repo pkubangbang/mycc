@@ -10,6 +10,8 @@ import type { Condition } from './hook/conditions.js';
 import type { ValidationResult } from './hook/condition-validator.js';
 import type { AutoCommitEntry } from './loop/auto-state.js';
 import type { CrossroadCardWire } from './loop/crossroad-card.js';
+import type { VisionDescription } from './utils/vision-schema.js';
+import type { VisionFrame } from './utils/vision-frame.js';
 
 // ============================================================================
 // Ollama Type Extensions
@@ -214,7 +216,12 @@ export type ToolScope = 'main' | 'child';
  * have been accumulated). Pass it back to readPictureCached to add a new focus.
  */
 export interface PictureResult {
-  pairs: Array<{ focus: string; description: string }>;
+  /**
+   * Accumulated focus pairs. `description` is the structured vision contract
+   * (prose, confidence 0..10, disclaimer, annotations), so a cache hit carries
+   * the same trust metadata as a fresh vision call.
+   */
+  pairs: Array<{ focus: string; description: VisionDescription }>;
   cacheToken: string;
   /**
    * Geometry of the image behind these descriptions (original vs the pixels
@@ -224,7 +231,7 @@ export interface PictureResult {
    * recompute, and a cache entry written before this field existed must not
    * hand back a stale or absent frame.
    */
-  frame?: { originalWidth: number; originalHeight: number; sentWidth: number; sentHeight: number };
+  frame?: VisionFrame;
 }
 
 // ============================================================================
@@ -540,9 +547,12 @@ export interface CoreModule {
    * @param secondImage - Optional second image (base64) sent in the SAME vision
    *   call, ordered AFTER `image`. `screen` uses it for a pixel-difference
    *   frame. Appended as the last parameter so existing callers are unchanged.
-   * @returns Description of the image
+   * @returns The structured vision result: prose description, a self-reported
+   *   confidence on a 0..10 scale, a fixed disclaimer telling the reader not to
+   *   trust it blindly, and zero-to-many annotation rectangles in original
+   *   image pixels.
    */
-  imgDescribe(image: string, prompt?: string, signal?: AbortSignal, secondImage?: string): Promise<string>;
+  imgDescribe(image: string, prompt?: string, signal?: AbortSignal, secondImage?: string): Promise<VisionDescription>;
   /**
    * Read an image with multi-focus caching. Returns accumulated [focus, description]
    * pairs and a cache token (M). Pass the token back to add a new focus.

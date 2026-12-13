@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { resolvePath, isInsideWorkspace } from '../utils/path.js';
 import { formatVisionFrameNote } from '../utils/vision-frame.js';
+import { renderVisionResult, type VisionDescription } from '../utils/vision-schema.js';
 import type { ToolDefinition, AgentContext } from '../types.js';
 import { isCancellation } from '../loop/cancellation.js';
 
@@ -42,14 +43,23 @@ function safePath(p: string, workdir: string): string {
 
 /**
  * Format the tool result string from the accumulated focus pairs and cache token.
+ *
+ * Each pair is rendered as its own JSON document, so the chat LLM always reads
+ * the vision answer together with its confidence, disclaimer and annotation
+ * boxes — a cache hit is formatted exactly like a fresh call.
  */
 function formatResult(
   imagePath: string,
-  pairs: Array<{ focus: string; description: string }>,
+  pairs: Array<{ focus: string; description: VisionDescription }>,
   cacheToken: string,
   frameNote: string
 ): string {
-  const pairsBlock = pairs.map((p) => `[${p.focus}]: ${p.description}`).join('\n\n');
+  const pairsBlock = pairs
+    .map(
+      (p) =>
+        `\`\`\`json\n${JSON.stringify({ focus: p.focus, ...JSON.parse(renderVisionResult(p.description)) }, null, 2)}\n\`\`\``
+    )
+    .join('\n\n');
   const hint = `To ask a question about this image, call read_picture again with cache="${cacheToken}" and your new prompt. The new focus will be merged into the cache.`;
   // The frame note is what lets the agent convert a coordinate the model
   // reported back to the file's own pixels; omitted when unmeasurable.
@@ -60,7 +70,13 @@ function formatResult(
 export const readPictureTool: ToolDefinition = {
   name: 'read_picture',
   description:
-    'Read and describe an image file using the vision model. Returns accumulated [focus, description] pairs and a cache token (M). Reading the same image again without the token returns cached pairs without re-invoking the vision model. Pass the token back with a new prompt to add a new focus.',
+    'Read and describe an image file using the vision model. Returns accumulated [focus, description] pairs ' +
+    'as JSON documents ({focus, description, confidence, disclaimer, annotations, coordinates, frame, warnings}) ' +
+    'plus a cache token (M): "confidence" is the vision model’s self-report from 0 to 10 (larger = more ' +
+    'confident) and is NOT calibrated; "annotations" are labelled rectangles [x1,y1,x2,y2] in ORIGINAL image ' +
+    'pixels. Read the disclaimer before trusting anything load-bearing. Reading the same image again without ' +
+    'the token returns cached pairs without re-invoking the vision model. Pass the token back with a new prompt ' +
+    'to add a new focus.',
   input_schema: {
     type: 'object',
     properties: {

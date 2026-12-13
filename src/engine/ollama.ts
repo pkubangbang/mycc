@@ -497,11 +497,27 @@ export async function webFetch(url: string, signal?: AbortSignal): Promise<WebFe
  *   prompt refers to as "image 2" really is the second one.
  * @returns The vision model's text description of the image
  */
+/**
+ * One shot image description (Ollama).
+ *
+ * @param image - Base64-encoded image string
+ * @param prompt - Custom prompt for the vision model
+ * @param signal - Optional AbortSignal for ESC handling (threaded from the
+ *   tool handler's signal via core.imgDescribe)
+ * @param secondImage - Optional second image (base64) appended AFTER `image` in
+ *   the same message. Ollama decodes `images[]` in order, so the diff frame the
+ *   prompt refers to as "image 2" really is the second one.
+ * @param jsonSchema - Optional schema sent as Ollama's `format`. The server
+ *   constrains the generated text to it; the caller still parses defensively,
+ *   because a schema is a constraint, not a guarantee.
+ * @returns The vision model's raw text content (JSON when `jsonSchema` is set)
+ */
 export async function imgDescribe(
   image: string,
   prompt?: string,
   signal?: AbortSignal,
-  secondImage?: string
+  secondImage?: string,
+  jsonSchema?: object
 ): Promise<string> {
   // noSpinner: the tool handler / core wrapper already briefs progress; a
   // second spinner would visually conflict with the parent "Thinking" one.
@@ -516,6 +532,9 @@ export async function imgDescribe(
       // that default ever changes. DeepSeek maps `think: false` to
       // `thinking: {type:'disabled'}` — the same pin, provider-neutral.
       think: false,
+      // Ollama's `format` constrains generation to this schema. When absent
+      // (a caller that wants prose) the request is byte-identical to before.
+      ...(jsonSchema ? { format: jsonSchema } : {}),
       messages: [
         {
           role: 'user',

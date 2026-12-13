@@ -592,7 +592,10 @@ export class ParentContext implements AgentContext {
             // rather than issuing a vision call that will be thrown away.
             const signal: AbortSignal | undefined = aborted ? AbortSignal.abort() : undefined;
             const result = await ctx.core.imgDescribe(image, prompt, signal, secondImage);
-            sendResponse('core_result', true, { description: result });
+            // The vision result is an object (description, confidence,
+            // disclaimer, annotations); it rides the IPC payload whole so the
+            // child gets the same trust metadata the lead does.
+            sendResponse('core_result', true, { vision: result });
           } catch (err) {
             sendResponse('core_result', false, undefined, (err as Error).message);
           }

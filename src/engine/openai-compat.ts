@@ -667,6 +667,20 @@ export function sniffImageMime(base64: string): string {
  *
  * `think: false` is required: a description needs no reasoning pass. The
  * profile's `extendBody` translates the flag into the provider's own wire keys.
+ *
+ * @param image - Base64-encoded image string
+ * @param visionModel - Model that answers the description request
+ * @param prompt - Custom prompt for the vision model
+ * @param retryChatFn - The provider's retry loop (injected to avoid an import cycle)
+ * @param signal - Optional AbortSignal for ESC handling
+ * @param secondImage - Optional second image (base64) appended AFTER `image` in
+ *   the same message. The provider decodes `images[]` in order, so the diff
+ *   frame the prompt refers to as "image 2" really is the second one.
+ * @param jsonSchema - Optional schema. An OpenAI-compatible server takes only
+ *   `response_format: {type:'json_object'}` (the profile maps `request.format`
+ *   to it), so the schema's content must ALSO be stated in the prompt by the
+ *   caller; this param only turns the JSON mode on.
+ * @returns The vision model's raw text content (JSON when `jsonSchema` is set)
  */
 export async function openaiImgDescribe(
   image: string,
@@ -674,7 +688,8 @@ export async function openaiImgDescribe(
   prompt: string | undefined,
   retryChatFn: (request: RetryChatRequest, config?: RetryChatConfig) => Promise<ChatResponse>,
   signal?: AbortSignal,
-  secondImage?: string
+  secondImage?: string,
+  jsonSchema?: object
 ): Promise<string> {
   const text = prompt || 'Describe this image in detail.';
   const mime = sniffImageMime(image);
@@ -683,6 +698,7 @@ export async function openaiImgDescribe(
     {
       model: visionModel,
       think: false,
+      ...(jsonSchema ? { format: jsonSchema } : {}),
       messages: [
         {
           role: 'user',

@@ -14,7 +14,20 @@ import type { CrossroadCardWire } from '../../loop/crossroad-card.js';
 import { getVisionModel, isVisionEnabled, getImgCacheDir, getApiProvider } from '../../config.js';
 import { getProviderEntry } from '../../engine/provider-registry.js';
 import { filetypeinfo } from '../../utils/magic-bytes.js';
-import { formatVisionFramePrompt, VISION_MAX_WIDTH, type VisionFrame } from '../../utils/vision-frame.js';
+import {
+  formatVisionFramePrompt,
+  formatVisionAnnotationPrompt,
+  VISION_MAX_WIDTH,
+  type VisionFrame
+} from '../../utils/vision-frame.js';
+import {
+  VISION_JSON_SCHEMA,
+  formatVisionJsonPrompt,
+  parseVisionDescription,
+  validateVisionCacheEntry,
+  VISION_CACHE_VERSION,
+  type VisionDescription
+} from '../../utils/vision-schema.js';
 import { BaseCore } from '../shared/base-core.js';
 import { evaluateGrant, isPathContained, isPlanModeWritablePath } from '../grant/grant-evaluator.js';
 import { tryGetServeHub } from '../../serve/serve-registry.js';
@@ -99,16 +112,25 @@ function readScopeFor(scope: GrantScope): GrantScope {
 
 /**
  * A cached [focus, description] pair for an image.
+ *
+ * `description` is the FULL structured result (prose + confidence + disclaimer
+ * + annotations), not a string: a cache hit must hand the reader the same
+ * contract a fresh vision call produces, or the trust metadata would silently
+ * disappear on the second read.
  */
 interface FocusPair {
   focus: string; // original prompt string, or "general description" if none given
-  description: string; // vision model output for this focus
+  description: VisionDescription; // structured vision model output for this focus
 }
 
 /**
  * On-disk cache entry for a described image, stored at .mycc/imgcache/<hash>.json
+ *
+ * Validity (version + structured payload) is checked by
+ * `validateVisionCacheEntry` in vision-schema.ts.
  */
 interface PictureCacheEntry {
+  version: number;
   statKey: string; // `${mtimeMs}|${size}|${format}` — staleness check
   // (folding the magic-byte format in means a format change
   //  in place invalidates the old entry once; self-healing)
@@ -183,16 +205,6 @@ export class Core extends BaseCore implements CoreModule {
    * Cached read_picture results live here as <hash>.json files.
    */
   private readonly pictureCacheDir: string;
-
-  /**
-   * Geometry of the most recent vision description (original vs sent pixels).
-   *
-   * Tools need the numbers themselves, not only the model's prose: the model
-   * is asked to answer in original-image coordinates, but a tool result the
-   * agent can re-derive from is what makes that verifiable. Set by
-   * `imgDescribe`, read after the call.
-   */
-  lastVisionFrame?: { originalWidth: number; originalHeight: number; sentWidth: number; sentHeight: number };
 
   constructor(workDir?: string) {
     super(workDir || process.cwd());
@@ -388,12 +400,6 @@ export class Core extends BaseCore implements CoreModule {
     // pending. The asker name is not part of the card — the dashed
     // '--------------------' separator brief below stays a terminal-only
     // visual divider, which is why the serve branch skips it.
-    // In serve (webui) mode the ask routes through agentIO.ask's serve
-    // branch, where it is a BLOCKING card (`askViaCard`): the loop stops
-    // until the card is answered, and the composer is locked while it is
-    // pending. The asker name is not part of the card — the dashed
-    // '--------------------' separator brief below stays a terminal-only
-    // visual divider, which is why the serve branch skips it.
     //
     // The browser-presence answer is passed DOWN as the transport decision
     // instead of being re-derived inside ask(): ask() also evaluates this
@@ -434,11 +440,17 @@ export class Core extends BaseCore implements CoreModule {
    * @param secondImage - Optional second image (base64) sent alongside `image`
    *   in the SAME vision call. Used by `screen` to attach a pixel-difference
    *   frame. Appended as the last parameter so every existing caller compiles
-   *   unchanged. `lastVisionFrame` keeps describing the FIRST image only: that
-   *   is the frame whose pixels the model is asked to quote coordinates in.
-   * @returns Description of the image
+   *   unchanged. The returned `frame` describes the FIRST image only: that is
+   *   the frame whose pixels the model is asked to quote coordinates in.
+   * @returns The structured vision result (description, confidence 0..10,
+   *   disclaimer, annotations in original-image pixels, frame, warnings)
    */
-  async imgDescribe(image: string, prompt?: string, signal?: AbortSignal, secondImage?: string): Promise<string> {
+  async imgDescribe(
+    image: string,
+    prompt?: string,
+    signal?: AbortSignal,
+    secondImage?: string
+  ): Promise<VisionDescription> {
     // Check if vision is enabled first
     if (!isVisionEnabled()) {
       throw new Error(getProviderEntry(getApiProvider()).visionGuidance.disabledHint);
@@ -476,8 +488,17 @@ export class Core extends BaseCore implements CoreModule {
     // Attaching the frame block HERE (not in each tool) is what gets the size
     // info to every call path at once: screen, read_picture's cache miss, and
     // read_picture's new-focus merge all reach the model through this method.
-    const framePrompt = customPrompt + formatVisionFramePrompt(frameSource.frame);
-    this.lastVisionFrame = frameSource.frame;
+    //
+    // Prompt order: the caller's instruction, then the JSON output contract,
+    // then the annotation coordinate rule, then the frame geometry, and —
+    // last — the two-image diff clause. The diff clause stays last because it
+    // is the only block that says "image 2 exists", and a trailing rule is
+    // what the model reads as the final constraint.
+    const promptBase =
+      customPrompt +
+      formatVisionJsonPrompt() +
+      formatVisionAnnotationPrompt(frameSource.frame) +
+      formatVisionFramePrompt(frameSource.frame);
 
     // Second image: resize it under the same width cap so both frames the model
     // receives share one geometry. A second frame that fails to decode must not
@@ -492,12 +513,22 @@ export class Core extends BaseCore implements CoreModule {
         secondB64 = undefined;
       }
     }
-    const promptWithDiff = secondB64 ? framePrompt + DIFF_PROMPT_SUFFIX : framePrompt;
+    const promptWithDiff = secondB64 ? promptBase + DIFF_PROMPT_SUFFIX : promptBase;
 
     try {
-      const description = await imgDescribe(base64Image, promptWithDiff, signal, secondB64);
-      this.brief('info', 'img_describe', `Image description complete (${description.length} chars)`);
-      return description;
+      const raw = await imgDescribe(base64Image, promptWithDiff, signal, secondB64, VISION_JSON_SCHEMA);
+      // The parser is the ONLY place a model answer becomes structured data:
+      // it repairs, rescales to original pixels, and records every ambiguity
+      // in `warnings`. It never throws, so a prose answer still yields a
+      // usable, clearly-untrusted result.
+      const vision = parseVisionDescription(raw, frameSource.frame);
+      this.brief(
+        'info',
+        'img_describe',
+        `Image description complete (${vision.description.length} chars, confidence ${vision.confidence}/10, ` +
+          `${vision.annotations.length} annotation(s)${vision.warnings.length ? `, ${vision.warnings.length} warning(s)` : ''})`
+      );
+      return vision;
     } catch (err) {
       const errMsg = (err as Error).message;
       this.brief('error', 'img_describe', `Vision model error: ${errMsg}`);
@@ -636,13 +667,18 @@ export class Core extends BaseCore implements CoreModule {
    * Read a cache file. Returns null if the file is missing, corrupt, or
    * structurally invalid — the caller treats null as a cache miss.
    */
+  /**
+   * Read a cache file. Returns null if the file is missing, corrupt, or
+   * structurally invalid — the caller treats null as a cache miss.
+   */
   private readCacheFile(filePath: string): PictureCacheEntry | null {
     try {
       if (!fs.existsSync(filePath)) return null;
       const raw = fs.readFileSync(filePath, 'utf-8');
-      const entry = JSON.parse(raw) as PictureCacheEntry;
-      if (!entry.statKey || !Array.isArray(entry.pairs)) return null;
-      return entry;
+      // The validity rule (version + structured payload) lives in
+      // vision-schema.ts so an entry written before the JSON contract — a plain
+      // string `description`, or no `version` at all — is a self-healing miss.
+      return validateVisionCacheEntry(JSON.parse(raw)) as PictureCacheEntry | null;
     } catch {
       return null; // corrupt JSON → treat as cache miss
     }
@@ -714,13 +750,18 @@ export class Core extends BaseCore implements CoreModule {
     // Cache miss: vision call, write fresh entry
     if (!cacheHit) {
       this.brief('info', 'read_picture_cached', `cache miss: ${imagePath}`);
-      const description = await this.imgDescribe(imagePath, prompt, signal);
-      const newEntry: PictureCacheEntry = { statKey, pairs: [{ focus, description }] };
+      const vision = await this.imgDescribe(imagePath, prompt, signal);
+      // The entry records the frame the vision call actually measured: a cache
+      // hit hands back the SAME geometry the coordinates in the annotations
+      // belong to.
+      const newEntry: PictureCacheEntry = {
+        version: VISION_CACHE_VERSION,
+        statKey,
+        pairs: [{ focus, description: vision }]
+      };
       this.writeCacheFile(cacheFile, newEntry);
       const token = this.computeCacheToken(imagePath, [focus]);
-      // imgDescribe measured the frame it actually sent; report that, since it
-      // is the geometry the coordinates in `description` belong to.
-      return { pairs: newEntry.pairs, cacheToken: token, frame: this.lastVisionFrame };
+      return { pairs: newEntry.pairs, cacheToken: token, frame: vision.frame };
     }
 
     // Cache hit: compute the current token from existing focuses
@@ -748,11 +789,15 @@ export class Core extends BaseCore implements CoreModule {
 
     // New focus: vision call, add pair, return all pairs + new token
     this.brief('info', 'read_picture_cached', `cache merge (new focus): ${imagePath}`);
-    const description = await this.imgDescribe(imagePath, prompt, signal);
-    const updatedEntry: PictureCacheEntry = { statKey, pairs: [...entry!.pairs, { focus, description }] };
+    const vision = await this.imgDescribe(imagePath, prompt, signal);
+    const updatedEntry: PictureCacheEntry = {
+      version: VISION_CACHE_VERSION,
+      statKey,
+      pairs: [...entry!.pairs, { focus, description: vision }]
+    };
     this.writeCacheFile(cacheFile, updatedEntry);
     const newToken = this.computeCacheToken(imagePath, [...currentFocuses, focus]);
-    return { pairs: updatedEntry.pairs, cacheToken: newToken, frame: this.lastVisionFrame };
+    return { pairs: updatedEntry.pairs, cacheToken: newToken, frame: vision.frame };
   }
 
   /**

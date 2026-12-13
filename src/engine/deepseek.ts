@@ -131,10 +131,11 @@ export async function imgDescribe(
   image: string,
   prompt?: string,
   signal?: AbortSignal,
-  secondImage?: string
+  secondImage?: string,
+  jsonSchema?: object
 ): Promise<string> {
   const model = process.env.DEEPSEEK_VISION_MODEL ?? DEFAULT_DEEPSEEK_VISION_MODEL;
-  return openaiImgDescribe(image, model, prompt, retryChat, signal, secondImage);
+  return openaiImgDescribe(image, model, prompt, retryChat, signal, secondImage, jsonSchema);
 }
 
 /**

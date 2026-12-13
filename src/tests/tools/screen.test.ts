@@ -50,6 +50,7 @@ import { execSync } from 'child_process';
 import { screenTool, resetEnvCacheForTests } from '../../tools/screen.js';
 import { resetScreenBaselineForTests } from '../../utils/screen-diff.js';
 import { createMockContext, createTempDir, removeTempDir, runTool, testSignal } from './test-utils.js';
+import { visionDescription } from '../test-utils/vision-fixtures.js';
 
 describe('screenTool detectEnvironment memoization + probe arg', () => {
   let tempDir: string;
@@ -80,7 +81,7 @@ describe('screenTool detectEnvironment memoization + probe arg', () => {
 
   it('probes the environment exactly once across multiple screen calls (probe default false reuses cache)', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     // First call: detectEnvironment probes the candidate list.
     await runTool(screenTool, ctx, {}, testSignal);
@@ -96,7 +97,7 @@ describe('screenTool detectEnvironment memoization + probe arg', () => {
 
   it('re-probes when probe=true is passed (e.g. after a tool was installed mid-session)', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, {}, testSignal);
     const firstRoundProbes = envProbeCalls();
@@ -117,7 +118,7 @@ describe('screenTool detectEnvironment memoization + probe arg', () => {
 
   it('accepts probe=false explicitly and still reuses the cache', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, { probe: false }, testSignal);
     const firstRoundProbes = envProbeCalls();
@@ -173,9 +174,30 @@ describe('screenTool baseline diff', () => {
     vi.restoreAllMocks();
   });
 
+  it('returns the vision result as a JSON document with confidence and disclaimer', async () => {
+    const ctx = createMockContext(tempDir);
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(
+      visionDescription('A terminal showing an error.', {
+        confidence: 6,
+        annotations: [{ label: 'ok button', x1: 812, y1: 604, x2: 918, y2: 640 }]
+      })
+    );
+
+    const result = await runTool(screenTool, ctx, {}, testSignal);
+
+    expect(result).toContain('```json');
+    const json = JSON.parse(result.slice(result.indexOf('```json') + '```json'.length, result.lastIndexOf('```')) as string);
+    expect(json.description).toBe('A terminal showing an error.');
+    expect(json.confidence).toBe(6);
+    expect(json.confidenceScale).toBe('0..10, larger = more confident');
+    expect(json.disclaimer).toContain('from 0 to 10');
+    expect(json.disclaimer).toContain('larger means the model is more confident');
+    expect(json.annotations).toEqual([{ label: 'ok button', x1: 812, y1: 604, x2: 918, y2: 640 }]);
+  });
+
   it('sends a single image on the first call (no baseline yet)', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     const result = await runTool(screenTool, ctx, {}, testSignal);
 
@@ -185,7 +207,7 @@ describe('screenTool baseline diff', () => {
 
   it('sends screen + difference when the frames are identical (ratio 1.0)', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, {}, testSignal);
     const result = await runTool(screenTool, ctx, {}, testSignal);
@@ -199,7 +221,7 @@ describe('screenTool baseline diff', () => {
 
   it('sends the difference at 0.99922 identical (just above the threshold)', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, {}, testSignal);
     captureState.nextCapture = fixture('low');
@@ -211,7 +233,7 @@ describe('screenTool baseline diff', () => {
 
   it('sends the difference at 0.80 identical (well above the threshold)', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, {}, testSignal);
     captureState.nextCapture = fixture('high');
@@ -235,7 +257,7 @@ describe('screenTool baseline diff', () => {
     fs.writeFileSync(captureState.nextCapture, mostlyDifferent);
 
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, {}, testSignal);
     captureState.nextCapture = path.join(tempDir, 'changed.png');
@@ -248,7 +270,7 @@ describe('screenTool baseline diff', () => {
 
   it('sends a single image when the baseline belongs to another monitor', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
 
     await runTool(screenTool, ctx, {}, testSignal);
     await runTool(screenTool, ctx, { desktop: 2 }, testSignal);
@@ -258,7 +280,7 @@ describe('screenTool baseline diff', () => {
 
   it('keeps the previous baseline when the describe call fails, so the retry still diffs', async () => {
     const ctx = createMockContext(tempDir);
-    vi.mocked(ctx.core.imgDescribe).mockResolvedValue('screen content');
+    vi.mocked(ctx.core.imgDescribe).mockResolvedValue(visionDescription('screen content'));
     await runTool(screenTool, ctx, {}, testSignal); // commits baseline #1
 
     // Call 2 captures a DIFFERENT frame but the vision call fails.

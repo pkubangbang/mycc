@@ -3,6 +3,7 @@
  */
 
 import type { AgentContext } from '../../types.js';
+import { visionDescription } from './vision-fixtures.js';
 
 /**
  * Sample file contents for testing
@@ -46,7 +47,7 @@ export const contextFactories = {
       question: async () => ({ question: '', answer: '', reason: '', source: 'user' as const }),
       webSearch: async () => [],
       webFetch: async () => ({ title: '', content: '', links: [], url: 'https://example.com' }),
-      imgDescribe: async () => '',
+      imgDescribe: async () => visionDescription(''),
       readPictureCached: async () => ({ pairs: [], cacheToken: 'token' }),
       requestGrant: async () => ({ approved: true }),
       requestExternalPathAccess: async (_tool, path) => ({ approved: true, resolvedPath: path }),
