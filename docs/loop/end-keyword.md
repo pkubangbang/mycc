@@ -27,6 +27,30 @@ closes with a registered keyword, and the result is `{}` otherwise (never
 | Name | Meaning at STOP |
 |---|---|
 | `#requestContinuation` | "I am not finished." With zero pinned guards, arms the zero-guard check in `stop-prevent-stop.ts` (see below). |
+| `#requestConclusion` | "This reply closes a chapter." Never holds the turn: STOP notes a `conclusion` reminder for the NEXT COLLECT, which urges the agent to call `mycc_title` and name the chapter it just closed. |
+
+## What `#requestConclusion` does
+
+It is the mirror of `#requestContinuation`: a chapter CLOSED, not work left
+open. It never holds the turn and never arms the STOP guard — the reply that
+closes a chapter is a completed reply, so its stop must stand.
+
+What it buys is the NEXT chat. On every STOP→PROMPT path (auto early return,
+the interactive switch's normal endings, …) `registerConclusionKeyword()` in
+`src/loop/states/stop.ts` parses the reply and, when it closes with the keyword,
+notes `CONCLUSION_REMINDER` (`src/utils/end-keyword.ts`) under the `conclusion`
+topic of `REMINDER_POLICY` (`src/loop/states/collect.ts`). The next COLLECT
+round carries that row into the LLM's context, so the agent is urged to call
+`mycc_title` and name the chapter it just closed. The reminder also states the
+scope rule: use the keyword ONLY when a chapter genuinely ends, never as a
+habit, and never alongside `#requestContinuation` (only the last keyword counts).
+
+| Detail | Rule |
+|---|---|
+| Written when | at STOP, not deferred to the next PROMPT — a compaction in between would swallow the declaration |
+| Retention | `once`; the producer blanks its own predecessor (`blankNotesByTopic('conclusion', 0)`) so concluded turns never accumulate rows |
+| Scope | main agent only — teammates report by mail and have no window title |
+| Not registered for | ESC wrap-ups and the STOP error path (the user taking control back is not a chapter end) |
 
 ## What `#requestContinuation` does
 

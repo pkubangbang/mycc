@@ -45,6 +45,7 @@ const OUTPUT_BEHAVIOR_TAIL_LINES: readonly string[] = [
   "- Reply in the user's language.",
   '- Use read_file/write_file/edit_file, not bash, to read or write files.',
   '- Task unfinished? End the message with #requestContinuation.',
+  '- Only when a whole chapter ENDS, close the message with #requestConclusion (mycc then asks you to name it with mycc_title).',
   '- Conclusion first; no filler.'
 ];
 
@@ -77,6 +78,10 @@ export function buildOutputBehaviorSection(): string {
       'bash bypasses the tool layer, so downstream features cannot tell which files you read.',
     '- When the task is unfinished, end the message with `#requestContinuation`. mycc strips it from what ' +
       'the user sees — never from the journal — and then re-judges your ending before letting the turn end.',
+    '- When a whole CHAPTER ends (the work you just finished is a navigable unit), close the message with ' +
+      '`#requestConclusion`: the next reply is reminded to call `mycc_title` and name that chapter. Use it ' +
+      'ONLY when a chapter genuinely ends — not as a habit, and never together with `#requestContinuation` ' +
+      '(only the last keyword of a message counts).',
     '',
     '### How to Shape a Reply and an Explanation',
     'These govern how you SPEAK; they never change what you DO.',

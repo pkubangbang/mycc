@@ -105,7 +105,12 @@ export const REMINDER_POLICY: Readonly<Record<string, ReminderPolicy>> = {
   // replaced) would never fire for it. stop.ts therefore retires its own
   // predecessor with `blankNotesByTopic('preventstop', 0)` before noting — the
   // same producer-owns-its-retirement rule the empty-todo path uses below.
-  preventstop: { category: 'SYSTEM', every: 1, retention: 'once' }
+  preventstop: { category: 'SYSTEM', every: 1, retention: 'once' },
+  // `#requestConclusion` — the model declared "this reply closes a chapter".
+  // STOP notes it as a pending marker, so the next COLLECT can say what it
+  // buys. 'once': the newest declaration is current and stop.ts retires its own
+  // predecessor before noting, so a run of concluded turns leaves one row.
+  conclusion: { category: 'SYSTEM', retention: 'once' }
 };
 
 /** The registry's cadence for a topic, clamped. Undefined ⇒ not a cadenced producer. */
