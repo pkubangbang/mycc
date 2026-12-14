@@ -55,7 +55,7 @@ check, set it at roughly **70–80 % of the model's max context** (e.g.
 
 ## Features
 
-- **tool use**: over 30 tools available for LLM, from basic `bash/read/write/edit`, to advance tools like `web_search`, `read_image`, and `wiki_put`(RAG).
+- **tool use**: over 30 tools available for LLM, from basic `bash/read/write/edit`, to advance tools like `web_search`, `read_picture`, and `wiki_put`(RAG).
 
 - **team collaboration**: mycc starts with a single `lead`; teammates can be spawned by you or the `lead` to enable collaboration.
 
@@ -63,7 +63,7 @@ check, set it at roughly **70–80 % of the model's max context** (e.g.
 
 - **skill use**: describe the specialist knowledge using markdown, and LLM will learn it when needed.
 
-- **mindmap**: compile your `MYCC.md` into a navigable knowledge tree; agents retrieve context on-demand via `get_node` tool for efficient knowledge navigation.
+- **mindmap**: compile your `MYCC.md` into a navigable knowledge tree; agents retrieve context on-demand via the `recall` tool for efficient knowledge navigation.
 
 - **extensibility**: you can bring your own tools/skills into mycc, at project-level, or at the user-level that shared across projects.
 

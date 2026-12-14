@@ -10,7 +10,7 @@ The mindmap is a navigable knowledge structure compiled from your project's `MYC
 
 - **Efficient Context**: Only load the knowledge you need, when you need it
 - **Structured Navigation**: Traverse knowledge hierarchically via paths
-- **On-Demand Retrieval**: Agent pulls relevant context via `get_node` tool
+- **On-Demand Retrieval**: Agent pulls relevant context via the `recall` tool
 - **Persistent Memory**: Compiled mindmap persists across sessions
 
 ## Slash Commands
@@ -110,37 +110,37 @@ Check if the mindmap is in sync with the source file.
 ✓ Mindmap is valid and in sync with MYCC.md
 ```
 
-## Tool Usage: get_node
+## Tool Usage: recall
 
-The `get_node` tool is available to the agent for knowledge retrieval.
+The agent-facing tool is `recall` (registered in `src/tools/recall.ts`). `get_node(mindmap, id)` is an **internal** helper (`src/mindmap/get-node.ts`) used by `recall` and the `/mindmap get` slash command — it is never registered as a tool, so an agent cannot call it directly.
 
 ### Tool Definition
 
 ```
-Tool: get_node
-Description: Retrieve a node from the mindmap by path.
+Tool: recall
+Description: Explore the mindmap knowledge tree by path.
 Parameters:
-  - path (required): Slash-separated path to the node (e.g., "/skill/example")
+  - path (required): Slash-separated path to the node (e.g., "/skill/example"); "/" for the root
 Returns:
-  - Node information including title, summary, and children
+  - Node information including title, summary, text and children
 ```
 
 ### How Agents Use It
 
 When an agent needs project-specific knowledge:
 
-1. **Start from root**: Agent queries `/` to see top-level topics
+1. **Start from root**: Agent calls `recall(path="/")` to see top-level topics
 2. **Navigate down**: Agent follows children paths to relevant sections
 3. **Retrieve context**: Agent uses node summaries for understanding
 
 **Example Agent Workflow:**
 ```
 Agent receives query about skills →
-Agent calls get_node(path="/") →
+Agent calls recall(path="/") →
 Sees "skill" in children →
-Agent calls get_node(path="/skill") →
+Agent calls recall(path="/skill") →
 Sees "loading" in children →
-Agent calls get_node(path="/skill/loading") →
+Agent calls recall(path="/skill/loading") →
 Gets detailed summary about skill loading
 ```
 
@@ -148,7 +148,7 @@ Gets detailed summary about skill loading
 
 At startup, the agent receives:
 - Root node summary
-- Instruction: "Use `get_node` tool to navigate project knowledge as needed"
+- Instruction: "Use the `recall` tool to navigate project knowledge as needed"
 
 This replaces loading the entire MYCC.md into context.
 
@@ -176,7 +176,7 @@ When mycc starts:
 │     └─ Add navigation instruction                               │
 │                                                                 │
 │  3. Agent ready with minimal context                            │
-│     └─ Agent uses get_node for on-demand knowledge             │
+│     └─ Agent uses recall for on-demand knowledge                │
 └────────────────────────────────────────────────────────────────┘
 ```
 

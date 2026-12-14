@@ -287,7 +287,7 @@ export class Loader implements DynamicLoader, SkillModule {
   }
 
   /**
-   * Load user skills from ~/.mycc/skills/
+   * Load user skills from ~/.mycc-store/skills/
    */
   private loadUserSkills(): void {
     const userSkillsDir = getUserSkillsDir();

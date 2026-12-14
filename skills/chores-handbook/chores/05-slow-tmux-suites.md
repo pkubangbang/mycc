@@ -98,8 +98,8 @@ process alive) — that is the invariant the fix intentionally keeps.
 ### Verify (cheap, always-run substitutes)
 
 ```bash
-npx tsc --noEmit -p src/tests/tsconfig.json     # ordering changes still typecheck
-npx vitest run src/tests/serve/serve-start-failure.test.ts src/tests/serve/serve-registry-onready.test.ts
+pnpm lint                                        # includes the TypeScript type check
+pnpm exec vp test run src/tests/serve/serve-start-failure.test.ts src/tests/serve/serve-registry-onready.test.ts
 ```
 
 Neither proves the PTY behaviour; they prove the serve layer still starts and

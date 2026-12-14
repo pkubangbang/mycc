@@ -403,7 +403,7 @@ compaction snapshot line.
 Cadence: TOOL(3) → COLLECT(8), list visible on 4–7; and the
 completes-the-last-todo case still decrements (no stuck countdown).
 
-Gate: fold/loop/state-machine suites → full suite → `npx vp check`. The three
+Gate: fold/loop/state-machine suites → full suite → `pnpm exec vp check`. The three
 pre-existing `src/tests/tools/test-utils.ts` `TS2552 'expect'` errors are
 byte-identical to HEAD and stay out of scope.
 

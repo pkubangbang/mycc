@@ -331,9 +331,9 @@ All four gates green after the change:
 
 | Gate | Command | Result |
 |------|---------|--------|
-| Source type-check | `npx tsc --noEmit` | pass |
-| Test type-check   | `npx tsc --noEmit -p tsconfig.test.json` | pass |
-| Targeted tests    | `npx vitest run src/tests/context/shared/todo.test.ts src/tests/tools/todo-update.test.ts src/tests/tools/todo-create.test.ts` | 67/67 pass |
+| Source type-check | `pnpm exec vp check` | pass |
+| Test type-check   | `pnpm exec vp check` (includes test sources) | pass |
+| Targeted tests    | `pnpm exec vp test run src/tests/context/shared/todo.test.ts src/tests/tools/todo-update.test.ts src/tests/tools/todo-create.test.ts` | 67/67 pass |
 | Lint              | `pnpm lint` (eslint src/) | pass |
 
 New/changed tests:

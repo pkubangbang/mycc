@@ -122,12 +122,14 @@ The signature of `summarize_node` is:
 summarize_node(mindmap: Mindmap, id: string) -> string
 ```
 
-### 4. get_node
+### 4. get_node (internal helper)
 
 Given a mindmap, get a node's information by its path(id).
 Returns the node's information.
 
-The signature of `get_node` is:
+`get_node` is an **internal** function (`src/mindmap/get-node.ts`) used by the
+agent-facing `recall` tool (`src/tools/recall.ts`) and by the `/mindmap get`
+slash command; it is NOT registered as a tool. The signature is:
 ```
 get_node(mindmap: Mindmap, id: string) -> Node
 ```

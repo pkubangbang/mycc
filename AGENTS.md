@@ -27,8 +27,22 @@ which resolves it reliably:
 - ad hoc: `pnpm exec vp <subcommand>`
 - after a manual edit dirties formatting, re-run `pnpm exec vp fmt`, never
   `npx oxfmt` (config-less, pollutes) or bare `vp`
-- `pnpm lint`/`pnpm test` is the precommit gate: never run them by hand "to
-  be sure" right before a `git_commit` — the gate runs them in the same turn
+- `pnpm lint`/`pnpm test` is the commit gate: run them **deliberately** before
+  handing work over — the precommit hook does NOT run them (see below)
+
+### The precommit hook is lint-only (and not installed here)
+
+`.vite-hooks/pre-commit` runs `vp staged`, wired in `vite.config.ts` as
+`staged: { '*': 'vp check --fix' }` — it formats and lints **staged files
+only** and runs **no tests**. `git_commit` itself invokes neither. Two
+consequences:
+
+- never assume a commit proved the suite ran; `pnpm test` is a separate,
+  deliberate act
+- in this checkout the hook is not installed: `core.hooksPath` points at
+  `.git/hooks`, which holds only `*.sample` files, and `.vite-hooks/pre-commit`
+  is committed mode `100644` — it must be `chmod +x`-ed before any `vp config`
+  wiring can execute it
 
 ### Validation
 

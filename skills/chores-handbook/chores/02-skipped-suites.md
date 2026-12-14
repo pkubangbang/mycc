@@ -42,7 +42,7 @@ run the whole file — the skipped cases stay skipped and the live cases run:
 
 ```powershell
 # Run each file that harbours skipped cases (fast; skipped cases remain skipped)
-npx vitest run src/tests/mycc-compose-shim-parse.test.ts src/tests/mycc-compose-peers.test.ts src/tests/mycc-compose-down.test.ts src/tests/mycc-compose-up-pipeline.test.ts
+pnpm exec vp test run src/tests/mycc-compose-shim-parse.test.ts src/tests/mycc-compose-peers.test.ts src/tests/mycc-compose-down.test.ts src/tests/mycc-compose-up-pipeline.test.ts
 ```
 
 To actually EXERCISE a skipped case, flip `it.skip`/`describe.skip` → `it`/
@@ -52,15 +52,16 @@ back. Keep the un-skip LOCAL — do not commit it.
 ### Two hard rules for these suites
 
 1. **Run them through the `bash` tool, redirecting output to a file** — e.g.
-   `npx vitest run <files> > .mycc/tmp-test.txt 2>&1`. A foreground bash call
+   `pnpm exec vp test run <files> > .mycc/tmp-test.txt 2>&1`. A foreground bash call
    is capped at **60s** and these suites spawn processes; piping vitest output
    through `Select-String`/`Select-Object` can hang the wrapper to the cap even
    when tests finish in seconds (leaked child handles). Redirect to a file and
    read the file. For the FULL suite use a background task (`bg_create`).
-   > The repo's `test-after-edit` commit hook registers only a test run invoked
-   > via the `bash` tool — a `bg_create` run is invisible to it and will leave
-   > `git_commit` blocked. If the hook blocks you, run at least one (even
-   > trimmed) `bash`-tool vitest run before committing.
+   > There is **no** `test-after-edit` commit hook: `.vite-hooks/pre-commit`
+   > runs `vp staged` → `vp check --fix` (format + lint of staged files, no
+   > tests) and it is not even installed in a default checkout. A `bg_create`
+   > test run is therefore perfectly valid before `git_commit`; nothing blocks
+   > the commit for lack of a foreground test run.
 
 2. **Never delete a skipped case to make CI green.** The convention is
    skip-not-delete: the coverage stays, the cost is deferred. Delete only

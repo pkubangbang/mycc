@@ -235,7 +235,7 @@ Judge on **observable state**, in this order. Any FAIL is a stop: fix, re-run fr
 The default suite keeps the parts assertable without a socket:
 
 ```bash
-npx vitest run src/tests/peer/ src/tests/tools/peer_list.test.ts
+pnpm exec vp test run src/tests/peer/ src/tests/tools/peer_list.test.ts
 ```
 
 If a wire or compose change is made, the manual run above is the only proof that

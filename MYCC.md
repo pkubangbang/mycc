@@ -63,13 +63,13 @@ This section captures the terms specific to this project.
 
 **Skill Suggestion (proactive discovery, COLLECT step 6)** — after each turn the COLLECT state runs `skillSuggester.suggestSkill` (`src/loop/states/collect-skill.ts`, invoked from `collect.ts` step 6), a proactive skill-discovery pass that surfaces relevant skills the agent has NOT yet loaded. It composes a **composite text** from three sources: **brief** = `turn.lastBriefMessage` (the agent's self-reported focus, set in TOOL), **query** = the freshest steering note or `turn.lastUserQuery` (the **trigger source** — extraction runs ONLY when query changes), **hint** = `turn.lastHintFocus` (the hint round's `focus_on`, captured in step 3). The composite is sent to the SHARED LLM extractor (`extractKeywords` in `src/loop/keyword-extractor.ts`, the same primitive used by the on-demand `skill_search` tool, so discovery and search rank identically), which returns **significance-ordered** English keywords (most discriminative first, max 5 relevant) plus a free-form semantic query. Skills are then **scored** — no longer filtered by the old `min(Y-1,(X/W)*Y)` baseline gate. **Scoring contract** (shared byte-for-byte with `skill_search`): (1) **Positional points** — for each significance-ordered keyword `kw[i]` (i < 5), every skill owning `kw[i]` as an exact case-insensitive token earns `[10, 7, 5, 3, 2][i]` points (Motor-racing style); `points > 0` is a HARD precondition, so a pure-semantic skill can never surface (0 × anything = 0). (2) **Semantic boost** — `boost = 1 + (sim − getSkillMatchThreshold())` when `sim > threshold` (neutral 1.0 at the 0.5 threshold; 0.7 → 1.2, 0.9 → 1.4); a keyword-matched skill that misses the semantic window (or a failed wiki call) keeps `boost = 1.0` — it is **never excluded** on semantic grounds (soft boost, not intersection). (3) **score = points × boost**; keep `score > 10` STRICT; sort desc; take the **top 3**. Because points ≥ 12 passes unconditionally and points ≤ 5 never can, the gate lets keyword-strong matches stand alone while a 7–10 point match must ride a genuine semantic hit. The single semantic `ctx.wiki.get` call uses a **flat `topK = 50`** (NOT derived from `listSkills().length` — the `skills` wiki domain is SHARED ACROSS PROJECTS and accumulates other projects' rows, so the loaded-skill count is not an upper bound); a saturated window (`results.length === topK`) logs a warning. Ranked skills are partitioned by `getSkillTriologueStatus` (a private method on `SkillSuggester`) into three classes — **new** (never mentioned in the triologue), **suggested** (appeared in a prior `[HINT]` note or `skill_search` result), **loaded** (already `skill_load`-ed this session) — and a single `[HINT]` note is injected via `triologue.note('HINT', ...)`. The extractor is the SHARED module consumed by both `collect-skill.ts` and `skill_search.ts`; dedup logic is a private method on `SkillSuggester`.
 
-**mindmap** — a tree-structured knowledge system compiling markdown files (like `MYCC.md`) into a navigable JSON structure. Each node has an ID (slash-separated path), text, title, summary (LLM-generated), level, children, links. The agent queries nodes via `get_node`/`recall` for efficient context retrieval. Compilation is one-way: `MYCC.md --> [compile_mindmap] --> mindmap.json`. Each agent has an independent mindmap instance (process isolation). **Patch line**: agent-discovered knowledge is recorded as append-only patches in `.mycc/mindmap-patch.jsonl` (add/update/delete), replayed into the in-memory tree at load time. `/mindmap compile` rebuilds patches (BFS dedup/stale-removal) and **preserves MYCC.md-deleted nodes as `add` patches** so trimmed content survives as patch-added knowledge. See `docs/mindmap/mindmap-design.md` and `docs/mindmap/mindmap-redesign.md`.
+**mindmap** — a tree-structured knowledge system compiling markdown files (like `MYCC.md`) into a navigable JSON structure. Each node has an ID (slash-separated path), text, title, summary (LLM-generated), level, children, links. The agent queries nodes via `recall` for efficient context retrieval. Compilation is one-way: `MYCC.md --> [compile_mindmap] --> mindmap.json`. Each agent has an independent mindmap instance (process isolation). **Patch line**: agent-discovered knowledge is recorded as append-only patches in `.mycc/mindmap-patch.jsonl` (add/update/delete), replayed into the in-memory tree at load time. `/mindmap compile` rebuilds patches (BFS dedup/stale-removal) and **preserves MYCC.md-deleted nodes as `add` patches** so trimmed content survives as patch-added knowledge. See `docs/mindmap/mindmap-design.md` and `docs/mindmap/mindmap-redesign.md`.
 
-**wiki, vector store** — a persistent knowledge base using LanceDB for vector similarity search, with WAL (Write-Ahead Log) files for audit and rebuild. Each document has hash, domain, title, content, references, embedding vector. Components (`src/context/parent/wiki.ts`): `wiki.get/put/rebuild/listDomains`. Tools: `wiki_get`, `wiki_put`, `wiki_prepare`. Config: embedding model `nomic-embed-text` (`OLLAMA_EMBEDDING_MODEL`), duplicate threshold 0.95, content limits 50-1000 chars. WAL stored in `~/.mycc-store/wiki/logs/YYYY-MM-DD.wal`; rebuild via `/wiki rebuild`.
+**wiki, vector store** — a persistent knowledge base using LanceDB for vector similarity search, with WAL (Write-Ahead Log) files for audit and rebuild. Each document has hash, domain, title, content, references, embedding vector. Components (`src/context/parent/wiki.ts`): `wiki.get/put/rebuild/listDomains`. Tools: `wiki_get`, `wiki_put`, `wiki_prepare`. Config: embedding model `nomic-embed-text` (`OLLAMA_EMBEDDING_MODEL`), duplicate threshold 0.95, content limits 10-1000 tokens. WAL stored in `~/.mycc-store/wiki/logs/YYYY-MM-DD.wal`; rebuild via `/wiki rebuild`.
 
 **Auto-Claim** — idle child processes automatically claim unassigned issues. When a child enters IDLE state (no tool calls), it polls for new mail and scans issues for `pending` + no owner + no blockers, then atomically claims the first match.
 
-**health-check** — runs at startup to validate Ollama connectivity and model availability: (1) server reachable, (2) model exists and can process requests, (3) `TOKEN_THRESHOLD` ≤ 80% of model's context length. Implementation `src/setup/ollama-health-check.ts` (`checkHealth` → `HealthCheckResult`). CLI flag `--skip-healthcheck` bypasses; on failure, prompts retry or exit.
+**health-check** — runs at startup to validate Ollama connectivity and model availability: (1) server reachable, (2) model exists and can process requests, (3) `TOKEN_THRESHOLD` ≤ 80% of model's context length. Implementation `src/engine/health-check.ts` (exports `probeModel` / `probeEmbeddingModel`; each provider also exports its own `healthCheck()`), with the 80% rule in `src/engine/ollama.ts`. CLI flag `--skip-healthcheck` bypasses; on failure, prompts retry or exit.
 
 ### Hookish Skills
 
@@ -116,7 +116,7 @@ Implementation: `src/context/grant/bash-judge.ts`. The full system-prompt wordin
 
 | Agent Type | Available Tools |
 |------------|-----------------|
-| Lead (main) | All 49 built-in tools, except `question` (child-only) |
+| Lead (main) | All 47 built-in tools, except `question` (child-only) |
 | Teammate (child) | All shared tools (`['main','child']`) plus `question`. Cannot use the main-only set below. |
 
 **Main-only tools**: `mycc_title`, `read_read`, `broadcast`, `hand_over`, `plan_on`, `plan_off`, `todo_pinning`, `tm_create`, `tm_remove`, `tm_await`, `peer_list`, `peer_connect`, `peer_disconnect`.
@@ -139,7 +139,7 @@ A Vue 3-based WebUI is served by mycc itself via an embedded Express + Vite + We
 
 **esc-aware wrap-up:** on ESC during LLM inference the system enters **wrap-up mode** — the LLM call is aborted via AbortController, a quick "wrap-up" LLM call runs in background to produce a concise text-only response, the prompt line reappears immediately, and the wrap-up result is displayed when ready (with commit/rollback logic). Grace period: if the user starts typing before wrap-up completes, the result is discarded. See `docs/loop/esc-wrap-up-redesign.md`. `ctx.core.escAware(operation, onCleanUp)` wraps slow operations for ESC-aware quick return — on ESC the original promise continues in background, `onCleanUp` is invoked immediately, its result returned to the caller. `Core.escAware()` (parent) uses `agentIO.onNeglected()`; `ChildCore.escAware()` is a placeholder (TODO: IPC). Use `escAware` for high-level operations (tool execution, file ops, network requests); use a manual `AbortController` for low-level stream handling (`retryChat()`, hint round). Currently used by tool execution (`src/loop/states/tool.ts`).
 
-**crossroad:** improves LLM response quality by detecting "turning words" (e.g., "However", "Wait", "但", "但是") in the draft response, generating alternative continuations via parallel `forkChat` calls, selecting the best path while preserving prompt cache. Implementation: `src/hook/crossroad.ts` (runs in the HOOK state before tool execution; debug with `--debug-tp`). Consecutive crossroads contribute to the hint round confusion index.
+**crossroad:** improves LLM response quality by detecting "turning words" (e.g., "However", "Wait", "但", "但是") in the draft response, generating alternative continuations via parallel `forkChat` calls, selecting the best path while preserving prompt cache. Implementation: `src/loop/crossroad.ts` (invoked from the LLM stage, `src/loop/states/llm.ts`; observed via `-v` verbose). Consecutive crossroads contribute to the hint round confusion index.
 
 **@-prefix teammate label convention:** teammate tool output and status messages are routed to a separate `state.teammateMessages` array rather than the main chat log. Routing is decided by a string convention on the existing `label` field — no new WS message types, no `sender` field. The label is `@<teammate>/<tool>` (e.g., `@coder/bash`); `@` marks a teammate message, `/` splits teammate name from tool name. No tool tag → `@<teammate>`. Data flow: the tool tag was historically dropped at the IPC boundary, so **child** (`src/context/child/core.ts`, `ChildCore.brief()`) forwards `tool` in the `log` IPC payload, and **parent** (`src/context/parent/team.ts`, `handleChildMessage()`) builds `@${sender}/${tool}` (falls back to `@${sender}`). Other lifecycle paths (`teammate_ready`, `eta_update`, `status`, `exit`/`error`) are intentionally NOT prefixed. Frontend (`src/web/src/main.ts`): messages whose `label` starts with `@` go into `teammateMessages`; `/history` returns a flat array the client splits. Approximate persistence: teammate messages flow through the same `messageLog` (`MAX_LOG_SIZE = 1000`), replayed on reconnect, but lost on serve stop/restart (the transcript records teammate turns, not their brief/log output).
 
@@ -208,7 +208,7 @@ tmux kill-session -t mycc-test
 
 Combine with `-v` (verbose) for maximum detail.
 
-**Docker Support:** a Dockerfile is provided at project root. The Docker setup builds mycc in a Node.js container, supports auto-input/output via JSONL files, and is useful for CI/CD pipelines and automated testing. `docker build -t mycc .` then `docker run -it mycc`.
+**Docker Support:** no `Dockerfile` is provided — the bootstrap install mode is documented (as history) in `docs/ops/docker-bootstrap-install.md`.
 
 ### Built-in Skills Reference
 
@@ -218,8 +218,8 @@ mycc ships with the following built-in skills (in `skills/` directory):
 |-------|-------------|
 | `self-learning` | Bloom's 2-Sigma tutor — guides the LLM to teach the user, with `todo_create`/`todo_update` integration for progress tracking |
 | `mycc-self-awareness` | Meta-knowledge about mycc itself — capabilities, architecture, and how to interact with the system |
-| `coordination` | Human-in-the-loop guidance for lead-teammate collaboration workflow |
-| `hint-round` | Encourages wiki search when stuck on errors or missing knowledge |
+| `coordination` | Multi-agent coordination workflows — named patterns (Divide-and-Conquer, Pipeline, Peer Review, Funnel, Debate…) that define who talks to whom, plus spawn/issue/enforcement rules |
+| `plan-quality` | Strengthens a plan before it is presented: pitfall check, section-by-section confirmation, scope/correlation design review |
 | `environment-detection` | Multi-platform directory detection with PowerShell/Bash/CMD cheatsheets |
 | `add-tool` | Step-by-step guide for adding custom tools to the project |
 | `create-skill` | Meta-skill for creating new skills with templates (process, reference, lesson, hookish) |
@@ -228,6 +228,19 @@ mycc ships with the following built-in skills (in `skills/` directory):
 | `clear-sessions` | Session cleanup and management |
 | `compact-on-intent-trap` | Automatic compaction when agent is stuck in intent loops |
 | `mycc-online-test` | Live verification of a change against a running instance: `bg_create(mycc --serve <port>)` + `agent-browser` for the WebUI, `tmux` + `send-keys` for the CLI |
+| `chores-handbook` | Index of recurring and infrequent high-risk maintenance chores on mycc |
+| `hand-over-ethics` | Gate that catches `hand_over` misuse before an irreversible popup opens |
+| `install-from-zip` | Installs a skill from a `.zip` archive into mycc, end to end |
+| `learn-from-past` | After `brief` confidence 10, offers to capture the success as a reusable skill note |
+| `lfplater-skill-manager` | Turns captured success-notes into reusable skills, headlessly (daemon) |
+| `mdcalc` | Multi-step numeric and date math via the Markdown Calculator (`mdcalc`) |
+| `mediator` | Wires multiple SEPARATE mycc instances (same machine) through channel files |
+| `mycc-compose` | Brings up, resumes, and manages a GROUP of mycc instances from a topology file |
+| `serve-public-dir` | Serves static files (images, PDFs, screenshots) from a chosen directory |
+| `worktree` | Manages git worktrees for parallel branch work via bash commands |
+| `mycc-jargon-*` | Five jargon skills declaring this project's own vocabulary (`mycc-jargon-team`, `-loop`, `-triologue`, `-runtime`, `-knowledge`) |
+
+**Not a skill:** `hint-round` is a loop mechanism (`src/loop/hint-round.ts`, `CONFUSION_THRESHOLD = 10`), not a skill directory.
 
 Skills are loaded from three layers: built-in (`skills/`), project (`.mycc/skills/`), and user (`~/.mycc-store/skills/`). Built-in skills have the highest priority.
 

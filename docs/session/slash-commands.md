@@ -153,7 +153,7 @@ agent >> /skills
 
 ### /save
 
-**Description**: Save current session to `~/.mycc/sessions`.
+**Description**: Save current session to `~/.mycc-store/sessions`.
 
 **Usage**:
 ```
