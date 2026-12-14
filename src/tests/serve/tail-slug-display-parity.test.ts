@@ -1,19 +1,19 @@
 import { describe, it, expect } from 'vite-plus/test';
 import { projectDisplayRecord } from '../../serve/serve-history.js';
-import { closingEndKeyword, bodyWithoutEndKeyword } from '../../web/src/submitted-text.js';
+import { closingTailSlug, bodyWithoutTailSlug } from '../../web/src/submitted-text.js';
 import type { TranscriptRecord } from '../../loop/triologue/transcript.js';
 
 /**
- * end-keyword-display-parity.test.ts — ONE display rule, every surface.
+ * tail-slug-display-parity.test.ts — ONE display rule, every surface.
  *
- * The projection emits nothing but the model's text: no `endKeyword`, no `body`,
+ * The projection emits nothing but the model's text: no `tailSlug`, no `body`,
  * no rewriting. The WebUI decides at render time whether a row CLOSES with a
  * registered keyword (draw a capsule) and what body to draw (that text minus the
  * one closing token). Because the decision lives in the client copy of the
  * closing rule (src/web/src/submitted-text.ts), this file pins the pair
  * (projection, render rule) together:
  *
- *   - a marked row's drawn body is `bodyWithoutEndKeyword(content)`, i.e. the
+ *   - a marked row's drawn body is `bodyWithoutTailSlug(content)`, i.e. the
  *     token appears EXACTLY once (in the capsule, not also in the prose);
  *   - a row that only QUOTES the keyword keeps it verbatim and draws no capsule;
  *   - a USER row keeps the token (it is their text) and, by the component's
@@ -21,7 +21,7 @@ import type { TranscriptRecord } from '../../loop/triologue/transcript.js';
  *   - a CARD row's content is never drawn (CardItem renders `card.query`).
  *
  * Kept at the projection + rule level deliberately: mounting the Vue component
- * would duplicate the `endKeyword` computed instead of asserting its inputs.
+ * would duplicate the `tailSlug` computed instead of asserting its inputs.
  */
 
 function assistantRecord(content: string): TranscriptRecord {
@@ -47,16 +47,16 @@ describe('assistant rows', () => {
 
     expect(row).not.toBeNull();
     expect(row!.content).toBe(DECLARED);
-    expect('endKeyword' in row!).toBe(false);
+    expect('tailSlug' in row!).toBe(false);
     expect('body' in row!).toBe(false);
     // What the renderer then does with it.
-    expect(closingEndKeyword(row!.content)).toBe('requestContinuation');
-    expect(bodyWithoutEndKeyword(row!.content)).toBe('Still working on it.');
+    expect(closingTailSlug(row!.content)).toBe('requestContinuation');
+    expect(bodyWithoutTailSlug(row!.content)).toBe('Still working on it.');
   });
 
   it('draw exactly once: body + capsule never repeat the token', () => {
     const row = projectDisplayRecord(assistantRecord(DECLARED))!;
-    const drawn = `${bodyWithoutEndKeyword(row.content)} #${closingEndKeyword(row.content)}`;
+    const drawn = `${bodyWithoutTailSlug(row.content)} #${closingTailSlug(row.content)}`;
     const occurrences = drawn.split('requestContinuation').length - 1;
     expect(occurrences).toBe(1);
   });
@@ -65,8 +65,8 @@ describe('assistant rows', () => {
     const row = projectDisplayRecord(assistantRecord(QUOTED))!;
 
     expect(row.content).toBe(QUOTED);
-    expect(closingEndKeyword(row.content)).toBeNull();
-    expect(bodyWithoutEndKeyword(row.content)).toBe(QUOTED);
+    expect(closingTailSlug(row.content)).toBeNull();
+    expect(bodyWithoutTailSlug(row.content)).toBe(QUOTED);
   });
 
   it('mark a CRLF-terminated closing keyword for the capsule', () => {
@@ -74,8 +74,8 @@ describe('assistant rows', () => {
     const row = projectDisplayRecord(assistantRecord(text))!;
 
     expect(row.content).toBe(text);
-    expect(closingEndKeyword(row.content)).toBe('requestContinuation');
-    expect(bodyWithoutEndKeyword(row.content)).toBe('Still working on it.');
+    expect(closingTailSlug(row.content)).toBe('requestContinuation');
+    expect(bodyWithoutTailSlug(row.content)).toBe('Still working on it.');
   });
 });
 
@@ -85,7 +85,7 @@ describe('user rows', () => {
 
     expect(row).not.toBeNull();
     expect(row!.content).toBe(DECLARED);
-    expect('endKeyword' in row!).toBe(false);
+    expect('tailSlug' in row!).toBe(false);
     // The component guards on `isUser`, so the capsule is never drawn for these
     // rows even though the text closes with the keyword.
     expect(row!.type).toBe('user');
@@ -109,7 +109,7 @@ describe('card rows', () => {
     const row = projectDisplayRecord(record)!;
 
     expect(row.type).toBe('card');
-    expect('endKeyword' in row).toBe(false);
+    expect('tailSlug' in row).toBe(false);
     expect('body' in row).toBe(false);
   });
 });

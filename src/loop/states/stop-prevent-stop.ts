@@ -25,7 +25,7 @@
  * push the agent back to work. It must NOT depend on the model's own verdict
  * about its reply — a model that believes it is done never declares "not
  * finished", and that belief is exactly what the check audits.
- * The trailing `#requestContinuation` keyword (docs/loop/end-keyword.md) is an
+ * The trailing `#requestContinuation` keyword (docs/loop/tail-slug.md) is an
  * ADDITIONAL arm for interactive mode, where PROMPT blocks on a human who is
  * about to judge the same report and an unconditional fork on every turn end is
  * not worth its cost.
@@ -68,7 +68,7 @@ import { forkChat } from '../../engine/chat-provider.js';
 import { startSpinner, stopSpinner } from '../../engine/chat-helpers.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
 import { isVerifiedEnding } from '../../config.js';
-import { parseEndKeyword } from '../../utils/end-keyword.js';
+import { parseTailSlug } from '../../utils/tail-slug.js';
 import { willParkInAwait } from '../await-park.js';
 
 /**
@@ -216,14 +216,14 @@ export function parsePreventStopResult(raw: string): PreventStopVerdict[] | null
 export async function checkPreventStop(env: MachineEnv, finalContent?: string): Promise<PreventStopResult> {
   const { triologue, ctx } = env;
   const guards = ctx.todo.getPreventStopTodos();
-  const end = parseEndKeyword(finalContent ?? '');
+  const end = parseTailSlug(finalContent ?? '');
 
   // VERIFIED ENDING (zero guards): INFERRED, so it arms exactly where an
   // inferred "unfinished" is unrecoverable — when this turn end PARKS the loop
   // in AWAIT (the same predicate PROMPT uses to make that decision), because
   // there nothing pushes the agent back to work, and, in interactive mode, only
   // when the model DECLARES "not finished" by closing its message with
-  // `#requestContinuation` (docs/loop/end-keyword.md). When the loop parks, the
+  // `#requestContinuation` (docs/loop/tail-slug.md). When the loop parks, the
   // keyword is irrelevant: the model's own verdict about its reply must not
   // decide whether that reply is audited. Main scope only: children mail the
   // lead, which is their completion channel.

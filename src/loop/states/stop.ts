@@ -132,7 +132,7 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     // (DECLARED, holds in every mode) and the model's closing
     // `#requestContinuation` keyword (the additional arm for the inferred
     // zero-guard check in interactive mode — see stop-prevent-stop.ts and
-    // docs/loop/end-keyword.md). Placement still matters: in auto, STOP→PROMPT
+    // docs/loop/tail-slug.md). Placement still matters: in auto, STOP→PROMPT
     // parks the loop, so the gate must fire before the `getAuto()` return
     // below. ESC above always wins.
     //

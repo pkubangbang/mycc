@@ -1,5 +1,5 @@
 /**
- * Tests for end-keyword.ts — the END-KEYWORD contract.
+ * Tests for tail-slug.ts — the END-KEYWORD contract.
  *
  * The grammar has four load-bearing rules, each locked here:
  *   1. `#` + identifier, and ONLY a registered name counts.
@@ -9,70 +9,70 @@
  *      are ordinary prose and survive every projection verbatim.
  */
 import { describe, it, expect } from 'vite-plus/test';
-import { parseEndKeyword, splitEndKeyword, END_KEYWORDS } from '../../utils/end-keyword.js';
+import { parseTailSlug, splitTailSlug, END_TAIL_SLUGS } from '../../utils/tail-slug.js';
 
-describe('END_KEYWORDS registry', () => {
+describe('END_TAIL_SLUGS registry', () => {
   it('registers requestContinuation', () => {
-    expect(END_KEYWORDS.requestContinuation).toBe(true);
+    expect(END_TAIL_SLUGS.requestContinuation).toBe(true);
   });
 });
 
-describe('parseEndKeyword — closing position', () => {
+describe('parseTailSlug — closing position', () => {
   it('detects the keyword as the last token', () => {
-    expect(parseEndKeyword('Work remains. #requestContinuation').name).toBe('requestContinuation');
+    expect(parseTailSlug('Work remains. #requestContinuation').name).toBe('requestContinuation');
   });
 
   it('tolerates trailing whitespace and newlines', () => {
-    expect(parseEndKeyword('Work remains. #requestContinuation   \n\n').name).toBe('requestContinuation');
+    expect(parseTailSlug('Work remains. #requestContinuation   \n\n').name).toBe('requestContinuation');
   });
 
   it('detects the keyword as the whole body', () => {
-    expect(parseEndKeyword('#requestContinuation').name).toBe('requestContinuation');
+    expect(parseTailSlug('#requestContinuation').name).toBe('requestContinuation');
   });
 
   it('rejects a keyword followed by punctuation', () => {
-    expect(parseEndKeyword('Done #requestContinuation.').name).toBeUndefined();
-    expect(parseEndKeyword('#requestContinuation)').name).toBeUndefined();
+    expect(parseTailSlug('Done #requestContinuation.').name).toBeUndefined();
+    expect(parseTailSlug('#requestContinuation)').name).toBeUndefined();
   });
 
   it('rejects a keyword that is followed by another sentence', () => {
-    expect(parseEndKeyword('#requestContinuation because tests fail').name).toBeUndefined();
+    expect(parseTailSlug('#requestContinuation because tests fail').name).toBeUndefined();
   });
 
   it('rejects a keyword in the middle of the body', () => {
-    expect(parseEndKeyword('mid #requestContinuation body').name).toBeUndefined();
+    expect(parseTailSlug('mid #requestContinuation body').name).toBeUndefined();
   });
 
   it('takes the LAST occurrence when the keyword appears twice', () => {
-    expect(parseEndKeyword('#requestContinuation and more text #requestContinuation').name).toBe(
+    expect(parseTailSlug('#requestContinuation and more text #requestContinuation').name).toBe(
       'requestContinuation'
     );
   });
 
   it('rejects unregistered names', () => {
-    expect(parseEndKeyword('done #hashtag').name).toBeUndefined();
-    expect(parseEndKeyword('#!/bin/bash').name).toBeUndefined();
-    expect(parseEndKeyword('see #123 and #issue-42').name).toBeUndefined();
+    expect(parseTailSlug('done #hashtag').name).toBeUndefined();
+    expect(parseTailSlug('#!/bin/bash').name).toBeUndefined();
+    expect(parseTailSlug('see #123 and #issue-42').name).toBeUndefined();
   });
 
   it('is case-sensitive', () => {
-    expect(parseEndKeyword('#RequestContinuation').name).toBeUndefined();
-    expect(parseEndKeyword('#REQUESTCONTINUATION').name).toBeUndefined();
+    expect(parseTailSlug('#RequestContinuation').name).toBeUndefined();
+    expect(parseTailSlug('#REQUESTCONTINUATION').name).toBeUndefined();
   });
 
   it('does not match inside a word', () => {
-    expect(parseEndKeyword('foo#requestContinuation').name).toBeUndefined();
+    expect(parseTailSlug('foo#requestContinuation').name).toBeUndefined();
   });
 
   it('rejects ordinary prose without a hash', () => {
-    expect(parseEndKeyword('I am finished.').name).toBeUndefined();
-    expect(parseEndKeyword('').name).toBeUndefined();
+    expect(parseTailSlug('I am finished.').name).toBeUndefined();
+    expect(parseTailSlug('').name).toBeUndefined();
   });
 });
 
-describe('splitEndKeyword — the display split', () => {
+describe('splitTailSlug — the display split', () => {
   it('separates the closing keyword from the body it closes', () => {
-    expect(splitEndKeyword('Still working. #requestContinuation')).toEqual({
+    expect(splitTailSlug('Still working. #requestContinuation')).toEqual({
       name: 'requestContinuation',
       body: 'Still working.'
     });
@@ -80,20 +80,20 @@ describe('splitEndKeyword — the display split', () => {
 
   it('returns the text untouched when it does not close with a keyword', () => {
     const quoted = 'Teach it as "#requestContinuation" at the end of a message.';
-    expect(splitEndKeyword(quoted)).toEqual({ body: quoted });
+    expect(splitTailSlug(quoted)).toEqual({ body: quoted });
   });
 
   it('keeps a NON-closing occurrence inside the body verbatim', () => {
     // The reported defect: a quoted keyword mid-prose was being deleted.
     const body = 'The gate reads #requestContinuation only at the end. #requestContinuation';
-    expect(splitEndKeyword(body)).toEqual({
+    expect(splitTailSlug(body)).toEqual({
       name: 'requestContinuation',
       body: 'The gate reads #requestContinuation only at the end.'
     });
   });
 
   it('yields an empty body when the message is only the keyword', () => {
-    expect(splitEndKeyword('#requestContinuation')).toEqual({ name: 'requestContinuation', body: '' });
+    expect(splitTailSlug('#requestContinuation')).toEqual({ name: 'requestContinuation', body: '' });
   });
 });
 
@@ -116,49 +116,49 @@ describe('CLOSING tail — every whitespace shape a real producer emits', () => 
   for (const [label, tail] of TAILS) {
     it(`closes through ${label} (${JSON.stringify(tail)})`, () => {
       const text = `Still working. #requestContinuation${tail}`;
-      expect(parseEndKeyword(text).name).toBe('requestContinuation');
-      expect(splitEndKeyword(text)).toEqual({ name: 'requestContinuation', body: 'Still working.' });
+      expect(parseTailSlug(text).name).toBe('requestContinuation');
+      expect(splitTailSlug(text)).toEqual({ name: 'requestContinuation', body: 'Still working.' });
     });
   }
 
   it('closes through a mixed tail of every shape at once', () => {
-    expect(parseEndKeyword('Done #requestContinuation\r\n \u00a0\u3000\f\n').name).toBe('requestContinuation');
+    expect(parseTailSlug('Done #requestContinuation\r\n \u00a0\u3000\f\n').name).toBe('requestContinuation');
   });
 
   it('still refuses a tail that carries real content', () => {
     // The widened tail must not swallow punctuation or prose after the keyword.
-    expect(parseEndKeyword('Done #requestContinuation.').name).toBeUndefined();
-    expect(parseEndKeyword('Done #requestContinuation。').name).toBeUndefined();
-    expect(parseEndKeyword('Done #requestContinuation and more').name).toBeUndefined();
+    expect(parseTailSlug('Done #requestContinuation.').name).toBeUndefined();
+    expect(parseTailSlug('Done #requestContinuation。').name).toBeUndefined();
+    expect(parseTailSlug('Done #requestContinuation and more').name).toBeUndefined();
   });
 });
 
-describe('splitEndKeyword().body — the closing-only removal it still provides', () => {
+describe('splitTailSlug().body — the closing-only removal it still provides', () => {
   it('removes the closing keyword and its trailing space', () => {
-    expect(splitEndKeyword('Done. #requestContinuation').body).toBe('Done.');
+    expect(splitTailSlug('Done. #requestContinuation').body).toBe('Done.');
   });
 
   it('removes ONLY the closing occurrence, never a mid-body one', () => {
-    expect(splitEndKeyword('Use #requestContinuation when unfinished. #requestContinuation').body).toBe(
+    expect(splitTailSlug('Use #requestContinuation when unfinished. #requestContinuation').body).toBe(
       'Use #requestContinuation when unfinished.'
     );
-    expect(splitEndKeyword('a #requestContinuation b').body).toBe('a #requestContinuation b');
+    expect(splitTailSlug('a #requestContinuation b').body).toBe('a #requestContinuation b');
   });
 
   it('leaves the line ending intact and drops stray trailing whitespace', () => {
-    expect(splitEndKeyword('line one\nline two #requestContinuation\n').body).toBe('line one\nline two');
+    expect(splitTailSlug('line one\nline two #requestContinuation\n').body).toBe('line one\nline two');
   });
 
   it('leaves unregistered tokens untouched', () => {
-    expect(splitEndKeyword('#hashtag and #!/bin/bash stay').body).toBe('#hashtag and #!/bin/bash stay');
+    expect(splitTailSlug('#hashtag and #!/bin/bash stay').body).toBe('#hashtag and #!/bin/bash stay');
   });
 
   it('leaves text without a hash untouched (fast path)', () => {
     const text = 'plain text\nwith lines';
-    expect(splitEndKeyword(text).body).toBe(text);
+    expect(splitTailSlug(text).body).toBe(text);
   });
 
   it('yields an empty body when the message is only the keyword', () => {
-    expect(splitEndKeyword('#requestContinuation').body).toBe('');
+    expect(splitTailSlug('#requestContinuation').body).toBe('');
   });
 });

@@ -1,11 +1,15 @@
-# End Keywords (trailing `#keyword` declarations)
+# The finale tailslug (trailing `#name` declarations)
 
-An **end keyword** is an LLM-authored token placed at the very END of an
-assistant message that changes how `stop.ts` treats the end of the turn. It is
-mycc's first keyword grammar: the model declares a state about its own reply,
-and the harness audits that declaration instead of inferring one.
+An agent turn's reply is printed in a **letterbox**, and the reply's closing
+segment is its **finale**. A **tailslug** is the registry-checked token a model
+may hang off the very END of the finale (`#requestContinuation`,
+`#requestConclusion`): the model declares a state about its own reply, and the
+harness audits that declaration instead of inferring one — it is a declaration,
+not a skill keyword, and nothing about it is ever scored or matched.
 
-Implemented in `src/utils/end-keyword.ts`.
+A tailslug changes how `stop.ts` treats the end of the turn. Implemented in
+`src/utils/tail-slug.ts` (identifiers there still read `endKeyword` /
+`END_KEYWORDS`; the vocabulary is unified in `MYCC.md` §Terminology).
 
 ## Grammar
 
@@ -13,16 +17,16 @@ Implemented in `src/utils/end-keyword.ts`.
 |---|---|
 | Shape | `#` + a code-identifier-looking name (`[A-Za-z_][A-Za-z0-9_]*`), e.g. `#requestContinuation` |
 | Registry | the name must be a member of `END_KEYWORDS` — unknown `#names` are plain text |
-| Position | the LAST non-whitespace content of the message; nothing but whitespace may follow |
+| Position | the LAST non-whitespace content of the finale; nothing but whitespace may follow |
 | One per message | only the final token is meaningful; an earlier same-shape token is inert |
 | Case | case-sensitive (registry keys are exact) |
-| Word boundary | a token immediately preceded by `\w` or `#` (e.g. `foo#requestContinuation`, `##x`) is NOT a keyword |
+| Word boundary | a token immediately preceded by `\w` or `#` (e.g. `foo#requestContinuation`, `##x`) is NOT a tailslug |
 
 `parseEndKeyword(text)` returns `{ name }` — `name` is present only when the text
-closes with a registered keyword, and the result is `{}` otherwise (never
+closes with a registered tailslug, and the result is `{}` otherwise (never
 `null`). A token in the middle of the body carries no meaning.
 
-## Registered keywords
+## Registered tailslugs
 
 | Name | Meaning at STOP |
 |---|---|
@@ -50,8 +54,8 @@ The store and the journal both read `… assistant(mycc_title) → tool(result) 
 assistant(reply)`; the closing reply's journal piece is held until that decision
 so it appears exactly once, after the round-trip. The synthesized round-trip is
 what title-anchor archiving anchors on, and it is recorded in the turn's
-`Sequence`. Use the keyword ONLY when a chapter genuinely ends, never as a
-habit, and never alongside `#requestContinuation` (only the last keyword counts).
+`Sequence`. Use the tailslug ONLY when a chapter genuinely ends, never as a
+habit, and never alongside `#requestContinuation` (only the last tailslug counts).
 
 ## What `#requestContinuation` does
 
@@ -72,7 +76,7 @@ with a fresh peer) and the turn reached `autoflyThreshold` LLM stages — where
 seeded first query (`--from`) is the exception: PROMPT must run that query, so
 the turn is not parked and the predicate returns false.
 
-When the turn parks, the keyword is irrelevant: the check runs on every such
+When the turn parks, the tailslug is irrelevant: the check runs on every such
 turn end. The model's own verdict about its reply must not decide whether that
 reply gets audited — a model that believes it is done never declares "not
 finished", and that belief is exactly what the check exists to test. When the
@@ -80,19 +84,19 @@ loop parks, nothing else pushes the agent back to work, so an inferred
 "unfinished" is the only remaining correction.
 
 When the turn does NOT park (a human is about to judge the same report), the
-branch runs only with the keyword: an unconditional forkChat on every turn end
-is not worth its cost. Without the keyword the turn ends normally — no extra
+branch runs only with the tailslug: an unconditional forkChat on every turn end
+is not worth its cost. Without the tailslug the turn ends normally — no extra
 forkChat. With it, the verdict schema, the `ending` enum and the
 `[PARTIAL RESULT]` note all behave as described in
 [pinned-todo-prevent-stop.md](pinned-todo-prevent-stop.md) §"Verified Ending".
 
-A DECLARED `preventStop` guard on a pinned todo is independent of the keyword:
+A DECLARED `preventStop` guard on a pinned todo is independent of the tailslug:
 guards hold in every mode and never require it.
 
 Interaction notes:
 
 - **crossroad** — when crossroad truncates `chat.assistantContent` to a prefix
-  in the same turn, the keyword is gone with it; that matters only in
+  in the same turn, the tailslug is gone with it; that matters only in
   interactive mode (auto arms regardless), and crossroad already returns
   COLLECT, so the two mechanisms do not double-hold.
 - **ESC / flag** — ESC wins before the gate, and `MYCC_VERIFIED_ENDING=false`
@@ -102,11 +106,11 @@ Interaction notes:
 
 ## Display: render, never delete
 
-The keyword is **never removed** from any surface. Only the CLOSING occurrence
+The tailslug is **never removed** from any surface. Only the CLOSING occurrence
 is display machinery, and every surface shows the text exactly as the model
 wrote it:
 
-| Surface | The closing keyword | A NON-closing occurrence |
+| Surface | The closing tailslug | A NON-closing occurrence |
 |---|---|---|
 | Terminal letter box / brief | printed verbatim | printed verbatim (quoted prose) |
 | WebUI (live socket, `/history`, refresh) | the row keeps `content` verbatim AND carries `endKeyword` + `body`; the renderer draws `body` and then that one token as a capsule tag, so it appears once | rendered as ordinary text, no marker |
@@ -128,15 +132,15 @@ in that row's `content` with no marker. The client never deletes anything;
 closing-only rule on both sides of the echo comparison, from its own copy of the
 registry.
 
-## Adding another keyword
+## Adding another tailslug
 
-1. Add an entry to `END_KEYWORDS` in `src/utils/end-keyword.ts` with its
+1. Add an entry to `END_KEYWORDS` in `src/utils/tail-slug.ts` with its
    meaning and the state branch it drives.
 2. Wire the consumer (the STOP gate, a display surface, …) to
    `parseEndKeyword(...).name`.
 3. Add the name to `REGISTERED_KEYWORDS` in `src/web/src/submitted-text.ts` —
    the client keeps its own copy of the registry for echo matching, and
-   `src/tests/web/end-keyword-registry-parity.test.ts` fails until the two
+   `src/tests/web/tail-slug-registry-parity.test.ts` fails until the two
    lists agree.
-4. Cover it in `src/tests/utils/end-keyword.test.ts`; display behaviour in
+4. Cover it in `src/tests/utils/tail-slug.test.ts`; display behaviour in
    `src/tests/loop/stop-display-strip.test.ts`.

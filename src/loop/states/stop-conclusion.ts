@@ -48,7 +48,7 @@ import { loader } from '../../context/shared/loader.js';
 import type { RetryConfig } from '../../engine/chat-helpers.js';
 import { forkChat } from '../../engine/chat-provider.js';
 import { agentIO } from '../agent-io.js';
-import { closesWithConclusion } from '../../utils/end-keyword.js';
+import { closesWithConclusion } from '../../utils/tail-slug.js';
 import { triggerTitleArchive } from '../title-archive-trigger.js';
 
 /** What the checker decided about the closing keyword. */

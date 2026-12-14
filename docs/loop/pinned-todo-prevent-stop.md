@@ -81,7 +81,7 @@ In `stop.ts` the gate runs AFTER the neglection block and BEFORE
 - **DECLARED holds everywhere.** Both declarative sources gate every mode: a
   pinned todo's `preventStop` guard, and the model's own trailing
   `#requestContinuation` declaration (Verified Ending, see
-  [end-keyword.md](end-keyword.md)). Placement still matters: auto
+  [tail-slug.md](tail-slug.md)). Placement still matters: auto
   short-circuits STOP to AWAIT, so the gate must fire before that return or a
   declared guard would be ignored in exactly the mode where nobody is
   watching.
@@ -199,7 +199,7 @@ check covers the *request itself*.
 - **Declared end keyword when the turn does NOT park.** There PROMPT blocks on
   a human who is about to judge the same report, so the branch arms only when
   `chat.assistantContent` closes with `#requestContinuation`
-  ([end-keyword.md](end-keyword.md)). Without it the turn ends with no extra
+  ([tail-slug.md](tail-slug.md)). Without it the turn ends with no extra
   fork.
 - **Main scope only.** Children (teammates) never run the general check: they
   mail the lead, which is their completion channel, and TriologueLite's note
@@ -390,7 +390,7 @@ Fail-open is the rule: a broken evaluator must never trap the agent.
 | `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` + `requestKind` classification and the `stall` flag; zero-guard branch armed by `willParkInAwait(env)` (`src/loop/await-park.ts`) or, when the turn will not park, by the trailing `#requestContinuation` keyword |
 | `src/loop/await-park.ts` | `willParkInAwait(env)` — the ONE "will this turn end park in AWAIT" decision, shared by PROMPT and the STOP gate; owns the seeded-first-query singleton (`setInitialQuery` / `takeInitialQuery`), re-exported by `prompt.ts` |
 | `src/loop/states/stop.ts` | gate placement, `[STOP BLOCKED]` / `[STALL PREVENTED]` / `[PARTIAL RESULT]` notes; passes `chat.assistantContent` to the gate; retires its own previous hold note (`blankNotesByTopic('preventstop', 0)`) and writes the new one under the `preventstop` topic |
-| `src/utils/end-keyword.ts` | NEW — `END_KEYWORDS` registry, `parseEndKeyword`, `splitEndKeyword`; nothing is deleted from a display surface |
+| `src/utils/tail-slug.ts` | NEW — `END_KEYWORDS` registry, `parseEndKeyword`, `splitEndKeyword`; nothing is deleted from a display surface |
 | `src/utils/letter-box.ts` | `displayLetterBox` prints the reply verbatim (internal markup aside); no keyword strip |
 | `src/loop/agent-io.ts` | `brief()` relays `text` / `detail` verbatim; no keyword strip |
 | `src/serve/serve-history.ts` | `projectDisplayRecord` keeps the row text verbatim and sets `endKeyword` for a CLOSING keyword on AGENT rows, which the WebUI draws as a capsule; nothing is deleted |

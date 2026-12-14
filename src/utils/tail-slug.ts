@@ -1,11 +1,12 @@
 /**
- * end-keyword.ts - the END-KEYWORD contract (mycc's first keyword).
+ * tail-slug.ts - the TAILSLUG contract (the `#name` declaration at the END of a
+ * finale).
  *
- * An end keyword is a word the MODEL writes at the very end of a message to
- * declare something about that message. It is `#` + an identifier, it counts
- * ONLY as the last non-whitespace content of the body, and at most ONE per
- * message (the last one before EOF wins — an earlier occurrence declares
- * nothing).
+ * A tailslug is a word the MODEL writes at the very end of its reply to declare
+ * something about that reply. It is `#` + an identifier, it counts ONLY as the
+ * last non-whitespace content of the finale, and at most ONE per message (the
+ * last one before EOF wins — an earlier occurrence declares nothing). It is a
+ * DECLARATION, not a skill keyword: nothing here is ever matched or scored.
  *
  * WHY IT EXISTS
  * -------------
@@ -17,11 +18,11 @@
  * verdict about its reply must not decide whether that reply is audited. When
  * the turn will not park, the reply ending with `#requestContinuation` — the
  * model itself declaring "not finished" — is the additional arming signal. See
- * docs/loop/end-keyword.md.
+ * docs/loop/tail-slug.md.
  *
- * WHERE THE KEYWORD GOES
- * ----------------------
- * The keyword stays in the model's context verbatim (it is the model's own
+ * WHERE THE TAILSLUG GOES
+ * -----------------------
+ * The tailslug stays in the model's context verbatim (it is the model's own
  * declaration and a signal for the gate), in the JOURNAL verbatim, and in the
  * row's `content` verbatim. Only the CLOSING occurrence is display MACHINERY:
  * the WebUI decides at render time to draw the row's body (that same text with
@@ -29,7 +30,7 @@
  * exactly once. Any other `#requestContinuation` is ordinary prose — a quoted
  * prompt, an example — and every surface shows it exactly as the model wrote it.
  *
- * ADDING A KEYWORD: add one entry to END_KEYWORDS, then add the same name to
+ * ADDING A TAILSLUG: add one entry to END_TAIL_SLUGS, then add the same name to
  * the client's REGISTERED_KEYWORDS in src/web/src/submitted-text.ts (the WebUI
  * keeps its own copy for echo matching, and a parity test fails until the two
  * agree). The grammar and the closing-token scan read this table, so no other
@@ -40,7 +41,7 @@
  * The closed registry. A `#word` NOT listed here is ordinary text (a hashtag,
  * a shebang, an issue reference) and is neither detected nor marked.
  */
-export const END_KEYWORDS = {
+export const END_TAIL_SLUGS = {
   /**
    * "I am not finished — keep working." Arms the Verified Ending STOP guard
    * (src/loop/states/stop-prevent-stop.ts).
@@ -55,7 +56,7 @@ export const END_KEYWORDS = {
   requestConclusion: true
 } as const;
 
-export type EndKeywordName = keyof typeof END_KEYWORDS;
+export type TailSlugName = keyof typeof END_TAIL_SLUGS;
 
 /**
  * Whether `text` CLOSES with `#requestConclusion` — the one predicate both the
@@ -64,7 +65,7 @@ export type EndKeywordName = keyof typeof END_KEYWORDS;
  * so the two surfaces can never disagree about what counts as a declaration.
  */
 export function closesWithConclusion(text: string | undefined): boolean {
-  return parseEndKeyword(text ?? '').name === 'requestConclusion';
+  return parseTailSlug(text ?? '').name === 'requestConclusion';
 }
 
 /**
@@ -91,8 +92,8 @@ const CLOSING_RE = /(?<![\w#])#([A-Za-z_][A-Za-z0-9_]*)\s*$/;
  * the capsule tag.
  * Non-closing occurrences are untouched inside `body`.
  */
-export interface SplitEndKeyword {
-  name?: EndKeywordName;
+export interface SplitTailSlug {
+  name?: TailSlugName;
   body: string;
 }
 
@@ -103,7 +104,7 @@ export interface SplitEndKeyword {
  * followed by a period, a bracket, another sentence) declares nothing. An
  * unregistered name never matches — the registry is the whole vocabulary.
  */
-export function splitEndKeyword(text: string): SplitEndKeyword {
+export function splitTailSlug(text: string): SplitTailSlug {
   if (!text.includes('#')) return { body: text };
   const match = CLOSING_RE.exec(text);
   if (!match || !isRegistered(match[1])) return { body: text };
@@ -113,11 +114,11 @@ export function splitEndKeyword(text: string): SplitEndKeyword {
 /**
  * The keyword this body CLOSES with, or undefined.
  */
-export function parseEndKeyword(text: string): { name?: EndKeywordName } {
-  const { name } = splitEndKeyword(text);
+export function parseTailSlug(text: string): { name?: TailSlugName } {
+  const { name } = splitTailSlug(text);
   return name ? { name } : {};
 }
 
-function isRegistered(name: string): name is EndKeywordName {
-  return Object.prototype.hasOwnProperty.call(END_KEYWORDS, name);
+function isRegistered(name: string): name is TailSlugName {
+  return Object.prototype.hasOwnProperty.call(END_TAIL_SLUGS, name);
 }

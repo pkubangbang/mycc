@@ -6,7 +6,7 @@ import { highlightCode, highlightBash } from '../highlight';
 import { backslashPolicy } from '../backslash-policy';
 import { PLAN_SCOPE_LOG_LABEL } from '../plan-scope';
 import PlanScopeCard from './PlanScopeCard.vue';
-import { bodyWithoutEndKeyword, closingEndKeyword } from '../submitted-text';
+import { bodyWithoutTailSlug, closingTailSlug } from '../submitted-text';
 
 const props = defineProps<{
   message: ChatMessage;
@@ -21,11 +21,11 @@ const props = defineProps<{
 const isUser = computed(() => props.message.type === 'user');
 
 /**
- * Tooltip for the end-keyword capsule. The keyword is a DECLARATION about the
+ * Tooltip for the tail-slug capsule. The keyword is a DECLARATION about the
  * reply ("more work is still coming"), so the pill explains itself instead of
  * leaving the reader to decode machinery syntax.
  */
-const END_KEYWORD_HINT = '结束标记：该回合尚未完成，mycc 会继续推进这一任务';
+const TAIL_SLUG_HINT = '结束标记：该回合尚未完成，mycc 会继续推进这一任务';
 
 const emit = defineEmits<{ (e: 'jump-prev-await'): void }>();
 
@@ -190,10 +190,10 @@ md.renderer.rules.table_close = (tokens, idx, opts, env, self): string =>
  * the capsule says "this turn will continue", which is meaningless on a user
  * bubble and false on a bash command, todo card or plan-scope block.
  */
-const endKeyword = computed(() =>
+const tailSlug = computed(() =>
   isUser.value || isBashCommand.value || isTodoCard.value || isPlanScope.value
     ? null
-    : closingEndKeyword(props.message.content ?? '')
+    : closingTailSlug(props.message.content ?? '')
 );
 
 /**
@@ -203,7 +203,7 @@ const endKeyword = computed(() =>
  * mid-prose, or one inside a bash command or a user message, stays as written.
  */
 const displayText = computed(() =>
-  endKeyword.value ? bodyWithoutEndKeyword(props.message.content ?? '') : (props.message.content ?? '')
+  tailSlug.value ? bodyWithoutTailSlug(props.message.content ?? '') : (props.message.content ?? '')
 );
 
 const rendered = computed(() => {
@@ -451,11 +451,11 @@ function quoteContent(): void {
              closing keyword at render time and draws it as a small pill so the
              reader sees "this turn will continue" without reading machinery
              syntax. A non-closing occurrence draws no pill and renders as
-             ordinary text. `endKeyword` owns the AGENT-ONLY scope; the body above
+             ordinary text. `tailSlug` owns the AGENT-ONLY scope; the body above
              is `displayText`, which drops the token when this pill is drawn, so it
              is never printed twice. -->
-        <div v-if="endKeyword" class="end-keyword-row">
-          <span class="end-keyword-pill" :title="END_KEYWORD_HINT">#{{ endKeyword }}</span>
+        <div v-if="tailSlug" class="tail-slug-row">
+          <span class="tail-slug-pill" :title="TAIL_SLUG_HINT">#{{ tailSlug }}</span>
         </div>
         <!-- Action toolbar — only on agent markdown replies (type:'result').
              Lives inside the bubble, below the markdown body, right-aligned,
@@ -1080,11 +1080,11 @@ function quoteContent(): void {
    "not finished" declaration), so it is styled like the other status chips:
    muted tint, rounded, no shadow. A block of its own (the body above it already
    dropped the token), so the tag never shares a line with prose it contradicts. */
-.end-keyword-row {
+.tail-slug-row {
   margin-top: 8px;
   line-height: 1.2;
 }
-.end-keyword-pill {
+.tail-slug-pill {
   display: inline-block;
   /* A registered keyword is one unbreakable token in a monospace face: without
      a cap it overflows a narrow bubble instead of shrinking. The cap keeps it

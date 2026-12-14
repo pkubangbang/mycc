@@ -4,13 +4,13 @@ import * as os from 'os';
 import * as path from 'path';
 
 /**
- * end-keyword-display-matrix.test.ts — the display contract around the closing
+ * tail-slug-display-matrix.test.ts — the display contract around the closing
  * end keyword, exercised through the REAL seams.
  *
  * DISPLAY IS A RENDER DECISION, NOT A WIRE FIELD. The projection carries the
  * model's text verbatim and nothing else; the WebUI decides at render time
- * (`MessageItem`: `closingEndKeyword(content)` for the capsule,
- * `bodyWithoutEndKeyword(content)` for the prose). These tests therefore pin two
+ * (`MessageItem`: `closingTailSlug(content)` for the capsule,
+ * `bodyWithoutTailSlug(content)` for the prose). These tests therefore pin two
  * things and keep them apart:
  *
  *   1. The PROJECTION never deletes and never adds: a brief note that QUOTES the
@@ -58,7 +58,7 @@ describe('projection — verbatim content, no display fields', () => {
     const row = await projectNote(text);
 
     expect(row?.content).toBe(text);
-    expect(Object.keys(row ?? {})).not.toContain('endKeyword');
+    expect(Object.keys(row ?? {})).not.toContain('tailSlug');
     expect(Object.keys(row ?? {})).not.toContain('body');
   });
 
@@ -67,7 +67,7 @@ describe('projection — verbatim content, no display fields', () => {
     const row = await projectNote(text);
 
     expect(row?.content).toBe(text);
-    expect(Object.keys(row ?? {})).not.toContain('endKeyword');
+    expect(Object.keys(row ?? {})).not.toContain('tailSlug');
     expect(Object.keys(row ?? {})).not.toContain('body');
   });
 
@@ -83,7 +83,7 @@ describe('projection — verbatim content, no display fields', () => {
     const row = await projectMessage(text);
 
     expect(row?.content).toBe(text);
-    expect(Object.keys(row ?? {})).not.toContain('endKeyword');
+    expect(Object.keys(row ?? {})).not.toContain('tailSlug');
     expect(Object.keys(row ?? {})).not.toContain('body');
   });
 });
@@ -94,40 +94,40 @@ describe('render rule — the capsule and the drawn body', () => {
   }
 
   it('draws the capsule ONLY for the closing registered occurrence', async () => {
-    const { closingEndKeyword } = await client();
+    const { closingTailSlug } = await client();
 
-    expect(closingEndKeyword('Still working. #requestContinuation')).toBe('requestContinuation');
+    expect(closingTailSlug('Still working. #requestContinuation')).toBe('requestContinuation');
     // CRLF: every character a producer may leave after the declaration.
-    expect(closingEndKeyword('Still working. #requestContinuation\r\n')).toBe('requestContinuation');
+    expect(closingTailSlug('Still working. #requestContinuation\r\n')).toBe('requestContinuation');
     // Quoted mid-prose declares nothing.
-    expect(closingEndKeyword('Use #requestContinuation when unfinished.')).toBeNull();
+    expect(closingTailSlug('Use #requestContinuation when unfinished.')).toBeNull();
     // Unregistered names are ordinary text.
-    expect(closingEndKeyword('See #issue-42')).toBeNull();
-    expect(closingEndKeyword('#requestContinuation')).toBe('requestContinuation');
+    expect(closingTailSlug('See #issue-42')).toBeNull();
+    expect(closingTailSlug('#requestContinuation')).toBe('requestContinuation');
   });
 
   it('drops exactly the closing token, so the body plus the capsule shows it once', async () => {
-    const { closingEndKeyword, bodyWithoutEndKeyword } = await client();
+    const { closingTailSlug, bodyWithoutTailSlug } = await client();
     const text = 'The gate reads #requestContinuation at the end. #requestContinuation';
 
-    const body = bodyWithoutEndKeyword(text);
-    expect(closingEndKeyword(text)).toBe('requestContinuation');
+    const body = bodyWithoutTailSlug(text);
+    expect(closingTailSlug(text)).toBe('requestContinuation');
     expect(body).toBe('The gate reads #requestContinuation at the end.');
     expect(body.split('#requestContinuation').length - 1).toBe(1);
   });
 
   it('leaves prose without a closing declaration byte-identical', async () => {
-    const { closingEndKeyword, bodyWithoutEndKeyword } = await client();
+    const { closingTailSlug, bodyWithoutTailSlug } = await client();
     const text = 'A quoted #requestContinuation in the middle stays.\n\nSecond paragraph.';
 
-    expect(closingEndKeyword(text)).toBeNull();
-    expect(bodyWithoutEndKeyword(text)).toBe(text);
+    expect(closingTailSlug(text)).toBeNull();
+    expect(bodyWithoutTailSlug(text)).toBe(text);
   });
 
   it('a keyword-only reply draws an empty body and the capsule', async () => {
-    const { closingEndKeyword, bodyWithoutEndKeyword } = await client();
+    const { closingTailSlug, bodyWithoutTailSlug } = await client();
 
-    expect(closingEndKeyword('#requestContinuation')).toBe('requestContinuation');
-    expect(bodyWithoutEndKeyword('#requestContinuation')).toBe('');
+    expect(closingTailSlug('#requestContinuation')).toBe('requestContinuation');
+    expect(bodyWithoutTailSlug('#requestContinuation')).toBe('');
   });
 });

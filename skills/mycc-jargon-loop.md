@@ -25,7 +25,7 @@ ordered sequence of those passes, driven by `src/loop/state-machine.ts`.
 | `LLM` | Build the system prompt, call the provider with retry, handle proactive compaction. |
 | `HOOK` | After the reply, before tools: augment calls with metadata and evaluate hookish conditions; may block, replace, inject, message or force a compact. |
 | `TOOL` | Execute the (possibly modified) tool calls sequentially. |
-| `STOP` | No tool calls: run stop guards (`preventStop`), end-keyword and zero-guard checks, await teammates. |
+| `STOP` | No tool calls: run stop guards (`preventStop`), tailslug and zero-guard checks, await teammates. |
 | `AWAIT` | Wait for external input (user, mail, teammate status) without a tool call. |
 | `SLASH` | A `/`-prefixed command from the user, handled without the LLM. |
 

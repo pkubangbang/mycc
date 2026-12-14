@@ -84,7 +84,7 @@ describe('WebUI projection — verbatim content, no display fields', () => {
     expect(row).not.toBeNull();
     expect(row!.content).toBe(DECLARED);
     // The capsule is a RENDER decision (MessageItem), not a wire field.
-    expect('endKeyword' in row!).toBe(false);
+    expect('tailSlug' in row!).toBe(false);
     expect('body' in row!).toBe(false);
     // JOURNAL FIDELITY: the record itself is untouched.
     expect(record.content).toBe(DECLARED);
@@ -93,7 +93,7 @@ describe('WebUI projection — verbatim content, no display fields', () => {
   it('keeps a keyword quoted mid-prose verbatim', () => {
     const row = projectDisplayRecord(assistantRecord(QUOTED));
     expect(row!.content).toBe(QUOTED);
-    expect('endKeyword' in row!).toBe(false);
+    expect('tailSlug' in row!).toBe(false);
   });
 
   it('keeps a brief NOTE row that closes with the keyword verbatim', () => {
@@ -111,6 +111,6 @@ describe('WebUI projection — verbatim content, no display fields', () => {
   it('leaves unregistered #tokens untouched', () => {
     const row = projectDisplayRecord(assistantRecord('See #issue-42 for details.'));
     expect(row!.content).toBe('See #issue-42 for details.');
-    expect('endKeyword' in row!).toBe(false);
+    expect('tailSlug' in row!).toBe(false);
   });
 });

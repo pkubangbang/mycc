@@ -27,7 +27,7 @@ import type { ProcessToolCallsResult } from '../../hook/hook-executor.js';
 import { augmentToolCalls } from '../../hook/hook-preprocessor.js';
 import { agentIO } from '../agent-io.js';
 import { loader } from '../../context/shared/loader.js';
-import { closesWithConclusion } from '../../utils/end-keyword.js';
+import { closesWithConclusion } from '../../utils/tail-slug.js';
 import { loopEvents } from '../loop-events.js';
 import { stripInternalMarkup } from '../../utils/letter-box.js';
 import { buildCrossroadCard, formatCrossroadCard, plainPreview, toCrossroadCardWire } from '../crossroad-card.js';

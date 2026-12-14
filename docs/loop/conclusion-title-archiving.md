@@ -61,7 +61,7 @@ STOP
 
 | Piece | File |
 |---|---|
-| Keyword predicate | `src/utils/end-keyword.ts` (`closesWithConclusion`) |
+| Keyword predicate | `src/utils/tail-slug.ts` (`closesWithConclusion`) |
 | Deferred final emit + synthesis | `src/loop/triologue.ts` (`deferEmit`, `emitPendingFinal`, `synthesizeToolRoundTripBeforeFinal`) |
 | Producer of the hold | `src/loop/states/hook.ts` (normal terminal append) |
 | Checker + naming | `src/loop/states/stop-conclusion.ts` |

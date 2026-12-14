@@ -2,12 +2,13 @@
 name: mycc-jargon-triologue
 description: >
   Plain-language definitions of mycc's conversation-state vocabulary —
-  triologue, livelog, backlog, letterbox, context populator, and brief() — plus
+  triologue, livelog, backlog, letterbox, finale, tailslug, context populator,
+  and brief() — plus
   the surrounding mechanics (TP constraint, compact/microCompact/autoCompact,
   ESC and neglected mode, wrap-up, recap). Use when one of these words appears
   in a user message, a log line, a doc or a source file and you need to know
   what it means in THIS project before touching the conversation code.
-keywords: [triologue, livelog, backlog, letterbox, whisper, prompt line, transcript, compact, summary, neglected, esc, wrap-up, recap, brief, populator, projectContext, system prompt, tool result, triologue*, livelog*, backlog*, letterbox*, ctx-populator*, brief()*]
+keywords: [triologue, livelog, backlog, letterbox, finale, tailslug, whisper, prompt line, transcript, compact, summary, neglected, esc, wrap-up, recap, brief, populator, projectContext, system prompt, tool result, triologue*, livelog*, backlog*, letterbox*, finale*, tailslug*, ctx-populator*, brief()*]
 ---
 
 # mycc Jargon — Conversation State
@@ -35,9 +36,23 @@ by `tp-fix.ts` (or thrown under `--debug-tp`).
 
 ## The three display lines
 
-**`letterbox`** — the framed block that renders the LLM's final reply of a turn,
+**`letterbox`** — the framed block that renders the letterbox's final reply of a turn,
 with a timestamp header. Tool activity happens above it. Under DeepSeek the
 letterbox strips the provider's internal markup first (see **dsml**).
+
+**`finale`** — the closing segment of an agent's reply: the last paragraph before
+the model stops, i.e. exactly what the letterbox prints last.
+
+**`tailslug`** — a registry-checked token hung off the very END of the finale:
+`#requestContinuation` ("I am not finished") or `#requestConclusion` ("this reply
+closes a chapter"). Only the LAST non-whitespace content of the message is a
+tailslug; the same token quoted mid-sentence is ordinary prose. It is a
+DECLARATION parsed by `parseEndKeyword` (`src/utils/tail-slug.ts`) and audited
+at STOP — it is NOT a skill keyword and is never matched or scored. Both tokens
+stay in the model's context, the journal and the row's `content` verbatim; only
+the closing one is rendered as a capsule tag by the WebUI. Grammar and per-surface
+behaviour: `docs/loop/tail-slug.md`. The source identifiers still read
+`tail-slug` (`END_KEYWORDS` is the registry constant).
 
 Related: the **prompt line** is where the user types (`agent >> `, `plan >> `,
 `run cmd ! `); the **whisper line** is the subtle transient hint above it.
