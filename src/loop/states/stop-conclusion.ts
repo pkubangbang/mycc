@@ -173,6 +173,11 @@ export async function nameChapterIfDeclared(
   env: MachineEnv,
   finalContent: string | undefined
 ): Promise<string | undefined> {
+  // PLAN MODE: a plan turn produces a plan, not delivered work, so there is no
+  // chapter to jump back to — and the checker fork would be a wasted round.
+  // Gate BEFORE the fork: plan mode costs zero LLM calls here.
+  if (env.sequence.isPlanMode()) return undefined;
+
   const verdict = await evaluateConclusion(env, finalContent);
   if (!verdict) return undefined;
 

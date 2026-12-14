@@ -84,7 +84,7 @@ function mkEnv(triologue: Triologue) {
         escAware: async (fn: (ac: AbortController) => Promise<unknown>) => fn(new AbortController())
       }
     },
-    sequence: { add: vi.fn() }
+    sequence: { add: vi.fn(), isPlanMode: vi.fn(() => false) }
   } as never;
 }
 
