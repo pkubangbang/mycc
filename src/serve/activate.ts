@@ -8,6 +8,13 @@
 
 import { ensureServeHub } from './serve-registry.js';
 import { bindExposureWarning } from './serve-host-guard.js';
+import {
+  assertServePortFree,
+  describePortHolder,
+  isPortInUseError,
+  portInUseReport,
+  probeAddress
+} from './serve-port-guard.js';
 import { agentIO } from '../loop/agent-io.js';
 import { setWebUiUp } from '../loop/loop-events.js';
 import { setResultCallback } from '../utils/letter-box.js';
@@ -112,22 +119,52 @@ export async function activateServe(port: number, host?: string | null): Promise
     return;
   }
 
-  // Start Express + Vite + WS. A failure here (port in use, missing Vite
-  // deps, web dir missing) must NOT crash the process — the terminal REPL
-  // should continue so the user can fix the issue and retry /serve.
+  // PRE-FLIGHT PORT CHECK — the fail-fast gate BOTH entry points pass through.
+  //
+  // A port somebody else already owns can never become OUR Web UI: the bind
+  // fails, and if that failure is merely logged the session keeps typing into
+  // a port that silently answers from a foreign server (another mycc instance
+  // or an unrelated service) — the "串台" defect. So the collision is decided
+  // BEFORE Express/Vite/WS are built: nothing to tear down, and the caller
+  // (launch `--serve` → boot, runtime `/serve` → REPL) gets one honest throw.
+  try {
+    await assertServePortFree(port, host);
+  } catch (err) {
+    if (!isPortInUseError(err)) throw err;
+    const address = probeAddress(host);
+    const holder = await describePortHolder(port, address);
+    console.log(chalk.red.bold(`\n${portInUseReport(port, address, holder)}\n`));
+    // The Coordinator locked stdin the moment serve was requested (this runs
+    // during `--serve` boot too); release it so the terminal stays usable.
+    sendToParent({ type: 'serve_mode', active: false });
+    throw err;
+  }
+
+  // Start Express + Vite + WS. A failure here (port taken between the probe
+  // and the bind, missing Vite deps, web dir missing) must NOT crash the
+  // process — the terminal REPL should continue so the user can fix the issue
+  // and retry /serve.
   try {
     await hub.start(port, host);
 
     // Binding is the ONLY access control on /serve (no auth on /ws, /dump or
-    // Listen on loopback by default; an explicit off-box bind is announced
-    // rather than discovered (the Web UI has no auth on /ws, /dump, /history).
-    // announced rather than discovered.
+    // /history). Listen on loopback by default; an explicit off-box bind is
+    // announced rather than discovered (the Web UI has no auth on /ws, /dump,
+    // /history).
     const exposureWarning = bindExposureWarning(host ?? null, port);
     if (exposureWarning) console.log(chalk.yellow.bold(`\n${exposureWarning}\n`));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.log(chalk.red(`\nFailed to start Web UI: ${msg}`));
-    console.log(chalk.gray('Terminal mode continues. Fix the error and try /serve again.'));
+    if (isPortInUseError(err)) {
+      // Lost the race between the pre-flight probe and the bind: the SAME
+      // diagnosis, and the same refusal, as the probe path above.
+      const address = probeAddress(host);
+      const holder = await describePortHolder(port, address);
+      console.log(chalk.red.bold(`\n${portInUseReport(port, address, holder)}\n`));
+    } else {
+      console.log(chalk.red(`\nFailed to start Web UI: ${msg}`));
+      console.log(chalk.gray('Terminal mode continues. Fix the error and try /serve again.'));
+    }
     // Reset serve mode on the Coordinator so the terminal accepts input
     // again. Critical for the --serve CLI flag path: the Coordinator set
     // serveMode=true at startup (index.ts), and without this IPC it stays
@@ -135,7 +172,11 @@ export async function activateServe(port: number, host?: string | null): Promise
     // locking the terminal even though the REPL is alive. In --daemon mode
     // there is no Coordinator (it has exited), so sendToParent no-ops.
     sendToParent({ type: 'serve_mode', active: false });
-    return;
+    // Rethrow so the CALLER knows serve did not come up. The boot path
+    // (agent-repl.ts) reports it and quits — the `--serve` fail-fast; the
+    // slash command path logs it and keeps the session in CLI mode. Neither
+    // may believe a Web UI is up when the port answered from elsewhere.
+    throw err;
   }
 
   // Set up output + result mirroring to WebSocket (shared with restartServe).

@@ -189,6 +189,14 @@ mycc --daemon <skill>    # daemon that auto-loads a service skill and starts its
 
 `mycc --serve <port>` (or `/serve` inside the prompt) starts the Vue Web UI on the **same port** as the chat WebSocket.
 
+**An occupied port refuses to start — on both paths.** Before any server is
+built, the port is probed; when something already answers there (another mycc
+instance, any other service) the activation fails with the port named and a
+suggested free port, and the session stays in CLI mode. It never attaches to
+the foreign server that owns the port. `--serve` at launch reports the same
+failure and exits; `/serve` mid-session reports it and keeps the terminal
+usable — retry with `/serve <other-port>`.
+
 **Binding contract — the Web UI is loopback-only unless you say otherwise:**
 
 | How you start it | Bound address | Reachable from |

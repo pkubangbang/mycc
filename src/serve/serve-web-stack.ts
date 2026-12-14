@@ -32,6 +32,7 @@ import type { LogEntry } from './serve-types.js';
 import { parseSince, readTranscriptRecords, selectHistoryPayload } from './serve-history.js';
 import { ClientRegistry } from './serve-clients.js';
 import { listeningAddress } from './serve-host-guard.js';
+import { asServeBindError } from './serve-port-guard.js';
 import { onWsConnection, type WsEventHost } from './serve-ws-events.js';
 import type { HubHandler } from './serve-ws-handler.js';
 import { getPeerWireAcceptor } from './peer-wire.js';
@@ -360,8 +361,22 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
     // requires an explicit --host (announced by bindExposureWarning()).
     const listenHost = listeningAddress(bindHost);
     await new Promise<void>((resolve, reject) => {
-      server.listen(port, listenHost, () => resolve());
-      server.once('error', reject);
+      // The bind listener detaches itself before this promise settles: it is
+      // registered for the bind ONLY. `mountWebStack`'s outer catch would
+      // otherwise leave it attached to the server it is about to close, and no
+      // error listener on a closed server is a listener that fires first on a
+      // later failure — the last place a rejection would ever be observed.
+      const onBindError = (err: unknown): void => {
+        server.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = (): void => {
+        server.removeListener('error', onBindError);
+        resolve();
+      };
+      server.once('error', onBindError);
+      server.once('listening', onListening);
+      server.listen(port, listenHost);
     });
 
     return { dispose };
@@ -371,7 +386,10 @@ export async function mountWebStack(host: WebStackHost, port: number, bindHost: 
     // esbuild, the HTTP server, the peer-wire acceptor). Then rethrow.
     agentIO.verbose('serve', `web stack mount failed: ${String(err)}`);
     await dispose();
-    throw err;
+    // Re-thrown already normalized, so a collision detected HERE (the
+    // authoritative answer when the pre-flight probe was inconclusive) has the
+    // same shape as one detected by `assertServePortFree()`.
+    throw asServeBindError(err, port, listeningAddress(bindHost));
   }
 }
 
