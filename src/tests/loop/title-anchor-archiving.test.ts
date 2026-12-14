@@ -233,12 +233,10 @@ describe('concurrency invariants (lead steering)', () => {
     expect(epochOf()).toBe(1);
   });
 
-  it('INV3: a below-threshold chapter folds into the installed summary instead of stacking a second one', async () => {
+  it('INV3: a below-threshold chapter is a TRUE skip — no install, no journal rewrite', async () => {
     const t = mkTriologue();
-    // Seed by hand: an installed summary head, a tiny chapter, a complete title
-    // batch (t2), then the TRIGGERING batch's assistant row (t3). The head must
-    // carry the production prefix — [Conversation compressed. — or the fold has
-    // no installed summary to recognise.
+    // Seed: an installed summary head, a tiny chapter, a complete title batch
+    // (t2), then the TRIGGERING batch's assistant row (t3).
     const store = (t as unknown as { store: { push(m: Message): void } }).store;
     for (const m of [
       ...installedSummaryTriple(),
@@ -250,19 +248,22 @@ describe('concurrency invariants (lead steering)', () => {
       store.push(m);
     }
     const t3Assistant = t.getMessagesRaw().length - 1;
+    const before = t.getMessagesRaw().length;
+    const installSpy = vi.spyOn(t, 'installCompacted');
     t.tool('mycc_title', 'OK', 't3'); // the batch's results land before the trigger
-    expect(t.getMessagesRaw()[t3Assistant].role).toBe('assistant');
 
     autoCompactMock.mockClear();
-    const folded = await t.compactSegment(t3Assistant);
+    const result = await t.compactSegment(t3Assistant);
 
-    // No LLM call for a tiny chapter; the fold is deterministic.
+    // A segment below MIN_SEGMENT_TOKENS pays for no call AND swaps nothing:
+    // the identity "fold" that used to re-install the same array (and re-emit
+    // the whole prefix into the journal) is gone.
     expect(autoCompactMock).not.toHaveBeenCalled();
-    expect(folded).toBeDefined();
-    const finalRaw = t.getMessagesRaw();
-    // Exactly ONE summary head survives, and the tiny chapter is carried after it.
-    expect(finalRaw.filter((m) => m.content?.startsWith('[Conversation compressed.'))).toHaveLength(1);
-    expect(finalRaw.some((m) => m.content === 'tiny chapter')).toBe(true);
+    expect(result).toBeUndefined();
+    expect(installSpy).not.toHaveBeenCalled();
+    expect(t.getMessagesRaw().length).toBe(before + 1); // only t3's result landed
+    expect(t.getMessagesRaw().filter((m) => m.content?.startsWith('[Conversation compressed.'))).toHaveLength(1);
+    expect(t.getMessagesRaw().some((m) => m.content === 'tiny chapter')).toBe(true);
   });
 
   it('INV2: an OPEN batch in the tail is prependable — the splice installs', () => {

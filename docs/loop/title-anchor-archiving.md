@@ -1,7 +1,8 @@
 # Title-Anchor Archiving (gentle segment compaction)
 
-**Status:** plan (not yet implemented). Companion to `compact-working-memory.md`
-(full autoCompact). Date: 2026-10-30.
+**Status:** implemented. Companion to `compact-working-memory.md` (full
+autoCompact). The trigger side — how a `#requestConclusion` reply gets a
+synthesized `mycc_title` round-trip — is `conclusion-title-archiving.md`.
 
 ## Motivation
 
@@ -141,17 +142,20 @@ Design:
 3. `src/loop/triologue.ts` —
    - extract `installCompacted(triple, tailFrom?)` from `compact()` body;
    - add `compactChain` mutex; route `compact()` through it;
-   - add `async compactSegment(currentTitleAssistantIndex, signal?): Promise<boolean>`:
-     derive anchor → token floor (~2k, skip trivial) → fingerprint → enqueue on
+   - `compactSegment(currentTitleAssistantIndex, signal?): Promise<Message[] | undefined>`:
+     claim the one-at-a-time gate → derive anchor → true skip when the segment
+     is below the token floor (~2k, no LLM call, store untouched) → fingerprint →
+     enqueue on
      chain → save full transcript → ranged `runAutoCompact` via a sliced
      `CompactDeps` → re-check fingerprint → `installCompacted(triple,
      anchorEnd + 1)` (best-effort retry; on final failure the store remains
-     unswapped) → append the `kind:'compact'` control record carrying the
-     summary to the JSONL.
-4. `src/loop/states/tool.ts` — in the `for (const toolCall of hookResult.calls)`
-   loop (~`:60-210`), note `toolName === 'mycc_title'`; after the loop, if seen,
-   `void env.triologue.compactSegment(assistantIndexOfBatch).catch(verbose)` —
-   fire-and-forget.
+     unswapped) → append the bare `kind:'segment-archive'` control record (no
+     payload) to the JSONL.
+4. `src/loop/title-archive-trigger.ts` — `triggerTitleArchive(triologue, idx)`
+   fires `void triologue.compactSegment(idx).catch(warn)` (fire-and-forget). It
+   has TWO callers: `states/tool.ts` (a real `mycc_title` batch) and
+   `states/stop-conclusion.ts` (the synthesized round-trip a `#requestConclusion`
+   close produces — see `conclusion-title-archiving.md`).
 
 ## Assumptions
 

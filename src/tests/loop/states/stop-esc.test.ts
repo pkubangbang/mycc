@@ -70,19 +70,7 @@ vi.mock('../../../engine/chat-helpers.js', () => ({
   stopSpinner: vi.fn()
 }));
 
-vi.mock('../../../loop/triologue.js', () => {
-  class TriologueStub {
-    tool = vi.fn();
-    skipPendingTools = vi.fn();
-    note = vi.fn();
-    agent = vi.fn();
-    getLastRole = vi.fn(() => null);
-    getMessagesRaw = vi.fn(() => []);
-    getMessages = vi.fn(() => []);
-    setSystemPrompt = vi.fn();
-  }
-  return { Triologue: TriologueStub };
-});
+vi.mock('../../../loop/triologue.js', async () => (await import('./stop-test-helpers.js')).triologueStubModule());
 
 vi.mock('../../../loop/exit-auto.js', () => ({
   exitAutoMode: vi.fn(() => true)
@@ -96,6 +84,7 @@ import { startWrapUp } from '../../../loop/esc-wrap-up.js';
 import { stopSpinner } from '../../../engine/chat-helpers.js';
 import { Triologue } from '../../../loop/triologue.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { triologueStubModule } from './stop-test-helpers.js';
 import { createMockContext } from '../../test-utils/mock-context.js';
 
 describe('handleStop — centralized neglection wrap-up', () => {

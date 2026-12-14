@@ -16,6 +16,7 @@ import { loopEvents } from '../loop-events.js';
 import { stampBriefResult } from '../triologue/recap-note.js';
 import { isCancellation } from '../cancellation.js';
 import { splitReadAnchor } from '../../utils/path.js';
+import { triggerTitleArchive } from '../title-archive-trigger.js';
 
 // Tools that are purely exploratory (information gathering)
 const EXPLORATION_TOOLS = new Set([
@@ -145,15 +146,7 @@ export async function handleTool(env: MachineEnv, turn: TurnVars, chat: ChatData
       // title anchor. The observed assistant index of THIS batch is found by
       // scanning the true array for the assistant message carrying this call id.
       if (toolName === 'mycc_title') {
-        const titleAssistantIndex = triologue.indexAssistantWithToolCall(toolCallId);
-        if (titleAssistantIndex >= 0) {
-          // No AbortSignal to forward: the archive instead caps itself with
-          // its own watchdog (SegmentArchiver) so it cannot outlive the turn
-          // that will await the next compaction (peer review: R1).
-          void triologue.compactSegment(titleAssistantIndex).catch((err) => {
-            agentIO.brief('warn', 'tool', `compactSegment failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
-        }
+        triggerTitleArchive(triologue, triologue.indexAssistantWithToolCall(toolCallId));
       }
 
       // Track this tool call for semantic duplication detection

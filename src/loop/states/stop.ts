@@ -29,6 +29,7 @@ import { exitAutoMode } from '../exit-auto.js';
 import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { checkPreventStop } from './stop-prevent-stop.js';
+import { nameChapterIfDeclared } from './stop-conclusion.js';
 import { getSteeringManager } from '../steering-manager.js';
 
 /**
@@ -203,6 +204,14 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     // Show the final response (letter-box) BEFORE awaiting, so the user sees
     // the result immediately and doesn't think the lead is frozen while it
     // waits on teammates.
+    //
+    // CHAPTER NAMING RUNS FIRST: a reply closing with `#requestConclusion` gets
+    // one `mycc_title` round-trip synthesized in front of it, which triggers
+    // title-anchor archiving. The round-trip replaces the held journal piece, so
+    // it must land BEFORE the letterbox prints the (re-seated) tail message.
+    // Path a (not a chapter end, evaluator failure, no title) is a no-op.
+    await nameChapterIfDeclared(env, chat.assistantContent);
+
     presentResult(triologue);
 
     const teammates = ctx.team.listTeammates();
@@ -317,5 +326,11 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     ctx.core.brief('error', 'stop', `STOP state error: ${errorMessage}`);
     markTurnBoundary();
     return AgentState.PROMPT;
+  } finally {
+    // A message held back for chapter naming must reach the journal EXACTLY
+    // ONCE on every exit path — naming declined, evaluator failed, a re-seat
+    // that could not happen, an exception. Idempotent, so an already-emitted
+    // piece is a no-op here.
+    triologue.flushPendingFinal();
   }
 };

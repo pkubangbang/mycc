@@ -47,6 +47,21 @@ export class Triologue {
   private ledger: PendingToolLedger = new PendingToolLedger();
 
   /**
+   * Journal piece of the closing assistant message, HELD back until STOP decides
+   * whether a synthesized tool round-trip goes in front of it (a
+   * `#requestConclusion` close). Single slot: the held message is always the
+   * CURRENT tail, so a later deferred append replaces the stale one.
+   */
+  private pendingFinalEmit: Message | null = null;
+
+  /**
+   * True only inside synthesizeToolRoundTripBeforeFinal: exempts that method's
+   * own appends from the order guard in addMessage (which otherwise flushes the
+   * held piece before every append).
+   */
+  private reseating = false;
+
+  /**
    * Submissions held back because tool_calls are outstanding (ledger non-empty).
    *
    * The provider rule is absolute: an assistant's tool_calls must be answered
@@ -157,6 +172,19 @@ export class Triologue {
    * future full-state consumers and tests.
    */
   private emit(piece: Message, kind: PieceKind, opts?: { userOrigin?: boolean; steerDelivery?: boolean }): void {
+    this.options.onMessage(this.stampPiece(piece, kind, opts), () => this.store.getRaw());
+  }
+
+  /**
+   * Build the journal copy of a message — the ONE place the collation metadata
+   * is stamped, shared by the immediate `emit()` path and the deferred
+   * `pendingFinalEmit` slot so the two can never stamp differently.
+   */
+  private stampPiece(
+    piece: Message,
+    kind: PieceKind,
+    opts?: { userOrigin?: boolean; steerDelivery?: boolean }
+  ): Message {
     const copy: Message = { ...piece };
     if (opts?.userOrigin) {
       (copy as { user_origin?: true }).user_origin = true;
@@ -176,7 +204,7 @@ export class Triologue {
     // never reaches a provider: PROVIDER_MESSAGE_KEYS is an allow-list, so an
     // unknown field is dropped on egress.
     if (copy.meta) delete copy.meta;
-    this.options.onMessage(copy, () => this.store.getRaw());
+    return copy;
   }
 
   /**
@@ -283,6 +311,9 @@ export class Triologue {
     this.store.replaceAll([]);
     this.store.resetTokenCount();
     this.ledger.clear();
+    // A held journal piece belongs to a message this clear is destroying —
+    // flushing it later would journal a reply the user just cleared.
+    this.pendingFinalEmit = null;
     this.dropDeferredInputs('clear()');
     // Both holders of the wrap-up lifecycle reset here: the mark above and the
     // capsule (whose promise is the "in flight" flag ServeHub polls). Resetting
@@ -632,7 +663,11 @@ export class Triologue {
    *   provider payload (MessageStore.toProviderMessage), so it can neither
    *   reach the LLM nor be echoed back.
    */
-  agent(content: string, toolCalls?: ToolCall[], opts?: { reasoningContent?: string; synthetic?: boolean }): void {
+  agent(
+    content: string,
+    toolCalls?: ToolCall[],
+    opts?: { reasoningContent?: string; synthetic?: boolean; deferEmit?: boolean }
+  ): void {
     const reasoningContent = opts?.reasoningContent;
     const lastRole = this.getLastRole();
 
@@ -652,13 +687,16 @@ export class Triologue {
       // is now the bridge user message. getLastRole() would return 'user'.
     }
 
-    this.addMessage({
-      role: 'assistant',
-      content: content || '',
-      tool_calls: toolCalls,
-      ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
-      ...(opts?.synthetic ? { synthetic: true } : {})
-    });
+    this.addMessage(
+      {
+        role: 'assistant',
+        content: content || '',
+        tool_calls: toolCalls,
+        ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
+        ...(opts?.synthetic ? { synthetic: true } : {})
+      },
+      { deferEmit: opts?.deferEmit }
+    );
 
     // Track pending tool calls in order
     if (toolCalls) {
@@ -862,6 +900,9 @@ export class Triologue {
     this.store.recomputeTokenCount();
     if (!isSegment) {
       this.ledger.clear();
+      // The held closing message (if any) belonged to the conversation this
+      // full replacement just discarded — see clear().
+      this.pendingFinalEmit = null;
       // A deferred submission was queued against a conversation that no longer
       // exists after compaction — its referent (the pending tool call) is gone.
       // Drop rather than replay: injecting it would strand a note with no
@@ -1234,7 +1275,16 @@ export class Triologue {
    * Note: Auto-compact is NOT called here to avoid race conditions.
    * Overflow checking is done in the LLM stage (llm.ts) before each call.
    */
-  private addMessage(message: Message, opts?: { isUserOrigin?: boolean; steerDelivery?: boolean }): void {
+  private addMessage(
+    message: Message,
+    opts?: { isUserOrigin?: boolean; steerDelivery?: boolean; deferEmit?: boolean }
+  ): void {
+    // ORDER GUARD: a deferred final assistant must reach the journal BEFORE any
+    // later append, or replay order (and the live view) would differ from the
+    // store. `reseating` exempts the synthesis that re-seats that very message,
+    // and a DEFERRED append is not "a later append" — it REPLACES the hold (see
+    // the branch below), so it must not flush it first.
+    if (this.pendingFinalEmit && !this.reseating && !opts?.deferEmit) this.emitPendingFinal();
     this.store.push(message);
     this.store.incrementTokenCount(message);
 
@@ -1242,10 +1292,126 @@ export class Triologue {
     // agent(), tool() results (including skipPendingTools' flushed items),
     // TP-bridge injections via injectBypass, and standalone notes — each is
     // a real livelog message, so each gets its own line (parity).
+    //
+    // DEFERRED (opts.deferEmit): the message is in the store but its journal
+    // piece is held in `pendingFinalEmit` until STOP decided whether a
+    // chapter-naming round-trip goes in front of it. Single slot — a LATER
+    // deferred append replaces it, so re-writing the closing message (crossroad)
+    // journals only the version that survives.
+    if (opts?.deferEmit) {
+      // A later deferred append does NOT drop the earlier hold: its message is
+      // already in the store, so the per-piece contract owes it a journal line.
+      // Flush first (order preserved), then hold the new piece.
+      if (this.pendingFinalEmit) this.emitPendingFinal();
+      this.pendingFinalEmit = this.stampPiece(message, 'new', {
+        userOrigin: opts?.isUserOrigin,
+        steerDelivery: opts?.steerDelivery
+      });
+      return;
+    }
     this.emit(message, 'new', {
       userOrigin: opts?.isUserOrigin,
       steerDelivery: opts?.steerDelivery
     });
+  }
+
+  /**
+   * Emit the HELD journal piece (if any) and clear the slot. Idempotent: a
+   * second call is a no-op. Returns whether a piece was emitted.
+   *
+   * The holder is the message a `#requestConclusion` close produced: STOP must
+   * be able to put a `mycc_title` round-trip in front of it before the journal
+   * shows it (see synthesizeToolRoundTripBeforeFinal).
+   */
+  emitPendingFinal(): boolean {
+    const piece = this.pendingFinalEmit;
+    if (!piece) return false;
+    this.pendingFinalEmit = null;
+    this.options.onMessage(piece, () => this.store.getRaw());
+    return true;
+  }
+
+  /**
+   * Flush any held journal piece without further decisions — called from
+   * STOP's `finally` so a held message is journaled EXACTLY ONCE on every exit
+   * path (naming skipped, fork failed, ESC, an exception).
+   */
+  flushPendingFinal(): void {
+    this.emitPendingFinal();
+  }
+
+  /**
+   * Put a synthesized tool round-trip IN FRONT of the closing assistant message
+   * and re-seat that message after it, so the conversation ends
+   * `assistant(tool_calls) → tool → assistant` — the shape every provider
+   * accepts and the shape `titleAnchorEnds()` recognises as a title anchor.
+   *
+   * The closing message is the one whose journal piece is HELD (deferEmit); its
+   * text is identical before and after the move, so the journal shows it once,
+   * after the round-trip's two pieces. When nothing is held the method refuses
+   * (`null`, store untouched): synthesizing then would journal those two pieces
+   * without any held message to re-seat, putting the round-trip where no
+   * archiver expects it.
+   *
+   * @returns TRUE-array index of the synthesized assistant message, or null.
+   */
+  synthesizeToolRoundTripBeforeFinal(trip: {
+    toolName: string;
+    args: Record<string, unknown>;
+    result: string;
+  }): number | null {
+    const final = this.store.at(this.store.length - 1);
+    if (!final || final.role !== 'assistant' || final.tool_calls || !this.pendingFinalEmit) return null;
+    // ATOMIC PRECHECK: `tool()` refuses an oversized result by THROWING, and by
+    // then the store would already be truncated — the user's closing reply lost
+    // and an unanswered tool_call left behind. The size gate runs BEFORE any
+    // mutation so the failure path below is unreachable in practice.
+    if (trip.result.length > this.options.resultThreshold) return null;
+    const finalIndex = this.store.length - 1;
+    const callId = `synthetic_${trip.toolName}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    // The held piece belongs to `final` and is ABOUT TO BE RE-EMITTED as the
+    // re-seated message. Drop it first: the closing message is journaled ONCE,
+    // in its post-reseat position (the tail), never twice.
+    this.pendingFinalEmit = null;
+    this.store.truncateTo(finalIndex);
+    this.store.recomputeTokenCount();
+    this.reseating = true;
+    try {
+      // Both appends journal immediately — the round-trip IS part of the
+      // conversation (it is what the archiver anchors on), only the closing
+      // message is held.
+      this.agent('', [{ id: callId, function: { name: trip.toolName, arguments: trip.args } } as ToolCall]);
+      this.tool(trip.toolName, trip.result, callId);
+      this.agent(
+        final.content,
+        undefined,
+        final.reasoning_content ? { reasoningContent: final.reasoning_content } : {}
+      );
+    } catch (err) {
+      // RESTORE, never leave a half-batch: drop anything the failed attempt
+      // appended, put the ORIGINAL closing message back as the tail and journal
+      // it through the normal path, then report "not synthesized" so the caller
+      // takes path a. A dangling assistant(tool_calls) would poison every later
+      // provider call in this session.
+      this.reseating = false;
+      this.ledger.resolve(callId);
+      this.skipPendingTools('Synthesis failed.', 'Synthesis skipped.');
+      this.store.truncateTo(finalIndex);
+      this.store.recomputeTokenCount();
+      this.addMessage({ ...final });
+      agentIO.brief(
+        'warn',
+        'triologue',
+        `chapter synthesis failed, reply left as-is: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return null;
+    } finally {
+      this.reseating = false;
+      // The re-seated message is now the tail: journal it exactly once.
+      this.emitPendingFinal();
+    }
+    return finalIndex;
   }
 
   // === Default Callbacks ===

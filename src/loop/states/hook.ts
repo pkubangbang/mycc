@@ -27,6 +27,7 @@ import type { ProcessToolCallsResult } from '../../hook/hook-executor.js';
 import { augmentToolCalls } from '../../hook/hook-preprocessor.js';
 import { agentIO } from '../agent-io.js';
 import { loader } from '../../context/shared/loader.js';
+import { closesWithConclusion } from '../../utils/end-keyword.js';
 import { loopEvents } from '../loop-events.js';
 import { stripInternalMarkup } from '../../utils/letter-box.js';
 import { buildCrossroadCard, formatCrossroadCard, plainPreview, toCrossroadCardWire } from '../crossroad-card.js';
@@ -480,8 +481,14 @@ export async function handleHook(env: MachineEnv, turn: TurnVars, chat: ChatData
     const finalAssistantContent = chat.assistantContent;
     const finalToolCalls =
       hookResult.calls.length > 0 ? hookResult.calls.map((c) => ({ id: c.id, function: c.function })) : undefined;
+    // A closing `#requestConclusion` with NO tool calls hands the tail message to
+    // STOP undecided: the journal piece is held so STOP can put a synthesized
+    // `mycc_title` round-trip in front of it (see stop.ts / stop-conclusion.ts).
+    // The tool-round path never defers — its own tool results follow, and STOP
+    // flushes any hold on the way out.
     triologue.agent(finalAssistantContent, finalToolCalls as ToolCall[] | undefined, {
-      reasoningContent: chat.assistantReasoningContent
+      reasoningContent: chat.assistantReasoningContent,
+      deferEmit: !finalToolCalls && closesWithConclusion(finalAssistantContent)
     });
 
     // Confusion scoring: +1 per assistant turn (agent spinning without progress)

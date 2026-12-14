@@ -104,8 +104,15 @@ export class SegmentArchiver {
       agentIO.brief('warn', 'triologue', 'compactSegment skipped: an archive is already queued/running');
       return undefined;
     }
+    // Claimed SYNCHRONOUSLY here: a second trigger arriving while this one is
+    // queued must be skipped, not queued behind it (the archive it would build
+    // is the same segment). The finally below releases the claim.
+    this.active = true;
     const anchorEnd = this.deps.previousTitleAnchorEnd(currentTitleAssistantIndex);
-    if (anchorEnd === undefined) return undefined;
+    if (anchorEnd === undefined) {
+      this.active = false;
+      return undefined;
+    }
 
     // Snapshot the boundary AT TRIGGER TIME, not inside the queued body: the
     // queued body runs only after every earlier compaction settled, so a full
@@ -162,13 +169,11 @@ export class SegmentArchiver {
     }
     const segment = this.deps.sliceMessages(0, anchorEnd + 1);
     if (estimateTokensForMessages(segment) < MIN_SEGMENT_TOKENS) {
-      // Too small to pay for a call — but NOT a no-op when the segment already
-      // opens with a summary triple (a previous archive installed it there, since
-      // every segment starts at 0). Leaving it would stack the old summary in
-      // front of this chapter and the next archive would summarize the old
-      // summary alone. Fold them deterministically instead: the previous triple
-      // stays the head, this chapter follows it verbatim. Still ONE summary.
-      return this.foldTinySegment(anchorEnd);
+      // Too small to pay for an LLM call — a true skip. Skipping leaves the
+      // segment untouched, and a segment can only ever open with ONE summary
+      // triple (every segment starts at 0), so there is nothing to merge here:
+      // the next title anchor's archive re-summarizes head and chapter together.
+      return undefined;
     }
 
     const compacted = await doRunAutoCompact(
@@ -213,38 +218,6 @@ export class SegmentArchiver {
       return undefined;
     }
     return compacted;
-  }
-
-  /**
-   * Merge a below-threshold segment that ALREADY starts with an installed
-   * summary triple: keep the triple as the head and append the chapter that
-   * follows it, so the store never carries two summaries.
-   *
-   * The triple is recognised structurally by {@link summaryHeadLength} — the
-   * same user → assistant(brief call) → tool(brief result) round-trip
-   * `runAutoCompact` installs — and this path runs NO LLM call: the previous
-   * summary is already the best fold available, and the small chapter is
-   * carried verbatim until it grows enough for a real archive.
-   *
-   * @returns the spliced array (`[triple, ...chapter, ...tail]`) when the fold
-   *   landed, `undefined` when there is nothing to fold (no installed summary,
-   *   an empty chapter, a parity refusal) — the caller's segment is then left
-   *   untouched, exactly as a skip.
-   */
-  private foldTinySegment(anchorEnd: number): Message[] | undefined {
-    const segment = this.deps.sliceMessages(0, anchorEnd + 1);
-    const headLength = summaryHeadLength(segment);
-    if (headLength === 0) return undefined;
-    // The chapter is everything the previous archive did NOT summarize: no
-    // other archive ever installed a head here, so one triple is all there is.
-    const chapter = segment.slice(headLength);
-    if (chapter.length === 0) return undefined;
-    const folded = [...segment.slice(0, headLength), ...chapter];
-    if (!this.deps.installCompacted(folded, anchorEnd + 1)) {
-      agentIO.brief('warn', 'triologue', 'compactSegment skipped: install refused by the parity guard');
-      return undefined;
-    }
-    return folded;
   }
 }
 

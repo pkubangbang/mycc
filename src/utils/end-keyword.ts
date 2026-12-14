@@ -47,14 +47,25 @@ export const END_KEYWORDS = {
    */
   requestContinuation: true,
   /**
-   * "This reply closes a chapter." Never holds the turn and records nothing:
-   * the declaration is for the reader, and `mycc_title` is a plain tool with no
-   * reminder, nudge, hook or skill prompting it.
+   * "This reply closes a chapter." Never holds the turn: STOP judges the claim
+   * with one checker fork and, when it holds, synthesizes a `mycc_title`
+   * round-trip in front of the reply (see states/stop-conclusion.ts) so the
+   * chapter is named and title-anchor archiving fires.
    */
   requestConclusion: true
 } as const;
 
 export type EndKeywordName = keyof typeof END_KEYWORDS;
+
+/**
+ * Whether `text` CLOSES with `#requestConclusion` — the one predicate both the
+ * producer (hook.ts, deciding whether to hold the final assistant's journal
+ * piece back) and STOP (deciding whether to run the chapter-naming check) read,
+ * so the two surfaces can never disagree about what counts as a declaration.
+ */
+export function closesWithConclusion(text: string | undefined): boolean {
+  return parseEndKeyword(text ?? '').name === 'requestConclusion';
+}
 
 /**
  * The closing token: the keyword is the LAST non-whitespace content.

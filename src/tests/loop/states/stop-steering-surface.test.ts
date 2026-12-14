@@ -85,19 +85,7 @@ vi.mock('../../../serve/serve-registry.js', () => ({
   getServeHub: vi.fn()
 }));
 
-vi.mock('../../../loop/triologue.js', () => {
-  class TriologueStub {
-    tool = vi.fn();
-    skipPendingTools = vi.fn();
-    note = vi.fn();
-    agent = vi.fn();
-    getLastRole = vi.fn(() => null);
-    getMessagesRaw = vi.fn(() => []);
-    getMessages = vi.fn(() => []);
-    setSystemPrompt = vi.fn();
-  }
-  return { Triologue: TriologueStub };
-});
+vi.mock('../../../loop/triologue.js', async () => (await import('./stop-test-helpers.js')).triologueStubModule());
 
 vi.mock('../../../loop/exit-auto.js', () => ({
   exitAutoMode: vi.fn(() => true)
@@ -113,6 +101,7 @@ import { getSteeringManager } from '../../../loop/steering-manager.js';
 import { autoState } from '../../../loop/auto-state.js';
 import { Triologue } from '../../../loop/triologue.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { triologueStubModule } from './stop-test-helpers.js';
 
 describe('handleStop — steering notes surface as review cards after ESC (not drained)', () => {
   let triologue: Triologue;

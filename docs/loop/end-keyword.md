@@ -27,7 +27,7 @@ closes with a registered keyword, and the result is `{}` otherwise (never
 | Name | Meaning at STOP |
 |---|---|
 | `#requestContinuation` | "I am not finished." With zero pinned guards, arms the zero-guard check in `stop-prevent-stop.ts` (see below). |
-| `#requestConclusion` | "This reply closes a chapter." Never holds the turn and records nothing: the declaration names a chapter boundary for the reader, and `mycc_title` is a plain tool with no reminder, nudge, hook or skill prompting it. |
+| `#requestConclusion` | "This reply closes a chapter." Never holds the turn. STOP runs ONE checker fork to judge the claim and, when it holds, synthesizes a `mycc_title` round-trip in front of the reply before the letterbox prints — which is what triggers title-anchor archiving. |
 
 ## What `#requestConclusion` does
 
@@ -35,11 +35,18 @@ It is the mirror of `#requestContinuation`: a chapter CLOSED, not work left
 open. It never holds the turn and never arms the STOP guard — the reply that
 closes a chapter is a completed reply, so its stop must stand.
 
-STOP does not register anything from the declaration: no note, no reminder row,
-no next-turn nudge. The keyword is display and journal material only, so no
-`conclusion` topic exists in `REMINDER_POLICY`. Use the keyword ONLY when a
-chapter genuinely ends, never as a habit, and never alongside
-`#requestContinuation` (only the last keyword counts).
+STOP does not register a note, a reminder row or a next-turn nudge, so no
+`conclusion` topic exists in `REMINDER_POLICY`. What it DOES do is name the
+chapter: `nameChapterIfDeclared()` (`src/loop/states/stop-conclusion.ts`) runs
+one fail-open checker fork, and when the checker confirms the claim it executes
+the real `mycc_title` handler through the shared executor and synthesizes the
+round-trip in front of the reply (`Triologue.synthesizeToolRoundTripBeforeFinal`).
+The store and the journal both read `… assistant(mycc_title) → tool(result) →
+assistant(reply)`; the closing reply's journal piece is held until that decision
+so it appears exactly once, after the round-trip. The synthesized round-trip is
+what title-anchor archiving anchors on, and it is recorded in the turn's
+`Sequence`. Use the keyword ONLY when a chapter genuinely ends, never as a
+habit, and never alongside `#requestContinuation` (only the last keyword counts).
 
 ## What `#requestContinuation` does
 
