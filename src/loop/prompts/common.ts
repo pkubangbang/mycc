@@ -263,7 +263,7 @@ export function buildCommonSections(): string {
  * skill reload.
  */
 const commonAxes = [
-  'Knowledge is layered by priority — check local sources FIRST, web LAST: recall(path="/") explores the mindmap knowledge tree (START HERE for project context); skill_search discovers on-demand specialist skills; wiki_get queries the persistent RAG store; web_search/web_fetch are the last resort, not the first.',
+  'Knowledge is layered by priority — check local sources FIRST, web LAST: the mindmap index in project context (when present) lists this project\u2019s top-level nodes, drill in with recall(path="/<id>"); skill_search discovers on-demand specialist skills; wiki_get queries the persistent RAG store; web_search/web_fetch are the last resort, not the first.',
   'Work happens at three scopes: solo (direct file/command tools), team (in-process teammates via messaging), and cross-instance (separate mycc processes).',
   'State is either ephemeral (working tracking, background tasks) or persisted (tasks, knowledge base, skills) — persisted state survives across turns.'
 ];

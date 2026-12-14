@@ -28,8 +28,12 @@ import {
   buildCollaborationMessages,
   buildSkillJargonMessages,
   buildProjectDocMessages,
+  buildMindmapIndexMessages,
+  MAX_INDEX_NODES,
+  MAX_TITLE_CHARS,
   resolveProjectDoc
 } from '../../loop/prompt-populators.js';
+import type { Mindmap, Node } from '../../mindmap/types.js';
 
 describe('buildPlatformCalendarMessages', () => {
   it('returns a user + assistant message pair', () => {
@@ -337,5 +341,82 @@ describe('buildSkillJargonMessages', () => {
   it('is byte-stable across invocations (no dynamic content)', () => {
     const jargons = ['backlog*', 'crossroad*'];
     expect(buildSkillJargonMessages(jargons)).toEqual(buildSkillJargonMessages(jargons));
+  });
+});
+
+describe('buildMindmapIndexMessages', () => {
+  const node = (over: Partial<Node> & { id: string; title: string }): Node => ({
+    text: '',
+    summary: '',
+    level: 1,
+    children: [],
+    links: [],
+    is_mycc: true,
+    ...over
+  });
+
+  const tree = (children: Node[]): Mindmap => ({
+    dir: '/tmp/mindmap',
+    source_file: 'MYCC.md',
+    hash: 'h',
+    compiled_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    root: node({ id: '/', title: 'root', level: 0, children })
+  });
+
+  it('returns [] when there is no mindmap', () => {
+    expect(buildMindmapIndexMessages(null)).toEqual([]);
+  });
+
+  it('returns [] when the root has no children', () => {
+    expect(buildMindmapIndexMessages(tree([]))).toEqual([]);
+  });
+
+  it('lists top-level titles with their recall paths and provenance markers', () => {
+    const messages = buildMindmapIndexMessages(
+      tree([node({ id: '/alpha', title: 'Alpha' }), node({ id: '/beta', title: 'Beta', is_mycc: false })])
+    );
+    expect(messages).toHaveLength(2);
+    expect(messages[0].role).toBe('user');
+    expect(messages[1].role).toBe('assistant');
+    const content = messages[0].content ?? '';
+    expect(content).toContain('[System - Mindmap]');
+    expect(content).toContain('2 top-level node(s)');
+    expect(content).toContain('- [M] Alpha → recall(path="/alpha")');
+    expect(content).toContain('- [P] Beta → recall(path="/beta")');
+  });
+
+  it('never leaks node summaries, text, or deeper children', () => {
+    const messages = buildMindmapIndexMessages(
+      tree([
+        node({
+          id: '/alpha',
+          title: 'Alpha',
+          summary: 'SENTINEL_SUMMARY',
+          text: 'SENTINEL_TEXT',
+          children: [node({ id: '/alpha/deep', title: 'SENTINEL_CHILD', summary: 'SENTINEL_CHILD_SUMMARY' })]
+        })
+      ])
+    );
+    const all = messages.map((m) => m.content ?? '').join('\n');
+    expect(all).not.toContain('SENTINEL_SUMMARY');
+    expect(all).not.toContain('SENTINEL_TEXT');
+    expect(all).not.toContain('SENTINEL_CHILD');
+    expect(all).not.toContain('/alpha/deep');
+  });
+
+  it('caps the number of listed nodes and reports the remainder', () => {
+    const many = Array.from({ length: MAX_INDEX_NODES + 5 }, (_, i) => node({ id: `/n${i}`, title: `N${i}` }));
+    const [user] = buildMindmapIndexMessages(tree(many));
+    const content = user.content ?? '';
+    expect(content).toContain('(+5 more)');
+    expect(content).not.toContain(`recall(path="/n${MAX_INDEX_NODES}")`);
+  });
+
+  it('truncates an over-long title', () => {
+    const longTitle = 'T'.repeat(MAX_TITLE_CHARS + 20);
+    const [user] = buildMindmapIndexMessages(tree([node({ id: '/long', title: longTitle })]));
+    expect(user.content).toContain('\u2026');
+    expect(user.content).not.toContain(longTitle);
   });
 });

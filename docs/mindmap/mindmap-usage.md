@@ -129,19 +129,18 @@ Returns:
 
 When an agent needs project-specific knowledge:
 
-1. **Start from root**: Agent calls `recall(path="/")` to see top-level topics
-2. **Navigate down**: Agent follows children paths to relevant sections
+1. **Read the injected index**: the top-level titles are already in its project context (a project-context populator, rebuilt at every compact/clear boundary)
+2. **Drill in**: the agent calls `recall(path="/<id>")` on the branches relevant to its query
 3. **Retrieve context**: Agent uses node summaries for understanding
 
 **Example Agent Workflow:**
 ```
 Agent receives query about skills →
-Agent calls recall(path="/") →
-Sees "skill" in children →
+Its project context lists the top-level node "skill" →
 Agent calls recall(path="/skill") →
 Sees "loading" in children →
 Agent calls recall(path="/skill/loading") →
-Gets detailed summary about skill loading
+Gets summary about skill loading
 ```
 
 ### Context Injection

@@ -67,7 +67,8 @@ import {
   buildCollaborationMessages,
   buildToolAlternativesMessages,
   buildSkillJargonMessages,
-  buildProjectDocMessages
+  buildProjectDocMessages,
+  buildMindmapIndexMessages
 } from './prompt-populators.js';
 import { loadDomains } from '../context/parent/wiki-utils.js';
 import { wireServeCallbacks } from './serve-wiring.js';
@@ -382,22 +383,13 @@ export async function main(): Promise<void> {
   // without extra cache penalty (the conversation prefix already changes at
   // those boundaries). Registration order = projectContext order.
 
-  // (1) Mindmap instruction — depends on mindmapLoaded (captured now; the
-  //     mindmap is not reloaded mid-session, so this is stable).
-  if (mindmapLoaded) {
-    triologue.registerProjectContextPopulator(() => [
-      {
-        role: 'user',
-        content:
-          '[System] A mindmap (knowledge tree) is available. Use the `recall` tool to explore it. Start with `recall("/")` to see top-level nodes, then drill down into children. The mindmap contains compiled project knowledge and guidance.'
-      },
-      {
-        role: 'assistant',
-        content:
-          'Understood. I will use the recall tool to explore the mindmap. Starting with recall("/") to see the top-level structure.'
-      }
-    ]);
-  } else {
+  // (1) Mindmap index — the top-level node titles of the compiled mindmap,
+  //     injected as data instead of a "please call recall("/")" instruction.
+  //     The builder is pure and presence-gated: an unloaded mindmap yields no
+  //     message. The closure re-reads the mindmap at every compact/clear
+  //     rebuild, so a mindmap recompiled mid-session surfaces at the boundary.
+  triologue.registerProjectContextPopulator(() => buildMindmapIndexMessages(ctx.core.getMindmap()));
+  if (!mindmapLoaded) {
     // No mindmap. The recall tool needs a mindmap, so always steer the agent
     // away from it. Only instruct a read_file(MYCC.md) when MYCC.md actually
     // exists — a productivity MYCC started in a dir with no MYCC.md would

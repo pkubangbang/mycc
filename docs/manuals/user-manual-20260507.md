@@ -238,8 +238,7 @@ Navigate project documentation efficiently:
 
 Use the `recall` tool to navigate knowledge:
 ```
-> recall(path="/")     # Start at root
-> recall(path="/skill/loading")  # Navigate to specific section
+> recall(path="/skill/loading")  # Navigate to a specific section (the top-level titles are already in project context)
 ```
 
 ### Use Case 8: Wiki WAL Management
@@ -821,7 +820,7 @@ Access interactive terminal.
 
 | Tool | Description |
 |------|-------------|
-| `recall` | Navigate mindmap knowledge tree (start with `recall(path="/")`) |
+| `recall` | Navigate mindmap knowledge tree (top-level titles arrive in project context; drill in with `recall(path="/<id>")`) |
 
 ### Git Operations
 
@@ -891,7 +890,7 @@ These are **separate concerns** with different purposes:
 
 1. **Organize MYCC.md well**: Use clear section headings for predictable paths
 2. **Recompile after changes**: Run `/mindmap compile` when MYCC.md is modified
-3. **Start from root**: Use `recall(path="/")` to discover top-level topics
+3. **Start from the index**: the top-level topics arrive in project context; drill in with `recall(path="/<id>")`
 4. **Navigate hierarchically**: Follow children paths to relevant sections
 
 ### Mindmap Code Block Handling

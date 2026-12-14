@@ -21,8 +21,10 @@ import {
   buildNodeModulesReminderMessages,
   buildWikiDomainsMessages,
   buildSkillJargonMessages,
-  buildToolAlternativesMessages
+  buildToolAlternativesMessages,
+  buildMindmapIndexMessages
 } from '../loop/prompt-populators.js';
+import { try_load_mindmap } from '../mindmap/index.js';
 import { loadDomains } from './parent/wiki-utils.js';
 import { getTokenThreshold, getSessionContext, getSessionDir, setSessionContext, isVerbose } from '../config.js';
 import { TriologueLite } from '../loop/triologue-lite.js';
@@ -197,6 +199,14 @@ function createPersistentTriologue(name: string, assignedPath?: string): Triolog
   // the bash replacements (rg first) spelled out. Static content, stable across
   // rebuilds.
   triologue.registerProjectContextPopulator(() => buildToolAlternativesMessages());
+  // mindmap index — the top-level node titles of the project's compiled
+  // mindmap, so a teammate reaches the same knowledge tree the lead does
+  // instead of being told to call recall("/") blind. The teammate never loads
+  // a mindmap onto its own core, so the tree is read from disk at each
+  // rebuild boundary (compact/clear) — where the conversation prefix already
+  // changes, so re-reading costs no prompt cache. A zero-message no-op when
+  // the project has no mindmap.json.
+  triologue.registerProjectContextPopulator(() => buildMindmapIndexMessages(try_load_mindmap(ctx.core.getWorkDir())));
   // wiki domains — surfaces the live registered domain names so the teammate
   // passes a real domain to wiki_get instead of inventing one. Read through
   // loadDomains() at each rebuild boundary, keeping the prompt-cache prefix

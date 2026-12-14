@@ -27,6 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getShellInfo, type ShellKind } from '../utils/shell-detect.js';
 import type { Message } from '../types.js';
+import type { Mindmap } from '../mindmap/types.js';
 import { getTokenThreshold } from '../config.js';
 
 // ============================================================================
@@ -509,6 +510,74 @@ export function buildSkillJargonMessages(jargons: string[]): Message[] {
       content:
         'Understood. These words are jargon with project-specific meanings; ' +
         'I will search the skills when one appears.'
+    }
+  ];
+}
+
+// ============================================================================
+// Mindmap Index
+// ============================================================================
+
+/** Hard caps keeping the always-injected index from becoming a second body. */
+export const MAX_INDEX_NODES = 32;
+export const MAX_TITLE_CHARS = 72;
+export const MAX_ID_CHARS = 80;
+
+/**
+ * Build the mindmap TOP-LEVEL INDEX as a projectContext deliverable.
+ *
+ * The index answers the only question an agent has at the start of a turn —
+ * "is there compiled project knowledge, and what are its top-level sections?"
+ * — with titles and paths, never with content: `summary`, `text` and any
+ * deeper `children` stay out. Everything else is fetched on demand through
+ * `recall(path="/<id>")`, so the cost of this populator is bounded by
+ * MAX_INDEX_NODES lines regardless of how large MYCC.md is.
+ *
+ * Presence-gated: `null` (no mindmap loaded) or a root without children yields
+ * an empty array, so a project whose mindmap is absent pays nothing. The
+ * no-mindmap steering ("do not use recall") is a separate populator branch in
+ * agent-repl.ts, not this builder's job.
+ *
+ * The `[M]` / `[P]` prefix keeps recall's own provenance convention (MYCC.md
+ * source vs patch-added node) so the index and a drill-down agree.
+ *
+ * Pure: takes the loaded mindmap as data, reads no file and no environment,
+ * so it is byte-identical between rebuilds and is unit-testable.
+ */
+export function buildMindmapIndexMessages(mindmap: Mindmap | null): Message[] {
+  if (!mindmap || mindmap.root.children.length === 0) return [];
+
+  const total = mindmap.root.children.length;
+  const shown = mindmap.root.children.slice(0, MAX_INDEX_NODES);
+
+  const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+
+  const lines = shown.map((child) => {
+    const marker = child.is_mycc === false ? '[P]' : '[M]';
+    const title = clip(child.title, MAX_TITLE_CHARS);
+    const id = clip(child.id, MAX_ID_CHARS);
+    return `- ${marker} ${title} → recall(path="${id}")`;
+  });
+
+  if (total > shown.length) {
+    lines.push(`… (+${total - shown.length} more)`);
+  }
+
+  const content =
+    `[System - Mindmap]\n\n` +
+    `A mindmap (knowledge tree) compiled from this project's MYCC.md is available: ` +
+    `${total} top-level node(s), titles only. Drill in with recall(path="/<id>") — ` +
+    `child ids are slash-separated. The index carries no summaries or text. ` +
+    `recall(path="/") alone lists this project's key terms, so call it only when you need that glossary.\n\n` +
+    `${lines.join('\n')}`;
+
+  return [
+    { role: 'user', content },
+    {
+      role: 'assistant',
+      content:
+        'Understood. The mindmap index above names this project\u2019s top-level nodes; ' +
+        'I will drill in with recall for the content I actually need, and will not dump the whole tree.'
     }
   ];
 }
