@@ -46,6 +46,10 @@ When updating the changelog, use the following procedure:
 - **WebUI round-2 review fixes**: IME guards, retry echo, dock backdrop, boot-token reset, card latch (`1dd611fd`); attachment read races and retry latch (`27b6cb45`); esc coordination, identity timer, dump diagnostics (`0aaa5e7c`); a batch-4 covering the finishTimer race, drop suppression, dock draft pruning, payload-less card fallback (`4a908901`).
 - **Docs**: constrain the bash display param to explicit user-requested output (`920f4dc3`); QuestionDock reactive ask projection verified (`6ac8895a`/`3323f907`).
 
+## 2026-12-14
+### Maintenance
+- **Release**: bump version to `0.11.15` (patch) in `package.json`.
+
 # Todo
 
 > Todo - Or never?
