@@ -6,6 +6,14 @@
  * front of the untouched tail. Runs at most once at a time and is skipped
  * when a summary would not shrink the segment.
  *
+ * ONE SUMMARY, ALWAYS: every segment starts at index 0 and the previous summary
+ * triple sits INSIDE it, so each archive re-summarizes the old summary together
+ * with the new chapter — the store holds at most one segment summary however
+ * many title anchors a session crosses. When the new chapter is too small to pay
+ * for an LLM call, the archiver does not leave two summaries stacked: it splices
+ * the PREVIOUS summary in front of that chapter verbatim and waits for a later
+ * chapter big enough to fold them together (see archive()).
+ *
  * Extracted from triologue.ts (layered refactor, same style as compact.ts /
  * wrap-up.ts): the class owns the "one archive at a time" flag and the
  * gates; the facade keeps the store, the compaction chain, and the install.
@@ -14,7 +22,7 @@
  */
 
 import { agentIO } from '../agent-io.js';
-import type { Message } from '../../types.js';
+import type { Message, ToolCall } from '../../types.js';
 import { estimateTokensForMessages } from '../../utils/token.js';
 import { runAutoCompact as doRunAutoCompact } from './compact.js';
 
@@ -153,7 +161,15 @@ export class SegmentArchiver {
       return undefined;
     }
     const segment = this.deps.sliceMessages(0, anchorEnd + 1);
-    if (estimateTokensForMessages(segment) < MIN_SEGMENT_TOKENS) return undefined;
+    if (estimateTokensForMessages(segment) < MIN_SEGMENT_TOKENS) {
+      // Too small to pay for a call — but NOT a no-op when the segment already
+      // opens with a summary triple (a previous archive installed it there, since
+      // every segment starts at 0). Leaving it would stack the old summary in
+      // front of this chapter and the next archive would summarize the old
+      // summary alone. Fold them deterministically instead: the previous triple
+      // stays the head, this chapter follows it verbatim. Still ONE summary.
+      return this.foldTinySegment(anchorEnd);
+    }
 
     const compacted = await doRunAutoCompact(
       {
@@ -198,4 +214,55 @@ export class SegmentArchiver {
     }
     return compacted;
   }
+
+  /**
+   * Merge a below-threshold segment that ALREADY starts with an installed
+   * summary triple: keep the triple as the head and append the chapter that
+   * follows it, so the store never carries two summaries.
+   *
+   * The triple is recognised structurally by {@link summaryHeadLength} — the
+   * same user → assistant(brief call) → tool(brief result) round-trip
+   * `runAutoCompact` installs — and this path runs NO LLM call: the previous
+   * summary is already the best fold available, and the small chapter is
+   * carried verbatim until it grows enough for a real archive.
+   *
+   * @returns the spliced array (`[triple, ...chapter, ...tail]`) when the fold
+   *   landed, `undefined` when there is nothing to fold (no installed summary,
+   *   an empty chapter, a parity refusal) — the caller's segment is then left
+   *   untouched, exactly as a skip.
+   */
+  private foldTinySegment(anchorEnd: number): Message[] | undefined {
+    const segment = this.deps.sliceMessages(0, anchorEnd + 1);
+    const headLength = summaryHeadLength(segment);
+    if (headLength === 0) return undefined;
+    // The chapter is everything the previous archive did NOT summarize: no
+    // other archive ever installed a head here, so one triple is all there is.
+    const chapter = segment.slice(headLength);
+    if (chapter.length === 0) return undefined;
+    const folded = [...segment.slice(0, headLength), ...chapter];
+    if (!this.deps.installCompacted(folded, anchorEnd + 1)) {
+      agentIO.brief('warn', 'triologue', 'compactSegment skipped: install refused by the parity guard');
+      return undefined;
+    }
+    return folded;
+  }
+}
+
+/**
+ * Length of the summary triple this archiver installs, when `messages` OPENS
+ * with one; 0 otherwise.
+ *
+ * Structural, never content-matched: a real user message could quote the
+ * summary prefix verbatim, but only an installed triple pairs that user row
+ * with an assistant carrying a `brief` call and the matching tool result.
+ */
+export function summaryHeadLength(messages: Message[]): number {
+  const [head, call, result] = messages;
+  if (!head || head.role !== 'user' || typeof head.content !== 'string') return 0;
+  if (!head.content.startsWith('[Conversation compressed.')) return 0;
+  if (!call || call.role !== 'assistant' || !Array.isArray(call.tool_calls)) return 0;
+  const brief = (call.tool_calls as ToolCall[]).find((tc) => tc.function?.name === 'brief');
+  if (!brief?.id) return 0;
+  if (!result || result.role !== 'tool' || result.tool_call_id !== brief.id) return 0;
+  return 3;
 }

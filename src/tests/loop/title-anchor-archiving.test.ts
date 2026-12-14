@@ -73,6 +73,10 @@ function titleAssistant(id: string): Message {
 function toolResult(id: string, name = 'mycc_title'): Message {
   return { role: 'tool', tool_name: name, content: 'OK', tool_call_id: id };
 }
+// A production-shaped summary triple (what `runAutoCompact` installs): the
+// user row carries the transcript prefix, and the assistant's brief call id
+// matches its tool result. A hand-built triple without those cannot be
+// recognised as an installed summary, so the fold path would never see one.
 function summaryTriple(): Message[] {
   return [
     { role: 'user', content: '[summary] archived' },
@@ -83,6 +87,14 @@ function summaryTriple(): Message[] {
     },
     { role: 'tool', tool_name: 'brief', content: 'OK', tool_call_id: 's' }
   ];
+}
+
+/** Same shape, but with the "[Conversation compressed." prefix the fold detector keys on. */
+function installedSummaryTriple(): Message[] {
+  const triple = summaryTriple();
+  triple[0].content = '[summary] archived';
+  triple[0].content = `[Conversation compressed. Transcript: /tmp/sess/t.jsonl]\n\n${triple[0].content}`;
+  return triple;
 }
 
 /**
@@ -219,6 +231,38 @@ describe('concurrency invariants (lead steering)', () => {
     // The epoch moved → the archive's summary is stale and must NOT be spliced.
     await expect(t.compactSegment(titleAssistantIdx)).resolves.toBeUndefined();
     expect(epochOf()).toBe(1);
+  });
+
+  it('INV3: a below-threshold chapter folds into the installed summary instead of stacking a second one', async () => {
+    const t = mkTriologue();
+    // Seed by hand: an installed summary head, a tiny chapter, a complete title
+    // batch (t2), then the TRIGGERING batch's assistant row (t3). The head must
+    // carry the production prefix — [Conversation compressed. — or the fold has
+    // no installed summary to recognise.
+    const store = (t as unknown as { store: { push(m: Message): void } }).store;
+    for (const m of [
+      ...installedSummaryTriple(),
+      { role: 'user', content: 'tiny chapter' } as Message,
+      titleAssistant('t2'),
+      toolResult('t2'),
+      titleAssistant('t3')
+    ]) {
+      store.push(m);
+    }
+    const t3Assistant = t.getMessagesRaw().length - 1;
+    t.tool('mycc_title', 'OK', 't3'); // the batch's results land before the trigger
+    expect(t.getMessagesRaw()[t3Assistant].role).toBe('assistant');
+
+    autoCompactMock.mockClear();
+    const folded = await t.compactSegment(t3Assistant);
+
+    // No LLM call for a tiny chapter; the fold is deterministic.
+    expect(autoCompactMock).not.toHaveBeenCalled();
+    expect(folded).toBeDefined();
+    const finalRaw = t.getMessagesRaw();
+    // Exactly ONE summary head survives, and the tiny chapter is carried after it.
+    expect(finalRaw.filter((m) => m.content?.startsWith('[Conversation compressed.'))).toHaveLength(1);
+    expect(finalRaw.some((m) => m.content === 'tiny chapter')).toBe(true);
   });
 
   it('INV2: an OPEN batch in the tail is prependable — the splice installs', () => {
