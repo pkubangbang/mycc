@@ -25,7 +25,7 @@
  * push the agent back to work. It must NOT depend on the model's own verdict
  * about its reply — a model that believes it is done never declares "not
  * finished", and that belief is exactly what the check audits.
- * The trailing `#requestContinuation` keyword (docs/loop/tail-slug.md) is an
+ * The trailing `#requestContinuation` tailslug (docs/loop/tail-slug.md) is an
  * ADDITIONAL arm for interactive mode, where PROMPT blocks on a human who is
  * about to judge the same report and an unconditional fork on every turn end is
  * not worth its cost.
@@ -224,7 +224,7 @@ export async function checkPreventStop(env: MachineEnv, finalContent?: string): 
   // there nothing pushes the agent back to work, and, in interactive mode, only
   // when the model DECLARES "not finished" by closing its message with
   // `#requestContinuation` (docs/loop/tail-slug.md). When the loop parks, the
-  // keyword is irrelevant: the model's own verdict about its reply must not
+  // tailslug is irrelevant: the model's own verdict about its reply must not
   // decide whether that reply is audited. Main scope only: children mail the
   // lead, which is their completion channel.
   if (

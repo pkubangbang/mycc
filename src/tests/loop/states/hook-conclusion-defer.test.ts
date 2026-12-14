@@ -113,7 +113,7 @@ describe('handleHook — deferred journal piece for a chapter close', () => {
     expect(journal.filter((p) => p.content === CLOSING)).toHaveLength(1);
   });
 
-  it('journals immediately for a plain reply without the keyword', async () => {
+  it('journals immediately for a plain reply without the tailslug', async () => {
     const { env, triologue } = mkEnv(journal);
     const chat = createChatData({ assistantContent: 'no chapter here', rawToolCalls: [] as never });
 

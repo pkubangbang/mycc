@@ -8,21 +8,22 @@ harness audits that declaration instead of inferring one — it is a declaration
 not a skill keyword, and nothing about it is ever scored or matched.
 
 A tailslug changes how `stop.ts` treats the end of the turn. Implemented in
-`src/utils/tail-slug.ts` (identifiers there still read `endKeyword` /
-`END_KEYWORDS`; the vocabulary is unified in `MYCC.md` §Terminology).
+`src/utils/tail-slug.ts` (`END_TAIL_SLUGS`, `parseTailSlug`, `splitTailSlug`,
+`closesWithConclusion`); module and identifiers use the same tailslug vocabulary
+as this document.
 
 ## Grammar
 
 | Rule | Detail |
 |---|---|
 | Shape | `#` + a code-identifier-looking name (`[A-Za-z_][A-Za-z0-9_]*`), e.g. `#requestContinuation` |
-| Registry | the name must be a member of `END_KEYWORDS` — unknown `#names` are plain text |
+| Registry | the name must be a member of `END_TAIL_SLUGS` — unknown `#names` are plain text |
 | Position | the LAST non-whitespace content of the finale; nothing but whitespace may follow |
 | One per message | only the final token is meaningful; an earlier same-shape token is inert |
 | Case | case-sensitive (registry keys are exact) |
 | Word boundary | a token immediately preceded by `\w` or `#` (e.g. `foo#requestContinuation`, `##x`) is NOT a tailslug |
 
-`parseEndKeyword(text)` returns `{ name }` — `name` is present only when the text
+`parseTailSlug(text)` returns `{ name }` — `name` is present only when the text
 closes with a registered tailslug, and the result is `{}` otherwise (never
 `null`). A token in the middle of the body carries no meaning.
 
@@ -112,33 +113,35 @@ wrote it:
 
 | Surface | The closing tailslug | A NON-closing occurrence |
 |---|---|---|
-| Terminal letter box / brief | printed verbatim | printed verbatim (quoted prose) |
-| WebUI (live socket, `/history`, refresh) | the row keeps `content` verbatim AND carries `endKeyword` + `body`; the renderer draws `body` and then that one token as a capsule tag, so it appears once | rendered as ordinary text, no marker |
+| Terminal letterbox / brief | printed verbatim | printed verbatim (quoted prose) |
+| WebUI (live socket, `/history`, refresh) | the row carries `content` verbatim (no display field on the wire); `MessageItem.vue` detects the closing token at RENDER time and draws `body` (that text minus the one occurrence) followed by the token as a capsule tag, so it appears once | rendered as ordinary text, no marker |
 | Journal (`transcript-*.jsonl`) | written raw | written raw |
 | `/load` (`--from`) summarizer | reads the raw transcript | reads the raw transcript |
 
 Why not strip: a `#requestContinuation` quoted inside prose (an explanation of
 this very contract, a pasted prompt) is not a declaration, and deleting it
-mangles the sentence. `splitEndKeyword(text)` therefore returns
+mangles the sentence. `splitTailSlug(text)` therefore returns
 `{ name, body }`: `name` is set ONLY for the closing declaration, `body` is the
 text with just that one occurrence removed. `body` is what the WebUI body
 renders; the capsule supplies the token, so the row shows it exactly once.
 
-Only AGENT rows are marked (`projectDisplayRecord` in
-`src/serve/serve-history.ts`): the capsule asserts "this turn is unfinished",
-which is a claim about an agent turn. A `#requestContinuation` a user typed stays
-in that row's `content` with no marker. The client never deletes anything;
+Only AGENT rows are marked (`MessageItem.vue`, whose `tailSlug` computed returns
+`null` for user, bash-command, todo-card and plan-scope rows): the capsule
+asserts "this turn is unfinished", which is a claim about an agent turn. A
+`#requestContinuation` a user typed stays in that row's `content` with no
+marker. `projectDisplayRecord` (`src/serve/serve-history.ts`) adds no display
+field either — it projects plain `content`; the client never deletes anything, and
 `sameSubmittedText` (src/web/src/submitted-text.ts) applies the same
 closing-only rule on both sides of the echo comparison, from its own copy of the
-registry.
+registry (`REGISTERED_TAIL_SLUGS`).
 
 ## Adding another tailslug
 
-1. Add an entry to `END_KEYWORDS` in `src/utils/tail-slug.ts` with its
+1. Add an entry to `END_TAIL_SLUGS` in `src/utils/tail-slug.ts` with its
    meaning and the state branch it drives.
 2. Wire the consumer (the STOP gate, a display surface, …) to
-   `parseEndKeyword(...).name`.
-3. Add the name to `REGISTERED_KEYWORDS` in `src/web/src/submitted-text.ts` —
+   `parseTailSlug(...).name`.
+3. Add the name to `REGISTERED_TAIL_SLUGS` in `src/web/src/submitted-text.ts` —
    the client keeps its own copy of the registry for echo matching, and
    `src/tests/web/tail-slug-registry-parity.test.ts` fails until the two
    lists agree.

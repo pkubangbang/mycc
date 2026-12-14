@@ -5,7 +5,7 @@ import * as path from 'path';
 
 /**
  * tail-slug-display-matrix.test.ts — the display contract around the closing
- * end keyword, exercised through the REAL seams.
+ * tailslug, exercised through the REAL seams.
  *
  * DISPLAY IS A RENDER DECISION, NOT A WIRE FIELD. The projection carries the
  * model's text verbatim and nothing else; the WebUI decides at render time
@@ -14,7 +14,7 @@ import * as path from 'path';
  * things and keep them apart:
  *
  *   1. The PROJECTION never deletes and never adds: a brief note that QUOTES the
- *      keyword mid-prose, a note that CLOSES with it, and a CRLF-terminated
+ *      tailslug mid-prose, a note that CLOSES with it, and a CRLF-terminated
  *      closing note all keep `content` byte-identical and carry no extra field.
  *      That is what makes the same rule work for live frames, /history and
  *      replay without a per-surface projection.
@@ -53,7 +53,7 @@ async function projectMessage(content: string, role = 'assistant') {
 }
 
 describe('projection — verbatim content, no display fields', () => {
-  it('keeps a keyword QUOTED mid-prose in a brief note and adds nothing', async () => {
+  it('keeps a tailslug QUOTED mid-prose in a brief note and adds nothing', async () => {
     const text = 'Gate reads #requestContinuation only at the end, so a quote is prose.';
     const row = await projectNote(text);
 
@@ -62,7 +62,7 @@ describe('projection — verbatim content, no display fields', () => {
     expect(Object.keys(row ?? {})).not.toContain('body');
   });
 
-  it('keeps a note that CLOSES with the keyword verbatim (the client draws it)', async () => {
+  it('keeps a note that CLOSES with the tailslug verbatim (the client draws it)', async () => {
     const text = 'Still working on it. #requestContinuation';
     const row = await projectNote(text);
 
@@ -124,7 +124,7 @@ describe('render rule — the capsule and the drawn body', () => {
     expect(bodyWithoutTailSlug(text)).toBe(text);
   });
 
-  it('a keyword-only reply draws an empty body and the capsule', async () => {
+  it('a tailslug-only reply draws an empty body and the capsule', async () => {
     const { closingTailSlug, bodyWithoutTailSlug } = await client();
 
     expect(closingTailSlug('#requestContinuation')).toBe('requestContinuation');

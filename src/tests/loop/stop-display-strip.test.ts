@@ -1,5 +1,5 @@
 /**
- * stop-display-strip.test.ts — the end keyword is DISPLAY machinery, never a
+ * stop-display-strip.test.ts — the tailslug is DISPLAY machinery, never a
  * deletion.
  *
  * The journal and every displayed body keep the model's text verbatim; a
@@ -22,7 +22,7 @@ describe('terminal letter-box — verbatim', () => {
     setResultCallback(null);
   });
 
-  it('prints the closing keyword exactly as the model wrote it', () => {
+  it('prints the closing tailslug exactly as the model wrote it', () => {
     const written: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
       written.push(String(chunk));
@@ -39,7 +39,7 @@ describe('terminal letter-box — verbatim', () => {
     expect(mirrored).toContain(DECLARED);
   });
 
-  it('keeps a keyword quoted mid-prose (it is not a declaration)', () => {
+  it('keeps a tailslug quoted mid-prose (it is not a declaration)', () => {
     const written: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
       written.push(String(chunk));
@@ -51,9 +51,9 @@ describe('terminal letter-box — verbatim', () => {
     expect(written.join('')).toContain(QUOTED);
   });
 
-  it('prints a keyword-ONLY reply as the token, not the markup fallback', () => {
+  it('prints a tailslug-ONLY reply as the token, not the markup fallback', () => {
     // The fallback is reachable only when markup removal leaves nothing: the
-    // end keyword is never stripped here, so this reply prints its token.
+    // tailslug is never stripped here, so this reply prints its token.
     const written: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
       written.push(String(chunk));
@@ -90,13 +90,13 @@ describe('WebUI projection — verbatim content, no display fields', () => {
     expect(record.content).toBe(DECLARED);
   });
 
-  it('keeps a keyword quoted mid-prose verbatim', () => {
+  it('keeps a tailslug quoted mid-prose verbatim', () => {
     const row = projectDisplayRecord(assistantRecord(QUOTED));
     expect(row!.content).toBe(QUOTED);
     expect('tailSlug' in row!).toBe(false);
   });
 
-  it('keeps a brief NOTE row that closes with the keyword verbatim', () => {
+  it('keeps a brief NOTE row that closes with the tailslug verbatim', () => {
     const record = {
       kind: 'note',
       note: { level: 'info', tool: 'assistant', text: DECLARED, at: '10:00:00' },

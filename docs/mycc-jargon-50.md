@@ -10,7 +10,7 @@ Ranked by frequency in `src/**/*.ts` and docs. Terms are core to the mycc agent 
 | 4 | neglected mode | State entered on ESC interrupt; spinner text "neglected" while awaiting the prompt again |
 | 5 | teammate | A child-process agent spawned via `tm_create`, sharing the session dir, driven by `mail_to`/`broadcast` |
 | 6 | steering | Mid-task WebUI user direction, queued and drained at COLLECT (`steering-manager`) |
-| 7 | letterbox | The prompt/display area ("prompt >>") where user input and wrap-up notices appear |
+| 7 | letterbox | The framed green block, with a timestamp header, that prints an agent's turn-ending reply; tool activity appears above it (the `agent >> ` input area is the prompt line) |
 | 8 | autofly | Auto-mode engagement gate that arms at the PROMPT stage after a per-turn LLM streak (`--autofly=N`) |
 | 9 | autoCompact / microCompact | Context-budget compaction: micro summarizes small spans; autoCompact fires past `TOKEN_THRESHOLD` |
 | 10 | brief | The checkpoint/status tool — a user-visible, journal-durable progress note with confidence 0-10 |
@@ -23,7 +23,7 @@ Ranked by frequency in `src/**/*.ts` and docs. Terms are core to the mycc agent 
 | 17 | hand_over | Popup-terminal tool that blocks for human TTY interaction (passwords, sudo, interactive TUIs) |
 | 18 | state machine | The agent loop FSM: prompt → llm → hook → tool → collect → stop (+ await, slash) |
 | 19 | COLLECT | Loop state where teammate mail and steering notes are drained |
-| 20 | STOP | Loop state where stop-guards (`preventStop`) and end-keyword checks run |
+| 20 | STOP | Loop state where stop-guards (`preventStop`) and tailslug checks run |
 | 21 | bash judge | LLM safeguard that classifies bash commands (SAFE/DANGEROUS/UNCERTAIN) before execution |
 | 22 | intent lang | The `VERB OBJECT [PARAM ...] TO PURPOSE` syntax required for tool `intent` params |
 | 23 | daemon | Detached headless mode (`--daemon`), forces auto mode, optionally loads a skill cron |
@@ -40,7 +40,7 @@ Ranked by frequency in `src/**/*.ts` and docs. Terms are core to the mycc agent 
 | 34 | issue_* | Shared, cross-agent task tracking with blockage dependencies |
 | 35 | todo / pinned todo | Task tracking; pinned todos persist and can carry `preventStop` guards |
 | 36 | preventStop | A pinned-todo guard that blocks ending the turn until a condition holds |
-| 37 | #requestContinuation | Trailing end-keyword that requests the turn continue; kept verbatim everywhere and drawn as a WebUI capsule on agent rows |
+| 37 | #requestContinuation | Trailing tailslug: a registry-checked declaration at the END of the finale asking the turn to continue; kept verbatim in context, journal and row `content`, and drawn as a WebUI capsule on agent rows |
 | 38 | crossroad card | Structured wire payload of a detected turning point, broadcast to the WebUI |
 | 39 | hint round | Extra LLM round injecting hints (e.g. skill suggestions) before continuing |
 | 40 | cancel token / AbortSignal | Cancellation plumbing threaded through chat and tools (`signal.aborted → StreamAbortedError`) |

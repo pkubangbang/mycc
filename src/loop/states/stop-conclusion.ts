@@ -51,7 +51,7 @@ import { agentIO } from '../agent-io.js';
 import { closesWithConclusion } from '../../utils/tail-slug.js';
 import { triggerTitleArchive } from '../title-archive-trigger.js';
 
-/** What the checker decided about the closing keyword. */
+/** What the checker decided about the closing tailslug. */
 export interface ConclusionVerdict {
   /**
    * True when the segment this reply closes still needs to be COMPACTED
@@ -110,7 +110,7 @@ const CONCLUSION_PROMPT = [
   'Set "needsArchiving": true ONLY when the reply delivers a coherent piece of work AND no `mycc_title` call in the conversation covers it yet. Then also write the title for it:',
   '- at most 40 characters;',
   '- a noun or gerund phrase naming what THIS chapter did, e.g. "fixing the bash timeout" or "peer wire reconnect";',
-  '- no tool names, no quotes, no trailing punctuation, and do not repeat the keyword itself.',
+  '- no tool names, no quotes, no trailing punctuation, and do not repeat the tailslug itself.',
   '',
   'Reply with ONE JSON object and nothing else:',
   '{"needsArchiving": true|false, "title": "<title, or empty string when needsArchiving is false>", "reason": "<one short sentence>"}'

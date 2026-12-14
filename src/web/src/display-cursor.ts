@@ -418,8 +418,8 @@ export function dedupeBySeq<T extends { seq?: number }>(rows: readonly T[]): T[]
  * ("did it work?") must keep its own echo, otherwise the pending second send is
  * consumed by the first send's durable row and vanishes. The text comparison is
  * {@link normalizeSubmittedText} on BOTH sides: the server keeps an agent row's
- * text verbatim (a closing keyword included — it is marked, not deleted) and
- * strips only ANSI, so the echo's own closing keyword has to be removed from the
+ * text verbatim (a closing tailslug included — it is marked, not deleted) and
+ * strips only ANSI, so the echo's own closing tailslug has to be removed from the
  * comparison key on the page side too.
  *
  * CLEAR RULE: a `/clear` that came AFTER the echo was typed takes the echo with

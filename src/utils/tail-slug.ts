@@ -31,7 +31,7 @@
  * prompt, an example — and every surface shows it exactly as the model wrote it.
  *
  * ADDING A TAILSLUG: add one entry to END_TAIL_SLUGS, then add the same name to
- * the client's REGISTERED_KEYWORDS in src/web/src/submitted-text.ts (the WebUI
+ * the client's REGISTERED_TAIL_SLUGS in src/web/src/submitted-text.ts (the WebUI
  * keeps its own copy for echo matching, and a parity test fails until the two
  * agree). The grammar and the closing-token scan read this table, so no other
  * server-side change is needed.
@@ -69,7 +69,7 @@ export function closesWithConclusion(text: string | undefined): boolean {
 }
 
 /**
- * The closing token: the keyword is the LAST non-whitespace content.
+ * The closing token: the tailslug is the LAST non-whitespace content.
  *
  * The tail is `\s*`, deliberately NOT `[ \t\n]*`: the tail must accept EVERY
  * character a producer or a transport may leave after the declaration, because
@@ -98,9 +98,9 @@ export interface SplitTailSlug {
 }
 
 /**
- * Split a text at its CLOSING registered keyword.
+ * Split a text at its CLOSING registered tailslug.
  *
- * Only the closing position counts: a keyword in the middle of the body (or
+ * Only the closing position counts: a tailslug in the middle of the body (or
  * followed by a period, a bracket, another sentence) declares nothing. An
  * unregistered name never matches — the registry is the whole vocabulary.
  */
@@ -112,7 +112,7 @@ export function splitTailSlug(text: string): SplitTailSlug {
 }
 
 /**
- * The keyword this body CLOSES with, or undefined.
+ * The tailslug this body CLOSES with, or undefined.
  */
 export function parseTailSlug(text: string): { name?: TailSlugName } {
   const { name } = splitTailSlug(text);

@@ -21,7 +21,7 @@ const props = defineProps<{
 const isUser = computed(() => props.message.type === 'user');
 
 /**
- * Tooltip for the tail-slug capsule. The keyword is a DECLARATION about the
+ * Tooltip for the tail-slug capsule. The tailslug is a DECLARATION about the
  * reply ("more work is still coming"), so the pill explains itself instead of
  * leaving the reader to decode machinery syntax.
  */
@@ -182,10 +182,10 @@ md.renderer.rules.table_close = (tokens, idx, opts, env, self): string =>
   `${defaultTableClose(tokens, idx, opts, env, self)}\n</div>`;
 
 /**
- * The end keyword this row DRAWS as a capsule, or null.
+ * The tailslug this row DRAWS as a capsule, or null.
  *
  * Display-only: the row carries the model's text verbatim (no wire field), and
- * the renderer decides here that a row ENDING with a registered keyword is a
+ * the renderer decides here that a row ENDING with a registered tailslug is a
  * declaration about the reply rather than prose inside it. AGENT text only —
  * the capsule says "this turn will continue", which is meaningless on a user
  * bubble and false on a bash command, todo card or plan-scope block.
@@ -199,7 +199,7 @@ const tailSlug = computed(() =>
 /**
  * The text the bubble DRAWS: the content minus its ONE closing declaration when
  * the capsule is drawn, so the token appears exactly once (in the pill, not also
- * in the prose). Every other row renders its content verbatim — a keyword quoted
+ * in the prose). Every other row renders its content verbatim — a tailslug quoted
  * mid-prose, or one inside a bash command or a user message, stays as written.
  */
 const displayText = computed(() =>
@@ -445,10 +445,10 @@ function quoteContent(): void {
         <template v-else>
           {{ displayText }}
         </template>
-        <!-- End-keyword capsule: the CLOSING `#requestContinuation` is a
+        <!-- Tailslug capsule: the CLOSING `#requestContinuation` is a
              declaration about the reply, not prose inside it. The row carries the
              model's text verbatim (no wire field); this component detects the
-             closing keyword at render time and draws it as a small pill so the
+             closing tailslug at render time and draws it as a small pill so the
              reader sees "this turn will continue" without reading machinery
              syntax. A non-closing occurrence draws no pill and renders as
              ordinary text. `tailSlug` owns the AGENT-ONLY scope; the body above
@@ -1075,7 +1075,7 @@ function quoteContent(): void {
 .toolbar-btn:active {
   background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
-/* End-keyword capsule — the CLOSING `#requestContinuation` drawn as a small
+/* Tailslug capsule — the CLOSING `#requestContinuation` drawn as a small
    pill under the reply body. It states a fact about the turn (the reply is a
    "not finished" declaration), so it is styled like the other status chips:
    muted tint, rounded, no shadow. A block of its own (the body above it already
@@ -1086,7 +1086,7 @@ function quoteContent(): void {
 }
 .tail-slug-pill {
   display: inline-block;
-  /* A registered keyword is one unbreakable token in a monospace face: without
+  /* A registered tailslug is one unbreakable token in a monospace face: without
      a cap it overflows a narrow bubble instead of shrinking. The cap keeps it
      inside the bubble and lets a long name break if it ever has to. */
   max-width: 100%;

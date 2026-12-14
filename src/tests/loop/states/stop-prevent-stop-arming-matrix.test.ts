@@ -13,7 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test'
  *      the second operand must be irrelevant — including when the caller has no
  *      text to pass. PASSES today.
  *
- *   2. INTERACTIVE mode arms on a CRLF-terminated closing keyword. The tail of
+ *   2. INTERACTIVE mode arms on a CRLF-terminated closing tailslug. The tail of
  *      the closing rule must accept EVERY character a producer or transport can
  *      leave after the declaration — `\r\n` here. A tail that cannot consume
  *      `\r` is a SILENT miss: the gate never arms and nothing reports it.
@@ -122,7 +122,7 @@ describe('checkPreventStop — zero-guard arming matrix', () => {
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('ARMS in INTERACTIVE mode on a CRLF-terminated closing keyword', async () => {
+  it('ARMS in INTERACTIVE mode on a CRLF-terminated closing tailslug', async () => {
     const r = await checkPreventStop(env, 'Still working on it. #requestContinuation\r\n');
 
     expect(forkChatMock).toHaveBeenCalledTimes(1);
@@ -159,7 +159,7 @@ describe('checkPreventStop — the AUTOFly turn (getAuto() false, parking anyway
 
     const r = await checkPreventStop(env);
 
-    // No keyword: on a parking turn the arming must not depend on the model's
+    // No tailslug: on a parking turn the arming must not depend on the model's
     // own verdict about its reply.
     expect(forkChatMock).toHaveBeenCalledTimes(1);
     expect(r.held).toBe(false);

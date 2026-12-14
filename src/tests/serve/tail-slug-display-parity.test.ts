@@ -8,14 +8,14 @@ import type { TranscriptRecord } from '../../loop/triologue/transcript.js';
  *
  * The projection emits nothing but the model's text: no `tailSlug`, no `body`,
  * no rewriting. The WebUI decides at render time whether a row CLOSES with a
- * registered keyword (draw a capsule) and what body to draw (that text minus the
+ * registered tailslug (draw a capsule) and what body to draw (that text minus the
  * one closing token). Because the decision lives in the client copy of the
  * closing rule (src/web/src/submitted-text.ts), this file pins the pair
  * (projection, render rule) together:
  *
  *   - a marked row's drawn body is `bodyWithoutTailSlug(content)`, i.e. the
  *     token appears EXACTLY once (in the capsule, not also in the prose);
- *   - a row that only QUOTES the keyword keeps it verbatim and draws no capsule;
+ *   - a row that only QUOTES the tailslug keeps it verbatim and draws no capsule;
  *   - a USER row keeps the token (it is their text) and, by the component's
  *     guard, draws no capsule;
  *   - a CARD row's content is never drawn (CardItem renders `card.query`).
@@ -61,7 +61,7 @@ describe('assistant rows', () => {
     expect(occurrences).toBe(1);
   });
 
-  it('keep a mid-prose keyword and draw no capsule for it', () => {
+  it('keep a mid-prose tailslug and draw no capsule for it', () => {
     const row = projectDisplayRecord(assistantRecord(QUOTED))!;
 
     expect(row.content).toBe(QUOTED);
@@ -69,7 +69,7 @@ describe('assistant rows', () => {
     expect(bodyWithoutTailSlug(row.content)).toBe(QUOTED);
   });
 
-  it('mark a CRLF-terminated closing keyword for the capsule', () => {
+  it('mark a CRLF-terminated closing tailslug for the capsule', () => {
     const text = 'Still working on it. #requestContinuation\r\n';
     const row = projectDisplayRecord(assistantRecord(text))!;
 
@@ -87,7 +87,7 @@ describe('user rows', () => {
     expect(row!.content).toBe(DECLARED);
     expect('tailSlug' in row!).toBe(false);
     // The component guards on `isUser`, so the capsule is never drawn for these
-    // rows even though the text closes with the keyword.
+    // rows even though the text closes with the tailslug.
     expect(row!.type).toBe('user');
   });
 });

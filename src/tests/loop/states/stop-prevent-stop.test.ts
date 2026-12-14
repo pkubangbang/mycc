@@ -405,7 +405,7 @@ describe('checkPreventStop — STALL PREVENTION (ending classification)', () => 
   });
 });
 
-describe('checkPreventStop — zero-guard arming (auto unconditional, keyword additional)', () => {
+describe('checkPreventStop — zero-guard arming (auto unconditional, tailslug additional)', () => {
   let todo: Todo;
   let env: MachineEnv;
 
@@ -426,9 +426,9 @@ describe('checkPreventStop — zero-guard arming (auto unconditional, keyword ad
     process.env.MYCC_VERIFIED_ENDING = 'false';
   });
 
-  it('ARMS in AUTO mode with no keyword — the regression lock', async () => {
+  it('ARMS in AUTO mode with no tailslug — the regression lock', async () => {
     // The audited party must not decide whether the reply is audited: a model
-    // that believes it is done answers "complete" with no keyword, and in auto
+    // that believes it is done answers "complete" with no tailslug, and in auto
     // that used to park the loop in AWAIT on a half-finished turn.
     autoState.setAuto(true);
     forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: true, ending: 'partial' }]));
@@ -440,13 +440,13 @@ describe('checkPreventStop — zero-guard arming (auto unconditional, keyword ad
     expect(r.partial).toBe(true);
   });
 
-  it('does NOT arm in INTERACTIVE mode without the keyword (no fork, no hold)', async () => {
+  it('does NOT arm in INTERACTIVE mode without the tailslug (no fork, no hold)', async () => {
     const r = await checkPreventStop(env, 'All done, everything passes.');
     expect(r.held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('does NOT arm in INTERACTIVE mode when the keyword is mid-body', async () => {
+  it('does NOT arm in INTERACTIVE mode when the tailslug is mid-body', async () => {
     const r = await checkPreventStop(env, 'Use #requestContinuation if unfinished.');
     expect(r.held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
@@ -457,13 +457,13 @@ describe('checkPreventStop — zero-guard arming (auto unconditional, keyword ad
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('ARMS on the closing keyword in INTERACTIVE mode', async () => {
+  it('ARMS on the closing tailslug in INTERACTIVE mode', async () => {
     const withPartial = () =>
       forkChatMock.mockImplementation(async () =>
         JSON.stringify([{ id: 0, hash: '', held: true, ending: 'partial' }])
       );
 
-    // Baseline: no keyword → the gate must not even fork.
+    // Baseline: no tailslug → the gate must not even fork.
     expect((await checkPreventStop(env, 'All done, everything passes.')).held).toBe(false);
     expect(forkChatMock).not.toHaveBeenCalled();
 
@@ -500,7 +500,7 @@ describe('checkPreventStop — zero-guard arming (auto unconditional, keyword ad
     expect(forkChatMock).not.toHaveBeenCalled();
   });
 
-  it('a pinned guard still holds WITHOUT the keyword (declared guards are independent)', async () => {
+  it('a pinned guard still holds WITHOUT the tailslug (declared guards are independent)', async () => {
     const a = todo.createTodo('A');
     todo.pinTodo(a.id, a.hash, true, 'ga');
     reply(todo, a.id, true);

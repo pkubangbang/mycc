@@ -188,7 +188,7 @@ export function projectDisplayRecord(record: TranscriptRecord, knownTimestamp?: 
   if (role === 'tool') return null; // tool activity is shown as brief notes, not raw results
   if (typeof record.content !== 'string' || record.content === '') return null;
   // Verbatim content: the journal record and the chat row both carry the
-  // model's text as written. A CLOSING end keyword is drawn as a capsule tag by
+  // model's text as written. A CLOSING tailslug is drawn as a capsule tag by
   // the client at RENDER time — the wire carries no display fields, so the row
   // is a plain content string on every surface (live, /history, replay).
   const row: LogEntry = { type: roleToType(role), content: stripAnsi(record.content) };

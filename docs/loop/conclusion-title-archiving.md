@@ -34,9 +34,9 @@ STOP
 ## Invariants
 
 1. **One trigger.** Main scope only; only when the message CLOSES with the
-   keyword (`closesWithConclusion`, the same predicate the producer uses).
+   tailslug (`closesWithConclusion`, the same predicate the producer uses).
 2. **Path a is a no-op.** Store, journal and letterbox are byte-identical to a
-   turn without the keyword. Every evaluator failure — throw, timeout, ESC,
+   turn without the tailslug. Every evaluator failure — throw, timeout, ESC,
    non-JSON, empty title, an absent or non-boolean `needsArchiving` — lands here.
    Parsing is fail-closed: only an explicit `true` WITH a title proceeds.
 3. **A chapter is archived once.** When the conversation already contains a
@@ -61,7 +61,7 @@ STOP
 
 | Piece | File |
 |---|---|
-| Keyword predicate | `src/utils/tail-slug.ts` (`closesWithConclusion`) |
+| Tailslug predicate | `src/utils/tail-slug.ts` (`closesWithConclusion`) |
 | Deferred final emit + synthesis | `src/loop/triologue.ts` (`deferEmit`, `emitPendingFinal`, `synthesizeToolRoundTripBeforeFinal`) |
 | Producer of the hold | `src/loop/states/hook.ts` (normal terminal append) |
 | Checker + naming | `src/loop/states/stop-conclusion.ts` |
@@ -75,6 +75,6 @@ STOP
 `src/tests/loop/stop-conclusion.test.ts` pins: the verdict parser (including the
 fail-closed rules — an absent, non-boolean or legacy-named field is `false`),
 path b shape (store and journal), the executor call, the sequence entry, path a
-(`needsArchiving: false` / evaluator throw / no held message), the non-keyword
+(`needsArchiving: false` / evaluator throw / no held message), the no-tailslug
 no-op, and the deferred-emit rules (exactly once, order guard, later hold
 replaces the earlier one).

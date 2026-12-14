@@ -36,7 +36,7 @@ by `tp-fix.ts` (or thrown under `--debug-tp`).
 
 ## The three display lines
 
-**`letterbox`** — the framed block that renders the letterbox's final reply of a turn,
+**`letterbox`** — the framed block that renders an agent's final reply of a turn,
 with a timestamp header. Tool activity happens above it. Under DeepSeek the
 letterbox strips the provider's internal markup first (see **dsml**).
 
@@ -45,14 +45,15 @@ the model stops, i.e. exactly what the letterbox prints last.
 
 **`tailslug`** — a registry-checked token hung off the very END of the finale:
 `#requestContinuation` ("I am not finished") or `#requestConclusion` ("this reply
-closes a chapter"). Only the LAST non-whitespace content of the message is a
+closes a chapter"). Only the LAST non-whitespace content of the finale is a
 tailslug; the same token quoted mid-sentence is ordinary prose. It is a
-DECLARATION parsed by `parseEndKeyword` (`src/utils/tail-slug.ts`) and audited
+DECLARATION parsed by `parseTailSlug` (`src/utils/tail-slug.ts`) and audited
 at STOP — it is NOT a skill keyword and is never matched or scored. Both tokens
 stay in the model's context, the journal and the row's `content` verbatim; only
 the closing one is rendered as a capsule tag by the WebUI. Grammar and per-surface
-behaviour: `docs/loop/tail-slug.md`. The source identifiers still read
-`tail-slug` (`END_KEYWORDS` is the registry constant).
+behaviour: `docs/loop/tail-slug.md`. Identifiers use the same vocabulary
+(`END_TAIL_SLUGS` is the registry constant, `parseTailSlug` / `splitTailSlug`
+the readers).
 
 Related: the **prompt line** is where the user types (`agent >> `, `plan >> `,
 `run cmd ! `); the **whisper line** is the subtle transient hint above it.

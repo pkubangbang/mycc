@@ -659,8 +659,8 @@ class AgentIO {
           level,
           tool,
           // Verbatim: the journal note, the terminal echo and the WebUI row all
-          // carry the model's text as written. The WebUI renders a CLOSING end
-          // keyword as a capsule tag; nothing is deleted anywhere.
+          // carry the model's text as written. The WebUI renders a CLOSING
+          // tailslug as a capsule tag; nothing is deleted anywhere.
           text: stripInternalMarkup(message),
           at: timestamp,
           ...(detail ? { detail: stripInternalMarkup(detail) } : {}),

@@ -199,7 +199,7 @@ describe('nameChapterIfDeclared', () => {
     expect(executeMock).not.toHaveBeenCalled();
   });
 
-  it('does nothing for a reply that does not close with the keyword', async () => {
+  it('does nothing for a reply that does not close with the tailslug', async () => {
     const journal: JournalEntry[] = [];
     const t = seedHeldFinal(journal);
     expect(await nameChapterIfDeclared(mkEnv(t), 'plain reply')).toBeUndefined();

@@ -1,10 +1,10 @@
 /**
- * Tests for tail-slug.ts — the END-KEYWORD contract.
+ * Tests for tail-slug.ts — the TAILSLUG contract.
  *
  * The grammar has four load-bearing rules, each locked here:
  *   1. `#` + identifier, and ONLY a registered name counts.
- *   2. The keyword declares something only as the LAST non-whitespace content.
- *   3. One keyword per message — the closing one wins.
+ *   2. The tailslug declares something only as the LAST non-whitespace content.
+ *   3. One tailslug per message — the closing one wins.
  *   4. Only the CLOSING occurrence is display machinery; non-closing occurrences
  *      are ordinary prose and survive every projection verbatim.
  */
@@ -18,7 +18,7 @@ describe('END_TAIL_SLUGS registry', () => {
 });
 
 describe('parseTailSlug — closing position', () => {
-  it('detects the keyword as the last token', () => {
+  it('detects the tailslug as the last token', () => {
     expect(parseTailSlug('Work remains. #requestContinuation').name).toBe('requestContinuation');
   });
 
@@ -26,24 +26,24 @@ describe('parseTailSlug — closing position', () => {
     expect(parseTailSlug('Work remains. #requestContinuation   \n\n').name).toBe('requestContinuation');
   });
 
-  it('detects the keyword as the whole body', () => {
+  it('detects the tailslug as the whole body', () => {
     expect(parseTailSlug('#requestContinuation').name).toBe('requestContinuation');
   });
 
-  it('rejects a keyword followed by punctuation', () => {
+  it('rejects a tailslug followed by punctuation', () => {
     expect(parseTailSlug('Done #requestContinuation.').name).toBeUndefined();
     expect(parseTailSlug('#requestContinuation)').name).toBeUndefined();
   });
 
-  it('rejects a keyword that is followed by another sentence', () => {
+  it('rejects a tailslug that is followed by another sentence', () => {
     expect(parseTailSlug('#requestContinuation because tests fail').name).toBeUndefined();
   });
 
-  it('rejects a keyword in the middle of the body', () => {
+  it('rejects a tailslug in the middle of the body', () => {
     expect(parseTailSlug('mid #requestContinuation body').name).toBeUndefined();
   });
 
-  it('takes the LAST occurrence when the keyword appears twice', () => {
+  it('takes the LAST occurrence when the tailslug appears twice', () => {
     expect(parseTailSlug('#requestContinuation and more text #requestContinuation').name).toBe(
       'requestContinuation'
     );
@@ -71,20 +71,20 @@ describe('parseTailSlug — closing position', () => {
 });
 
 describe('splitTailSlug — the display split', () => {
-  it('separates the closing keyword from the body it closes', () => {
+  it('separates the closing tailslug from the body it closes', () => {
     expect(splitTailSlug('Still working. #requestContinuation')).toEqual({
       name: 'requestContinuation',
       body: 'Still working.'
     });
   });
 
-  it('returns the text untouched when it does not close with a keyword', () => {
+  it('returns the text untouched when it does not close with a tailslug', () => {
     const quoted = 'Teach it as "#requestContinuation" at the end of a message.';
     expect(splitTailSlug(quoted)).toEqual({ body: quoted });
   });
 
   it('keeps a NON-closing occurrence inside the body verbatim', () => {
-    // The reported defect: a quoted keyword mid-prose was being deleted.
+    // The reported defect: a quoted tailslug mid-prose was being deleted.
     const body = 'The gate reads #requestContinuation only at the end. #requestContinuation';
     expect(splitTailSlug(body)).toEqual({
       name: 'requestContinuation',
@@ -92,7 +92,7 @@ describe('splitTailSlug — the display split', () => {
     });
   });
 
-  it('yields an empty body when the message is only the keyword', () => {
+  it('yields an empty body when the message is only the tailslug', () => {
     expect(splitTailSlug('#requestContinuation')).toEqual({ name: 'requestContinuation', body: '' });
   });
 });
@@ -100,7 +100,7 @@ describe('splitTailSlug — the display split', () => {
 describe('CLOSING tail — every whitespace shape a real producer emits', () => {
   /**
    * The tail class is `\s*` and MUST stay that wide. A narrower class is a
-   * SILENT miss: the keyword is not detected, the STOP gate does not arm and the
+   * SILENT miss: the tailslug is not detected, the STOP gate does not arm and the
    * WebUI draws no capsule, with nothing anywhere to report it. Each row below
    * was rejected by the previous `[ \t]*\n*[ \t]*` tail.
    */
@@ -126,7 +126,7 @@ describe('CLOSING tail — every whitespace shape a real producer emits', () => 
   });
 
   it('still refuses a tail that carries real content', () => {
-    // The widened tail must not swallow punctuation or prose after the keyword.
+    // The widened tail must not swallow punctuation or prose after the tailslug.
     expect(parseTailSlug('Done #requestContinuation.').name).toBeUndefined();
     expect(parseTailSlug('Done #requestContinuation。').name).toBeUndefined();
     expect(parseTailSlug('Done #requestContinuation and more').name).toBeUndefined();
@@ -134,7 +134,7 @@ describe('CLOSING tail — every whitespace shape a real producer emits', () => 
 });
 
 describe('splitTailSlug().body — the closing-only removal it still provides', () => {
-  it('removes the closing keyword and its trailing space', () => {
+  it('removes the closing tailslug and its trailing space', () => {
     expect(splitTailSlug('Done. #requestContinuation').body).toBe('Done.');
   });
 
@@ -158,7 +158,7 @@ describe('splitTailSlug().body — the closing-only removal it still provides', 
     expect(splitTailSlug(text).body).toBe(text);
   });
 
-  it('yields an empty body when the message is only the keyword', () => {
+  it('yields an empty body when the message is only the tailslug', () => {
     expect(splitTailSlug('#requestContinuation').body).toBe('');
   });
 });

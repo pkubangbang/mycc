@@ -196,7 +196,7 @@ check covers the *request itself*.
   never declares "not finished", and that belief is exactly what this check
   audits. A seeded first query is the exception: PROMPT runs that query instead,
   so the turn is not parked.
-- **Declared end keyword when the turn does NOT park.** There PROMPT blocks on
+- **Declared tailslug when the turn does NOT park.** There PROMPT blocks on
   a human who is about to judge the same report, so the branch arms only when
   `chat.assistantContent` closes with `#requestContinuation`
   ([tail-slug.md](tail-slug.md)). Without it the turn ends with no extra
@@ -387,13 +387,13 @@ Fail-open is the rule: a broken evaluator must never trap the agent.
 | `src/types.ts` | `TodoItem.reactivate` → `preventStop`; `TodoModule.pinTodo` param; `getReactivationCandidates` → `getPreventStopTodos` |
 | `src/context/shared/todo.ts` | guard storage, annotation, `getPreventStopTodos`, `hasOpenTodo` |
 | `src/tools/todo_pinning.ts` | `preventStop` parameter + lead-facing description |
-| `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` + `requestKind` classification and the `stall` flag; zero-guard branch armed by `willParkInAwait(env)` (`src/loop/await-park.ts`) or, when the turn will not park, by the trailing `#requestContinuation` keyword |
+| `src/loop/states/stop-prevent-stop.ts` | NEW — batched evaluation, parse, fail-open; `ending` + `requestKind` classification and the `stall` flag; zero-guard branch armed by `willParkInAwait(env)` (`src/loop/await-park.ts`) or, when the turn will not park, by the trailing `#requestContinuation` tailslug |
 | `src/loop/await-park.ts` | `willParkInAwait(env)` — the ONE "will this turn end park in AWAIT" decision, shared by PROMPT and the STOP gate; owns the seeded-first-query singleton (`setInitialQuery` / `takeInitialQuery`), re-exported by `prompt.ts` |
 | `src/loop/states/stop.ts` | gate placement, `[STOP BLOCKED]` / `[STALL PREVENTED]` / `[PARTIAL RESULT]` notes; passes `chat.assistantContent` to the gate; retires its own previous hold note (`blankNotesByTopic('preventstop', 0)`) and writes the new one under the `preventstop` topic |
-| `src/utils/tail-slug.ts` | NEW — `END_KEYWORDS` registry, `parseEndKeyword`, `splitEndKeyword`; nothing is deleted from a display surface |
-| `src/utils/letter-box.ts` | `displayLetterBox` prints the reply verbatim (internal markup aside); no keyword strip |
-| `src/loop/agent-io.ts` | `brief()` relays `text` / `detail` verbatim; no keyword strip |
-| `src/serve/serve-history.ts` | `projectDisplayRecord` keeps the row text verbatim and sets `endKeyword` for a CLOSING keyword on AGENT rows, which the WebUI draws as a capsule; nothing is deleted |
+| `src/utils/tail-slug.ts` | NEW — `END_TAIL_SLUGS` registry, `parseTailSlug`, `splitTailSlug`; nothing is deleted from a display surface |
+| `src/utils/letter-box.ts` | `displayLetterBox` prints the reply verbatim (internal markup aside); no tailslug strip |
+| `src/loop/agent-io.ts` | `brief()` relays `text` / `detail` verbatim; no tailslug strip |
+| `src/serve/serve-history.ts` | `projectDisplayRecord` keeps the row text verbatim on every role and adds no display field; the WebUI detects the CLOSING tailslug at render time and draws it as a capsule; nothing is deleted |
 | `src/loop/state-machine.ts` | reactivation field removed from TurnVars; hold state deliberately absent (a held turn holds nothing) |
 | `src/loop/states/collect.ts` | reactivation pass removed from the nudge cycle |
 | `src/loop/prompts/common.ts` | Prevent-Stop Guards section replaces Reactivation |

@@ -80,7 +80,7 @@ export function buildOutputBehaviorSection(): string {
       'the user sees — never from the journal — and then re-judges your ending before letting the turn end.',
     '- When a whole CHAPTER ends (the work you just finished is a navigable unit), close the message with ' +
       '`#requestConclusion`. Use it ONLY when a chapter genuinely ends — not as a habit, and never together ' +
-      'with `#requestContinuation` (only the last keyword of a message counts).',
+      'with `#requestContinuation` (only the last tailslug of a message counts).',
     '',
     '### How to Shape a Reply and an Explanation',
     'These govern how you SPEAK; they never change what you DO.',

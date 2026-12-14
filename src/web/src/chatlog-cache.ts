@@ -33,9 +33,9 @@ import type { ChatMessage } from './types';
  *  (rows, NO watermark) would hydrate while the live stream re-delivered the
  *  same rows — the duplicate bubbles seen after a refresh.
  *
- *  v3: display moved to RENDER TIME — a row's closing end keyword is drawn as a
+ *  v3: display moved to RENDER TIME — a row's closing tailslug is drawn as a
  *  capsule by MessageItem instead of being deleted by the projection, so
- *  `content` became VERBATIM (it used to be stored with the closing keyword
+ *  `content` became VERBATIM (it used to be stored with the closing tailslug
  *  deleted). A v2 record therefore holds agent rows whose token is gone.
  *
  *  v4: the cache tag is gone — history is fetched by watermark (`?since=N`),
