@@ -94,8 +94,7 @@ export const myccTitleTool: ToolDefinition = {
     '     title, so each mycc window is identifiable at a glance.',
     '',
     'The same title twice is a no-op for the reader. The "mycc:" prefix is added for',
-    'you. Returns "OK". See the `set-title` skill for when to place a title and how to',
-    'phrase it.'
+    'you. Returns "OK".'
   ].join('\n'),
   input_schema: {
     type: 'object',

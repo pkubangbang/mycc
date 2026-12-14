@@ -45,7 +45,7 @@ const OUTPUT_BEHAVIOR_TAIL_LINES: readonly string[] = [
   "- Reply in the user's language.",
   '- Use read_file/write_file/edit_file, not bash, to read or write files.',
   '- Task unfinished? End the message with #requestContinuation.',
-  '- Only when a whole chapter ENDS, close the message with #requestConclusion (mycc then asks you to name it with mycc_title).',
+  '- Only when a whole chapter ENDS, close the message with #requestConclusion.',
   '- Conclusion first; no filler.'
 ];
 
@@ -79,9 +79,8 @@ export function buildOutputBehaviorSection(): string {
     '- When the task is unfinished, end the message with `#requestContinuation`. mycc strips it from what ' +
       'the user sees — never from the journal — and then re-judges your ending before letting the turn end.',
     '- When a whole CHAPTER ends (the work you just finished is a navigable unit), close the message with ' +
-      '`#requestConclusion`: the next reply is reminded to call `mycc_title` and name that chapter. Use it ' +
-      'ONLY when a chapter genuinely ends — not as a habit, and never together with `#requestContinuation` ' +
-      '(only the last keyword of a message counts).',
+      '`#requestConclusion`. Use it ONLY when a chapter genuinely ends — not as a habit, and never together ' +
+      'with `#requestContinuation` (only the last keyword of a message counts).',
     '',
     '### How to Shape a Reply and an Explanation',
     'These govern how you SPEAK; they never change what you DO.',
@@ -280,7 +279,7 @@ export function buildLeadAgentMemorySection(): string {
     'You have structured capability modules beyond basic file I/O. They organize along a few conceptual axes:',
     ...commonAxes,
     'You also coordinate: spawn/await teammates, broadcast, and discover peer instances.',
-    'Communication is async (mail_to), status (brief), or topic-shift (mycc_title).',
+    'Communication is async (mail_to) or status (brief).',
     '',
     buildBriefSection()
   ].join('\n');

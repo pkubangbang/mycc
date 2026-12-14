@@ -30,35 +30,6 @@ import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { checkPreventStop } from './stop-prevent-stop.js';
 import { getSteeringManager } from '../steering-manager.js';
-import { parseEndKeyword, CONCLUSION_REMINDER } from '../../utils/end-keyword.js';
-import type { MachineEnv } from '../state-machine.js';
-
-/**
- * Register the model's `#requestConclusion` declaration for the NEXT COLLECT.
- *
- * `#requestConclusion` never holds the turn: the reply that closes a chapter is
- * a completed reply, so this stop must stand. What it buys is the next CHAT —
- * COLLECT injects `CONCLUSION_REMINDER` (topic `conclusion`), urging the agent
- * to call `mycc_title` so the chapter it just closed gets a name in the terminal
- * banner and window title. The reminder is noted HERE, at the declaration, as a
- * pending marker rather than deferred text: a compaction between this stop and
- * the next PROMPT would otherwise swallow the declaration silently.
- *
- * Called ONLY on the STOP→PROMPT paths — a turn that CONTINUES (COLLECT) is
- * still mid-chapter, so its unfinished reply declares nothing to conclude.
- *
- * Scope: the main agent only. Teammates report through mail to the lead and
- * never own a window title, and COLLECT injects the reminder for main only.
- */
-export function registerConclusionKeyword(env: MachineEnv, finalContent: string | undefined): boolean {
-  if (env.scope !== 'main') return false;
-  if (parseEndKeyword(finalContent ?? '').name !== 'requestConclusion') return false;
-  // `once` retention means the newest copy is current — retire the stale one so
-  // a run of concluded turns leaves exactly one reminder row.
-  env.triologue.blankNotesByTopic('conclusion', 0);
-  env.triologue.note('SYSTEM', CONCLUSION_REMINDER, undefined, 'conclusion');
-  return true;
-}
 
 /**
  * STOP reads the environment and the CHAT DATA (the pass's final assistant
@@ -68,11 +39,6 @@ export function registerConclusionKeyword(env: MachineEnv, finalContent: string 
  */
 export const handleStop: StateHandler = async (env, _turn, chat) => {
   const { triologue, ctx } = env;
-
-  // `#requestConclusion` — the model declaring "this reply closes a chapter".
-  // Registered on the normal turn end BELOW (every STOP→PROMPT path) so the
-  // next COLLECT can nudge for a `mycc_title` chapter name; see
-  // registerConclusionKeyword. It never holds the turn.
 
   // ── Turn boundary (STOP→PROMPT) ──
   // Mark the turn boundary helper: clears turn.* events, resets per-turn hook
@@ -93,17 +59,6 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     env.sequence.markPromptBoundary();
     env.hookExecutor.resetTurn();
     env.sequence.incrementTotalTurns();
-  };
-
-  /**
-   * The turn is ENDING normally — read the model's `#requestConclusion`
-   * declaration (if any) before the boundary, so the next COLLECT can nudge
-   * for a `mycc_title` chapter name. Only the normal end paths call this: ESC
-   * wrap-ups and the error path are the user taking control back, not the
-   * model closing a chapter.
-   */
-  const concludeIfDeclared = (): void => {
-    registerConclusionKeyword(env, chat.assistantContent);
   };
 
   try {
@@ -284,7 +239,6 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     // full 60s bound.
     if (autoState.getAuto()) {
       // Turn is over from the user's perspective; the loop continues in AWAIT.
-      concludeIfDeclared();
       markTurnBoundary();
       return AgentState.PROMPT;
     }
@@ -318,7 +272,6 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
         ) {
           return AgentState.COLLECT;
         }
-        concludeIfDeclared();
         markTurnBoundary();
         return AgentState.PROMPT;
       // A crashed teammate ('failed') ENDS the turn, exactly like 'all done'.

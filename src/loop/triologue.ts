@@ -795,8 +795,6 @@ export class Triologue {
    *   mycc_title assistant message that triggered this.
    * @param signal - optional AbortSignal forwarded to the summarization call.
    * @param domains - wiki domains advertised in the summary prompt.
-   */
-  /**
    * @returns the summary triple when the swap was installed, `undefined` when
    *   a full compact replaced the conversation during summarization (this
    *   archive's result is stale and DISCARDED) or the install was refused.

@@ -47,11 +47,9 @@ export const END_KEYWORDS = {
    */
   requestContinuation: true,
   /**
-   * "This reply closes a chapter." Never holds the turn: STOP registers the
-   * declaration (see `requestEndKeywordConclusion` in src/loop/states/stop.ts)
-   * and the NEXT COLLECT injects the `conclusion` reminder from
-   * `CONCLUSION_REMINDER`, which urges the agent to call `mycc_title` so the
-   * new chapter is visible in the terminal banner and window title.
+   * "This reply closes a chapter." Never holds the turn and records nothing:
+   * the declaration is for the reader, and `mycc_title` is a plain tool with no
+   * reminder, nudge, hook or skill prompting it.
    */
   requestConclusion: true
 } as const;
@@ -86,19 +84,6 @@ export interface SplitEndKeyword {
   name?: EndKeywordName;
   body: string;
 }
-
-/**
- * The reminder the next COLLECT injects after a reply closed with
- * `#requestConclusion`. Written for the AGENT, not for a human: it restates
- * the scope (the keyword marks a chapter boundary, not a habit) and names the
- * real tool, so the agent can act on it in one call.
- */
-export const CONCLUSION_REMINDER = [
-  '[CONCLUSION] Your last reply closed with `#requestConclusion`, declaring a chapter boundary.',
-  'Call mycc_title(title="<under 40 chars>") now to name the chapter you just closed — e.g. mycc_title(title="pinning the img_describe IPC hop").',
-  'The banner and window title make long sessions navigable; without a title the chapter stays unnamed.',
-  'Use `#requestConclusion` ONLY when a chapter genuinely ends — not for every message. A reply that is still work in progress should end with `#requestContinuation` instead.'
-].join('\n');
 
 /**
  * Split a text at its CLOSING registered keyword.
