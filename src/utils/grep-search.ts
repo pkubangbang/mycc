@@ -7,12 +7,15 @@
  *
  * Fallback chain:
  *   1. Native ripgrep (rg) — fastest, respects .gitignore by default
- *   2. npm ripgrep WASM package — cross-platform, zero native deps
- *   3. System grep (Unix) or PowerShell Select-String (Windows) — platform native
- *   4. Error directing LLM to use bash (with node_modules exclusion warning)
+ *   2. System grep (Unix) or PowerShell Select-String (Windows) — platform native
+ *   3. Error directing LLM to use bash (with node_modules exclusion warning)
  *
- * On Windows, ripgrep WASM is tried before PowerShell Select-String because
- * Get-ChildItem -Recurse is very slow on large directory trees.
+ * There is deliberately no bundled search engine: a package that ships an `rg`
+ * executable would be linked into `node_modules/.bin`, which sits at the head
+ * of PATH, and would silently shadow the real rg for every bash command. On a
+ * Windows machine without native rg the search therefore falls through to
+ * PowerShell Select-String; `trySystemGrep()` bounds that walk (-Depth) and
+ * excludes node_modules so it cannot turn into an unbounded recursion.
  */
 
 import { execSync } from 'child_process';
@@ -206,50 +209,6 @@ function tryNativeRg(
 }
 
 /**
- * Attempt to use the npm ripgrep WASM package.
- * Builds explicit --glob exclusions from collected gitignores
- * since WASM context may not auto-detect .gitignore files.
- */
-async function tryNpmRipgrep(
-  pattern: string,
-  dir: string,
-  include: string | undefined,
-  exclude: string | undefined,
-  maxResults: number
-): Promise<{ stdout: string; code: number } | null> {
-  try {
-    const rg = await import('ripgrep');
-    const gi = collectGitignores(dir);
-    const args: string[] = ['-n', '--no-heading', '--color', 'never', '--no-require-git'];
-    if (include) {
-      args.push('--glob', include);
-    }
-    if (exclude) {
-      args.push('--glob', `!${exclude}`);
-    }
-    for (const d of gi.excludeDirs) {
-      args.push('--glob', `!${d}/**`);
-    }
-    for (const p of gi.excludePatterns) {
-      args.push('--glob', `!${p}`);
-    }
-    args.push(pattern, dir);
-
-    const result = (await rg.ripgrep(args, {
-      buffer: true,
-      preopens: { '.': dir },
-      returnOnExit: true
-    })) as { stdout: string; stderr: string; code: number };
-
-    const lines = result.stdout.split('\n').filter(Boolean);
-    const truncated = lines.slice(0, maxResults);
-    return { stdout: truncated.join('\n'), code: result.code };
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Attempt to run system grep (Unix) or PowerShell Select-String (Windows).
  */
 function trySystemGrep(
@@ -378,10 +337,8 @@ function tryPowerShellSelectString(
  *
  * Fallback order:
  *   1. Native ripgrep (rg) — fastest, respects .gitignore by default
- *   2. npm ripgrep WASM — cross-platform, tried early on Windows because
- *      PowerShell Get-ChildItem -Recurse is very slow on large directories
- *   3. System grep (Unix) or PowerShell Select-String (Windows)
- *   4. 'none' — all attempts failed
+ *   2. System grep (Unix) or PowerShell Select-String (Windows)
+ *   3. 'none' — all attempts failed
  *
  * @param pattern - Search pattern (regex compatible)
  * @param dir - Directory to search
@@ -396,10 +353,10 @@ export async function grepSearch(
   include?: string,
   maxResults: number = DEFAULT_MAX_RESULTS,
   exclude?: string
-): Promise<{ output: string; method: 'rg' | 'ripgrep_wasm' | 'grep' | 'powershell' | 'none' }> {
+): Promise<{ output: string; method: 'rg' | 'grep' | 'powershell' | 'none' }> {
   // Clamp BOTH ends: Math.min alone let a negative maxResults through, and
-  // `slice(0, -5)` (WASM engine) silently drops the LAST 5 lines instead of
-  // returning none. 0 is the documented "no results" floor.
+  // `slice(0, -5)` would silently drop the LAST 5 lines instead of returning
+  // none. 0 is the documented "no results" floor.
   const cappedMax = Math.max(0, Math.min(maxResults, MAX_MAX_RESULTS));
 
   // 1. Try native ripgrep (fastest, respects .gitignore)
@@ -409,22 +366,13 @@ export async function grepSearch(
     return { output: output || 'No matches found', method: 'rg' };
   }
 
-  // 2. Try npm ripgrep WASM package
-  //    On Windows, this is tried before system grep because PowerShell
-  //    Get-ChildItem -Recurse is very slow on large directory trees.
-  const npmResult = await tryNpmRipgrep(pattern, dir, include, exclude, cappedMax);
-  if (npmResult !== null) {
-    const output = npmResult.stdout.trim();
-    return { output: output || 'No matches found', method: 'ripgrep_wasm' };
-  }
-
-  // 3. Try system grep / PowerShell
+  // 2. Try system grep / PowerShell
   const grepResult = trySystemGrep(pattern, dir, include, exclude, cappedMax);
   if (grepResult !== null) {
     const output = grepResult.stdout.trim();
     return { output: output || 'No matches found', method: IS_WINDOWS ? 'powershell' : 'grep' };
   }
 
-  // 4. All attempts failed
+  // 3. All attempts failed
   return { output: '', method: 'none' };
 }

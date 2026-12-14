@@ -6,7 +6,7 @@
  * - truncateLines: basic truncation, no truncation, empty string, single line, exact boundary
  * - buildGrepExcludeFlags: empty sets, mixed dirs/patterns, shell-quoted values
  * - collectGitignores: always-excluded dirs, .gitignore parsing, non-existent dir, empty dir, custom patterns
- * - grepSearch fallback: rg → ripgrep WASM → system grep/PowerShell → none
+ * - grepSearch fallback: rg → system grep/PowerShell → none
  * - grepSearch with mocks: rg not found, rg exit code 1, rg error, all engines fail
  * - grepSearch integration: real rg search, include/exclude globs, non-existent pattern, subdirectory
  * - grepSearch edge cases: empty pattern, regex special chars, long pattern, pattern with spaces/dots,
@@ -368,18 +368,18 @@ describe.skipIf(mutedSlowSuite(import.meta.url))('grepSearch - fallback behavior
   });
 
   // NOTE: with rg installed the chain answers 'rg' for every case below;
-  // 'none' is only reachable when NO engine answers (rg missing AND the WASM
-  // package unavailable) — the probe cannot force that, so the LAST-resort
-  // case asserts the settle-and-label contract instead.
+  // 'none' is only reachable when NO engine answers (rg missing AND both the
+  // system grep and PowerShell paths fail) — the probe cannot force that, so
+  // the LAST-resort case asserts the settle-and-label contract instead.
   it('settles on a known engine for a non-existent parent directory (never throws)', async () => {
     // Why this is a documented quirk, not a pinned engine: with rg present the
     // native call throws (rg exits 2) and IS caught below, but the catch path
-    // still falls through to the npm-WASM engine — rg is probed for the empty
-    // pattern and for a missing directory, and both take the fallback. Both
+    // still falls through to the system-grep engine — rg is probed for the
+    // empty pattern and for a missing directory, and both take the fallback. Both
     // outcomes settle deterministically; what must hold is that grepSearch
     // RESOLVES with a real answer instead of throwing out of the tool.
     const result = await grepSearch('test', '/nonexistent', undefined, 10);
-    expect(['rg', 'ripgrep_wasm', 'grep', 'powershell', 'none']).toContain(result.method);
+    expect(['rg', 'grep', 'powershell', 'none']).toContain(result.method);
     expect(typeof result.output).toBe('string');
   });
 });
@@ -509,7 +509,7 @@ describe.skipIf(mutedSlowSuite(import.meta.url))('grepSearch - edge cases', () =
     // An empty pattern is a degenerate query: rg may reject it (exit 2, caught)
     // and the chain falls back. The contract is that the tool always settles
     // with a real engine answer — it never throws and never returns undefined.
-    expect(['rg', 'ripgrep_wasm', 'grep', 'powershell', 'none']).toContain(result.method);
+    expect(['rg', 'grep', 'powershell', 'none']).toContain(result.method);
     expect(typeof result.output).toBe('string');
   });
 
@@ -529,7 +529,7 @@ describe.skipIf(mutedSlowSuite(import.meta.url))('grepSearch - edge cases', () =
     // the point is the call SETTLES with the native engine instead of throwing
     // out of grepSearch. If the machine has no rg, the chain still settles
     // (never throws) on a later engine.
-    expect(['rg', 'ripgrep_wasm', 'grep', 'powershell', 'none']).toContain(result.method);
+    expect(['rg', 'grep', 'powershell', 'none']).toContain(result.method);
   });
 
   it('should handle maxResults of 0 — keeps at most ONE line, never all', async () => {

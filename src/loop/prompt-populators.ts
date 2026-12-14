@@ -25,7 +25,6 @@
 import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawnSync } from 'child_process';
 import { getShellInfo, type ShellKind } from '../utils/shell-detect.js';
 import type { Message } from '../types.js';
 import { getTokenThreshold } from '../config.js';
@@ -515,97 +514,15 @@ export function buildSkillJargonMessages(jargons: string[]): Message[] {
 }
 
 // ============================================================================
-// Tool Alternatives (search)
+// Tool Alternatives (search) — re-exported from ./populators/search-detection.js
 // ============================================================================
 
-/**
- * Build the "how to search on THIS machine" line as a projectContext deliverable.
- *
- * mycc has NO grep tool (removed to free a schema slot), so search is a `bash`
- * job — and the right command depends on what is actually installed. This
- * populator PROBES the machine (`rg --version`, then `git --version`) and says
- * only which tool to use, in one or two lines, instead of documenting every
- * fallback.
- *
- * The probe reads the machine, so the text changes only when tools are
- * installed/removed — it is still stable across an ordinary session and sits
- * behind the projectContext boundary (rebuilt at compact/clear), not on every
- * LLM call. Registered for BOTH the lead and teammates — every scope that can
- * run bash needs it.
- */
-export function buildToolAlternativesMessages(): Message[] {
-  const info = getPlatformInfo();
-  const win = info.shellKind === 'pwsh7' || info.shellKind === 'powershell5';
-  const line = describeBestSearchTool(probeSearchTools(), win);
-  return [
-    { role: 'user', content: `[System - Search]\n\n${line}` },
-    { role: 'assistant', content: 'Understood. I will search with the tool named there.' }
-  ];
-}
-
-/** Which search executables are runnable on this machine. */
-export interface SearchTools {
-  rg: boolean;
-  git: boolean;
-}
-
-/**
- * Probe for a search binary by running `<bin> --version`.
- *
- * Cached for the life of the process: the populator runs at every
- * compact/clear boundary, and re-spawning two processes each time is pure
- * waste when installations do not change mid-session.
- */
-let searchToolCache: SearchTools | undefined;
-
-export function probeSearchTools(): SearchTools {
-  if (searchToolCache) return searchToolCache;
-  searchToolCache = { rg: canRun('rg'), git: canRun('git') };
-  return searchToolCache;
-}
-
-function canRun(bin: string): boolean {
-  try {
-    const probe = spawnSync(bin, ['--version'], {
-      stdio: 'ignore',
-      timeout: 5000,
-      windowsHide: true,
-      shell: false
-    });
-    return probe.status === 0;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * One-sentence verdict naming the best available search tool and encouraging
- * its use. `rg` wins whenever present; `git ls-files` + `Select-String` is the
- * fallback; otherwise the answer is plain `read_file`.
- */
-export function describeBestSearchTool(tools: SearchTools, win: boolean): string {
-  const bound = win ? '| Select-Object -First 100' : '| head -n 100';
-  if (tools.rg) {
-    return (
-      `Best search tool on this machine: rg (ripgrep) — use it for every content ` +
-      `search: \`rg -n "pattern" [path] --glob "!**/node_modules/**"\`, ` +
-      `\`rg --files | rg pattern\` to find a file by name. There is no grep tool; rg is faster ` +
-      `and respects .gitignore, so reach for it first instead of walking directories.`
-    );
-  }
-  if (tools.git) {
-    return (
-      `Best search tool on this machine: git + ${win ? 'Select-String' : 'grep'} ` +
-      `(no rg installed) — use \`git ls-files | rg-or-find name\` to locate files and ` +
-      `\`git ls-files | ${win ? 'Select-String' : 'xargs grep -n'} pattern ${bound}\` to search ` +
-      `contents. There is no grep tool, so always bound the output and never walk node_modules.`
-    );
-  }
-  return (
-    `No search tool detected on this machine (rg and git are both missing) — use ` +
-    `\`read_file\` to inspect specific files instead of scanning directories.`
-  );
-}
+export {
+  buildToolAlternativesMessages,
+  probeSearchTools,
+  describeBestSearchTool
+} from './populators/search-detection.js';
+export type { SearchTools } from './populators/search-detection.js';
 
 // ============================================================================
 // Collaboration Mechanisms

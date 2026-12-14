@@ -442,7 +442,7 @@ function ls(p: string | undefined, workDir: string): string {
 /**
  * Search for pattern in files using the shared grep tool.
  * Delegates to grepSearch() which has hierarchical fallback:
- * native rg → system grep → npm ripgrep WASM → error.
+ * native rg → system grep (Unix) / Select-String (Windows) → error.
  */
 async function grep(pattern: string, p: string | undefined, workDir: string): Promise<string> {
   const dir = p ? path.resolve(workDir, p) : workDir;

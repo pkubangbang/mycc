@@ -10,9 +10,9 @@
 
 ### Prerequisites
 
-- **Node.js** >= 18
+- **Node.js** `^22.18.0 || >=24.11.0`
 
-The native dependencies (`sharp`, `@lancedb/lancedb`, `ripgrep`) ship **prebuilt binaries** (or WASM) for common platforms, so a **C++ compiler is not always required**. You only need build tools (GCC/Clang on Unix, Visual Studio Build Tools on Windows) when installing on a platform without a prebuilt binary, or when building from source.
+The native dependencies (`sharp`, `@lancedb/lancedb`) ship **prebuilt binaries** (or WASM) for common platforms, so a **C++ compiler is not always required**. You only need build tools (GCC/Clang on Unix, Visual Studio Build Tools on Windows) when installing on a platform without a prebuilt binary, or when building from source.
 
 On Ubuntu/Debian (only if you need to build from source):
 ```bash
