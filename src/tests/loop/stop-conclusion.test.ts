@@ -102,21 +102,29 @@ function seedHeldFinal(journal: JournalEntry[]): Triologue {
 
 describe('parseConclusionVerdict', () => {
   it('accepts a clean JSON verdict', () => {
-    expect(parseConclusionVerdict('{"isChapterEnd":true,"title":"fixing x","reason":"done"}')).toMatchObject({
-      isChapterEnd: true,
+    expect(parseConclusionVerdict('{"needsArchiving":true,"title":"fixing x","reason":"done"}')).toMatchObject({
+      needsArchiving: true,
       title: 'fixing x'
     });
   });
 
   it('extracts a JSON object from surrounding prose and trims the title', () => {
-    expect(parseConclusionVerdict('Sure: {"isChapterEnd":true,"title":"  wiring the hook  "}')?.title).toBe(
+    expect(parseConclusionVerdict('Sure: {"needsArchiving":true,"title":"  wiring the hook  "}')?.title).toBe(
       'wiring the hook'
     );
   });
 
-  it('treats a claimed chapter end with no title as path a, and garbage as null', () => {
-    expect(parseConclusionVerdict('{"isChapterEnd":true,"title":"   "}')?.isChapterEnd).toBe(false);
+  it('treats a claimed compaction with no title as path a, and garbage as null', () => {
+    expect(parseConclusionVerdict('{"needsArchiving":true,"title":"   "}')?.needsArchiving).toBe(false);
     expect(parseConclusionVerdict('not json at all')).toBeNull();
+  });
+
+  it('fails closed to false when the field is absent, false, or non-boolean', () => {
+    // The legacy field name must NOT be accepted: prompt and parser ship
+    // together, and a missing decision means "nothing to archive".
+    expect(parseConclusionVerdict('{"isChapterEnd":true,"title":"old field"}')?.needsArchiving).toBe(false);
+    expect(parseConclusionVerdict('{"needsArchiving":false,"title":"x"}')?.needsArchiving).toBe(false);
+    expect(parseConclusionVerdict('{"needsArchiving":"yes","title":"x"}')?.needsArchiving).toBe(false);
   });
 });
 
@@ -130,7 +138,7 @@ describe('nameChapterIfDeclared', () => {
     const journal: JournalEntry[] = [];
     const t = seedHeldFinal(journal);
     const env = mkEnv(t);
-    forkChatMock.mockResolvedValue('{"isChapterEnd":true,"title":"wiring the hook","reason":"done"}');
+    forkChatMock.mockResolvedValue('{"needsArchiving":true,"title":"wiring the hook","reason":"done"}');
     executeMock.mockResolvedValue('OK');
 
     const applied = await nameChapterIfDeclared(env, CLOSING);
@@ -165,7 +173,7 @@ describe('nameChapterIfDeclared', () => {
     const journal: JournalEntry[] = [];
     const t = seedHeldFinal(journal);
     const before = t.getMessagesRaw().length;
-    forkChatMock.mockResolvedValue('{"isChapterEnd":false,"title":"","reason":"work not finished"}');
+    forkChatMock.mockResolvedValue('{"needsArchiving":false,"title":"","reason":"work not finished"}');
 
     const applied = await nameChapterIfDeclared(mkEnv(t), CLOSING);
 
@@ -209,7 +217,7 @@ describe('nameChapterIfDeclared', () => {
     t.agent(CLOSING); // NOT deferred: the journal piece already left
     const before = t.getMessagesRaw().length;
     const env = mkEnv(t);
-    forkChatMock.mockResolvedValue('{"isChapterEnd":true,"title":"late","reason":"done"}');
+    forkChatMock.mockResolvedValue('{"needsArchiving":true,"title":"late","reason":"done"}');
     executeMock.mockResolvedValue('OK');
 
     expect(await nameChapterIfDeclared(env, CLOSING)).toBeUndefined();
@@ -230,7 +238,7 @@ describe('nameChapterIfDeclared', () => {
     const journal: JournalEntry[] = [];
     const t = seedHeldFinal(journal);
     const env = mkEnv(t);
-    forkChatMock.mockResolvedValue('{"isChapterEnd":true,"title":"error path","reason":"done"}');
+    forkChatMock.mockResolvedValue('{"needsArchiving":true,"title":"error path","reason":"done"}');
     executeMock.mockResolvedValue('Error executing mycc_title: boom');
 
     expect(await nameChapterIfDeclared(env, CLOSING)).toBe('error path');
@@ -244,7 +252,7 @@ describe('nameChapterIfDeclared', () => {
     const journal: JournalEntry[] = [];
     const t = seedHeldFinal(journal);
     const before = t.getMessagesRaw().length;
-    forkChatMock.mockResolvedValue('{"isChapterEnd":true,"title":"escaped","reason":"done"}');
+    forkChatMock.mockResolvedValue('{"needsArchiving":true,"title":"escaped","reason":"done"}');
     executeMock.mockResolvedValue('OK');
     const env = mkEnv(t);
     // The user pressed ESC while the checker was thinking: STOP's neglected

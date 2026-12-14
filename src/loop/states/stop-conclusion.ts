@@ -5,18 +5,22 @@
  * ------------
  * A reply that CLOSES with `#requestConclusion` declares a chapter boundary, but
  * the model never names the chapter itself. STOP therefore decides, with ONE
- * forkChat, whether the declaration is true and — when it is — what the title
- * should be. A true declaration gets a synthesized `mycc_title` round-trip
- * placed in front of the final assistant message, which is what drives
- * title-anchor segment archiving (title-archive-trigger.ts).
+ * forkChat, whether that segment still NEEDS ARCHIVING and — when it does —
+ * what the title should be. `needsArchiving: true` gets a synthesized
+ * `mycc_title` round-trip placed in front of the final assistant message, which
+ * is what drives title-anchor segment archiving (title-archive-trigger.ts).
  *
- * PATH a (not a chapter end / evaluator failure / no title): nothing happens.
+ * PATH a (needsArchiving false / evaluator failure / no title): nothing happens.
  * The store is untouched and the letterbox prints the reply as always.
+ * `needsArchiving` is false whenever the chapter is ALREADY named — a
+ * `mycc_title` call covering this turn's work already drew the boundary, so
+ * archiving again would compact the same segment twice.
  *
- * PATH b (true + title): the REAL handler runs through the ordinary executor
- * (`loader.execute`), so the banner and the window title are set exactly as a
- * model-issued call would set them; the result then becomes the tool result of a
- * synthesized round-trip, and archiving is triggered (fire-and-forget).
+ * PATH b (needsArchiving true + title): the REAL handler runs through the
+ * ordinary executor (`loader.execute`), so the banner and the window title are
+ * set exactly as a model-issued call would set them; the result then becomes the
+ * tool result of a synthesized round-trip, and archiving is triggered
+ * (fire-and-forget).
  *
  * WHY IT DOES NOT GO THROUGH THE TOOL STAGE
  * -----------------------------------------
@@ -49,9 +53,15 @@ import { triggerTitleArchive } from '../title-archive-trigger.js';
 
 /** What the checker decided about the closing keyword. */
 export interface ConclusionVerdict {
-  /** True when the reply genuinely closes a navigable chapter. */
-  isChapterEnd: boolean;
-  /** The window/banner title for that chapter; '' when not a chapter end. */
+  /**
+   * True when the segment this reply closes still needs to be COMPACTED
+   * (archived behind a `mycc_title` boundary). False in two cases: the reply
+   * closes nothing navigable, OR the chapter is ALREADY named by a `mycc_title`
+   * round-trip — its boundary is drawn, and compacting again would archive the
+   * same segment twice.
+   */
+  needsArchiving: boolean;
+  /** The window/banner title for that chapter; '' when `needsArchiving` is false. */
   title: string;
   reason?: string;
 }
@@ -79,27 +89,42 @@ const CONCLUSION_RETRY_CONFIG: Partial<RetryConfig> = {
  * The checker prompt. Addressed to the evaluator, not to the user: it states
  * the rule (evidence, not self-declaration) and the title grammar, and it asks
  * for one JSON object only.
+ *
+ * The question it asks is "does this closing segment still need COMPACTING?" —
+ * not "is this a chapter end". The two differ exactly where a `mycc_title`
+ * round-trip already named the chapter: the boundary is drawn, so nothing is
+ * left to compact even though a chapter did end.
  */
 const CONCLUSION_PROMPT = [
-  'You are a CHAPTER-BOUNDARY checker for a coding agent.',
+  'You are a CHAPTER-ARCHIVING checker for a coding agent.',
   '',
-  'The agent just ended its reply with `#requestConclusion`, declaring that the work it finished is a navigable chapter of this session.',
+  'The agent just ended its reply with `#requestConclusion`. Archiving a chapter means: run `mycc_title` to draw the boundary of the segment just finished, and compact (summarize) everything up to the previous boundary. You must decide whether that archiving still NEEDS to happen.',
   '',
-  'Judge that claim ONLY against the actual artifacts in the conversation above (files created or changed, commands run, tests executed, results reported). A chapter ENDS when the agent delivered a coherent piece of work the user may later want to jump back to. It does NOT end when the work is merely paused, when the reply only asks the user a question, or when nothing was actually done.',
+  'Judge ONLY against the actual artifacts in the conversation above (files created or changed, commands run, tests executed, results reported).',
   '',
-  'If it IS a chapter end, also write the title for it:',
+  'Set "needsArchiving": false when ANY of these holds:',
+  '- the conversation already contains a `mycc_title` call that covers the work this reply reports (the chapter was named — by a real call or by an earlier chapter naming — so its boundary is already drawn and archiving again would compact the same segment twice);',
+  '- the work is merely paused, the reply only asks the user a question, or nothing was actually done;',
+  '- the reply does not close a coherent piece of work the user may later want to jump back to.',
+  '',
+  'Set "needsArchiving": true ONLY when the reply delivers a coherent piece of work AND no `mycc_title` call in the conversation covers it yet. Then also write the title for it:',
   '- at most 40 characters;',
   '- a noun or gerund phrase naming what THIS chapter did, e.g. "fixing the bash timeout" or "peer wire reconnect";',
   '- no tool names, no quotes, no trailing punctuation, and do not repeat the keyword itself.',
   '',
   'Reply with ONE JSON object and nothing else:',
-  '{"isChapterEnd": true|false, "title": "<title or empty string>", "reason": "<one short sentence>"}'
+  '{"needsArchiving": true|false, "title": "<title, or empty string when needsArchiving is false>", "reason": "<one short sentence>"}'
 ].join('\n');
 
 /**
  * Parse the checker's reply. Tolerant by design (same policy as
  * parsePreventStopResult): direct JSON first, then the first {...} block, then
- * giving up — a malformed reply is "not a chapter end", never a throw.
+ * giving up — a malformed reply is "no archiving", never a throw.
+ *
+ * `needsArchiving` is fail-closed to FALSE for every shape that is not an
+ * explicit `true` WITH a title: a missing, misspelled or non-boolean field
+ * means "nothing to archive", which costs at most one chapter title this turn
+ * and can never archive the same segment twice.
  */
 export function parseConclusionVerdict(raw: string): ConclusionVerdict | null {
   if (typeof raw !== 'string') return null;
@@ -121,7 +146,7 @@ export function parseConclusionVerdict(raw: string): ConclusionVerdict | null {
   const record = parsed as Record<string, unknown>;
   const title = typeof record.title === 'string' ? record.title.trim().slice(0, CONCLUSION_MAX_TITLE_LEN) : '';
   const reason = typeof record.reason === 'string' ? record.reason : undefined;
-  return { isChapterEnd: record.isChapterEnd === true && title.length > 0, title, reason };
+  return { needsArchiving: record.needsArchiving === true && title.length > 0, title, reason };
 }
 
 /**
@@ -151,7 +176,7 @@ export async function evaluateConclusion(
       () => ''
     );
     const verdict = parseConclusionVerdict(raw);
-    if (!verdict || !verdict.isChapterEnd) return undefined;
+    if (!verdict || !verdict.needsArchiving) return undefined;
     return verdict;
   } catch (err) {
     agentIO.verbose(

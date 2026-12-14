@@ -3,6 +3,11 @@
 How a reply that closes with `#requestConclusion` gets a `mycc_title` round-trip
 without the model ever calling the tool.
 
+The checker answers ONE question about the closing segment: **does it still need
+archiving?** Its verdict is `{ needsArchiving, title, reason }`. A chapter whose
+boundary a `mycc_title` call already drew needs no second archiving, so the
+checker answers `needsArchiving: false` and the whole chain below is skipped.
+
 ## The chain
 
 ```
@@ -14,8 +19,9 @@ STOP
    ├─ checkPreventStop()      held ⇒ COLLECT (a held guard is not a chapter end)
    ├─ nameChapterIfDeclared()
    │    ├─ evaluateConclusion()   ONE forkChat, tool_choice:'none', fail-open
-   │    │     └─ not a chapter end / failure / no title ⇒ PATH a: nothing happens
-   │    └─ PATH b:
+   │    │     └─ needsArchiving false (already named by a mycc_title call,
+   │    │        not a chapter, failure, no title) ⇒ PATH a: nothing happens
+   │    └─ PATH b (needsArchiving true):
    │         ├─ loader.execute('mycc_title', {title})   the REAL handler
    │         ├─ Triologue.synthesizeToolRoundTripBeforeFinal(...)
    │         │     store:   … assistant(mycc_title) → tool("OK") → assistant(reply)
@@ -31,16 +37,22 @@ STOP
    keyword (`closesWithConclusion`, the same predicate the producer uses).
 2. **Path a is a no-op.** Store, journal and letterbox are byte-identical to a
    turn without the keyword. Every evaluator failure — throw, timeout, ESC,
-   non-JSON, empty title — lands here.
-3. **The round-trip is real.** `titleAnchorEnds()` sees a complete batch
+   non-JSON, empty title, an absent or non-boolean `needsArchiving` — lands here.
+   Parsing is fail-closed: only an explicit `true` WITH a title proceeds.
+3. **A chapter is archived once.** When the conversation already contains a
+   `mycc_title` call covering the work the reply reports, the boundary is drawn
+   and the checker answers `needsArchiving: false`. That is what keeps a
+   `mycc_title` immediately followed by `#requestConclusion` from writing the
+   title twice and enqueuing a second segment archive.
+4. **The round-trip is real.** `titleAnchorEnds()` sees a complete batch
    (`assistant.tool_calls` + its result), so archiving needs no special case.
-4. **TP holds.** The array ends `tool → assistant` with no outstanding calls; the
+5. **TP holds.** The array ends `tool → assistant` with no outstanding calls; the
    next real call is a natural `assistant → user` transition. `--debug-tp`
    stays silent.
-5. **Journaled once.** The closing reply's piece is held (`deferEmit`) and emitted
+6. **Journaled once.** The closing reply's piece is held (`deferEmit`) and emitted
    exactly once, after the round-trip. STOP flushes the hold in a `finally`, so
    every exit path journals it once.
-6. **Executor, not stage.** The tool runs through `loader.execute` + `escAware`
+7. **Executor, not stage.** The tool runs through `loader.execute` + `escAware`
    (the same entry point the TOOL stage uses); `states/tool.ts`'s framework —
    hookResult, blocked calls, confusion scoring, the embedding tracker, read-file
    tracking, `tool_executed` — is deliberately NOT reused.
@@ -55,10 +67,13 @@ STOP
 | Checker + naming | `src/loop/states/stop-conclusion.ts` |
 | STOP hook point + flush | `src/loop/states/stop.ts` |
 | Archiving trigger (shared) | `src/loop/title-archive-trigger.ts` |
+-> 补充：`compactSegment` 的实现在 `src/loop/triologue/segment-archive.ts`（`SegmentArchiver` 类，含 `MIN_SEGMENT_TOKENS = 2000` 与 `ARCHIVE_WATCHDOG_MS`，默认 120s）；facade 侧的 `installCompacted` / `compactChain` 仍在 `src/loop/triologue.ts`（`:883` / `:103`），`emitControl` 已支持 `'segment-archive'`（`:219`）。`triggerTitleArchive` 见 `title-archive-trigger.ts:21`。
 
 ## Tests
 
-`src/tests/loop/stop-conclusion.test.ts` pins: path b shape (store and journal),
-the executor call, the sequence entry, path a (false verdict / evaluator
-throw / no held message), the non-keyword no-op, and the deferred-emit rules
-(exactly once, order guard, later hold replaces the earlier one).
+`src/tests/loop/stop-conclusion.test.ts` pins: the verdict parser (including the
+fail-closed rules — an absent, non-boolean or legacy-named field is `false`),
+path b shape (store and journal), the executor call, the sequence entry, path a
+(`needsArchiving: false` / evaluator throw / no held message), the non-keyword
+no-op, and the deferred-emit rules (exactly once, order guard, later hold
+replaces the earlier one).

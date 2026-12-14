@@ -70,7 +70,7 @@ interface Piece {
 }
 
 const CLOSING = 'Delivered the feature.\n\n#requestConclusion';
-const VERDICT_OK = '{"isChapterEnd":true,"title":"delivering the feature","reason":"done"}';
+const VERDICT_OK = '{"needsArchiving":true,"title":"delivering the feature","reason":"done"}';
 
 function mkTriologue(journal: Piece[]): Triologue {
   return new Triologue({

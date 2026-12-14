@@ -36,11 +36,16 @@ open. It never holds the turn and never arms the STOP guard — the reply that
 closes a chapter is a completed reply, so its stop must stand.
 
 STOP does not register a note, a reminder row or a next-turn nudge, so no
-`conclusion` topic exists in `REMINDER_POLICY`. What it DOES do is name the
-chapter: `nameChapterIfDeclared()` (`src/loop/states/stop-conclusion.ts`) runs
-one fail-open checker fork, and when the checker confirms the claim it executes
-the real `mycc_title` handler through the shared executor and synthesizes the
-round-trip in front of the reply (`Triologue.synthesizeToolRoundTripBeforeFinal`).
+`conclusion` topic exists in `REMINDER_POLICY`. What it DOES do is decide whether
+the closing segment still needs archiving:
+`nameChapterIfDeclared()` (`src/loop/states/stop-conclusion.ts`) runs one
+fail-open checker fork whose verdict is `{ needsArchiving, title, reason }`. When
+the checker answers `needsArchiving: true` it executes the real `mycc_title`
+handler through the shared executor and synthesizes the round-trip in front of
+the reply (`Triologue.synthesizeToolRoundTripBeforeFinal`); when it answers
+`false` — which is the case whenever a `mycc_title` call already covers this
+turn's work — the segment has its boundary and nothing is named or archived
+again.
 The store and the journal both read `… assistant(mycc_title) → tool(result) →
 assistant(reply)`; the closing reply's journal piece is held until that decision
 so it appears exactly once, after the round-trip. The synthesized round-trip is
@@ -133,5 +138,6 @@ registry.
    the client keeps its own copy of the registry for echo matching, and
    `src/tests/web/end-keyword-registry-parity.test.ts` fails until the two
    lists agree.
+-> 两处已核对一致：`END_KEYWORDS` 在 `src/utils/end-keyword.ts:43`（`requestContinuation` / `requestConclusion`），客户端副本 `REGISTERED_KEYWORDS` 在 `src/web/src/submitted-text.ts:27`，两个名字相同。
 4. Cover it in `src/tests/utils/end-keyword.test.ts`; display behaviour in
    `src/tests/loop/stop-display-strip.test.ts`.
