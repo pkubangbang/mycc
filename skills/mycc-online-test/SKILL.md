@@ -152,6 +152,44 @@ text renders but whose click grants a different prefix is the exact defect that
 survives every unit test — assert the answer text that reaches the server, not
 just the label on screen.
 
+## Recipe 3 — WebUI multi-turn + reload parity (history adoption)
+
+Unit tests cannot import `main.ts` (Vue bootstrap: DOM/WebSocket/IndexedDB), so a
+green suite says nothing about what the browser renders after a reload. Use this
+when the change touches history adoption, message dispatch, the collapse window
+or the chatlog cache.
+
+1. Start a throwaway instance OUTSIDE the repo so its `.mycc/` never pollutes the
+   project: `cd /tmp/mycc-smoke && mycc --serve 8000`, then wait for the
+   `🌐 Web UI started` banner and check
+   `curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/config` → 200.
+2. Drive a MULTI-TURN conversation whose turns are distinguishable (a number
+   guessing game is ideal: every assistant reply carries a unique number).
+   Re-snapshot after every send — the composer ref changes.
+3. Assert on the DOM, never on a screenshot:
+   `agent-browser --session smoke --json eval "Array.from(document.querySelectorAll('.bubble')).map(e => e.innerText.trim().replace(/\s+/g,' ').slice(0,30)).join(' || ')"`
+   `--json eval` needs an EXPRESSION (an IIFE returning a value); a bare
+   `() => …` returns `{}`.
+4. Reload (`agent-browser reload`) to force `fetchHistory` →
+   `adoptHistorySnapshot`, re-run the eval, and compare against the server body:
+   `curl -s http://localhost:8000/history | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d['messages']), [m.get('seq') for m in d['messages']])"`
+   The body carries MORE rows than the DOM (state frames are filtered); the chat
+   rows must match one-for-one, in order, with no duplicates.
+5. Teardown: `ss -ltnp | grep :8000` first — the first `kill` hits the launcher,
+   not the `node …/bin/mycc --serve` child that keeps the port — then
+   `agent-browser --session smoke close`.
+
+Extra traps for this recipe:
+- A disabled `发送` button after reload is usually a STALE REF, not a bug —
+  re-snapshot and fill the new textbox ref before concluding anything.
+- A screenshot is not an assertion: vision descriptions mis-report scrolled logs
+  as "missing turns". The log auto-scrolls to the bottom on reload, so early
+  rows are above the fold but still present.
+- Screenshots land outside the workspace (`~/.agent-browser/tmp/screenshots/`)
+  and `read_picture` refuses that path — copy into `.mycc/public/` first.
+- Chained cleanup (`rm -rf dir && rm file`) trips the batch-delete gate; remove
+  one explicit path per call.
+
 ## Traps checklist
 
 - `--auto` → questions settle at intake; no card. Use a non-auto instance.
