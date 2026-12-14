@@ -123,19 +123,21 @@ interface ToolDefinition {
 
 **Scope**: `['main', 'child']`
 
-**Description**: Create or completely replace a file. Parent directories are created automatically.
+**Description**: Create a file, or replace an existing file's entire contents. Whole-file rewrite, never an insertion. Parent directories are created automatically.
 
 **Parameters**:
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | path | string | yes | File path relative to workspace root |
-| content | string | yes | Content to write to the file |
+| content | string | yes | Complete file content; replaces the existing content entirely |
 
 **Behavior**:
 - Creates parent directories if they don't exist
 - Validates path doesn't escape workspace (unless external grant given)
-- Overwrites existing file if present
+- Overwrites the existing file wholesale: any current content absent from `content` is lost
 - Supports `newline` and `bom` options for line-ending/BOM control
+
+**Choosing it over `edit_file`**: to change part of an existing file, use `edit_file`. Reserve `write_file` for creating a file or discarding its old contents.
 
 **Example**:
 ```json

@@ -27,7 +27,7 @@ import { stripBom, applyLineEndings, detectLineEnding, hasBom } from '../utils/e
 export const writeTool: ToolDefinition = {
   name: 'write_file',
   description:
-    'Create or completely replace a file. Use edit_file for targeted changes to existing files instead of rewriting entire files. Line endings default to the platform convention (CRLF on Windows, LF elsewhere); UTF-8 is written without a BOM unless `bom: true`.',
+    "Create a file, or REPLACE an existing file's entire contents (whole-file rewrite, never an insertion). Anything in the current file absent from `content` is lost — use edit_file to change part of a file. Line endings default to the platform convention (CRLF on Windows, LF elsewhere); UTF-8 is written without a BOM unless `bom: true`.",
   input_schema: {
     type: 'object',
     properties: {
@@ -37,7 +37,7 @@ export const writeTool: ToolDefinition = {
       },
       content: {
         type: 'string',
-        description: 'Complete content to write to the file. This will replace any existing content entirely.'
+        description: 'Complete file content — replaces the existing content entirely; anything omitted is lost.'
       },
       newline: {
         type: 'string',
