@@ -55,9 +55,15 @@ vi.mock('../../engine/ollama.js', () => ({
   healthCheck: vi.fn()
 }));
 
-/** The tool's target: a file outside the workspace. */
-const REQUESTED = path.join('D:', 'dev', 'mycc-test', '.mycc', '.env');
-const REQUESTED_DIR = path.join('D:', 'dev', 'mycc-test', '.mycc');
+/**
+ * The tool's target: a file outside the workspace. The fixture is built with
+ * the RUNNING platform's separator — `path.join('D:', 'dev')` is `D:/dev` on
+ * POSIX, so the request and the "covering" answer would no longer share a
+ * prefix and the containment check would (correctly) refuse.
+ */
+const EXTERNAL_ROOT = path.resolve(path.parse(os.tmpdir()).root, 'dev-external');
+const REQUESTED = path.join(EXTERNAL_ROOT, 'mycc-test', '.mycc', '.env');
+const REQUESTED_DIR = path.join(EXTERNAL_ROOT, 'mycc-test', '.mycc');
 
 describe('requestExternalPathAccess — decision table', () => {
   let tmpDir: string;
@@ -115,15 +121,15 @@ describe('requestExternalPathAccess — decision table', () => {
   });
 
   it('a typed path that does NOT cover the request denies and names it', async () => {
-    const other = path.join('D:', 'dev', 'other');
+    const other = path.join(EXTERNAL_ROOT, 'other');
     const result = await answerWith(other);
     expect(result.approved).toBe(false);
     expect(result.reason).toContain('only');
     expect(result.reason).toContain(other);
   });
 
-  it('a SIBLING prefix denies — "mycc-testX" does not contain "mycc-test\\…"', async () => {
-    const sibling = path.join('D:', 'dev', 'mycc-testX');
+  it('a SIBLING prefix denies — "mycc-testX" does not contain "mycc-test/"', async () => {
+    const sibling = path.join(EXTERNAL_ROOT, 'mycc-testX');
     const result = await answerWith(sibling);
     expect(result.approved).toBe(false);
   });
@@ -139,14 +145,14 @@ describe('requestExternalPathAccess — decision table', () => {
   });
 
   it('the encoded custom answer that misses the request denies', async () => {
-    const result = await answerWith(encodePathScopeAnswer({ scope: 'custom', path: path.join('D:', 'dev', 'other') }));
+    const result = await answerWith(encodePathScopeAnswer({ scope: 'custom', path: path.join(EXTERNAL_ROOT, 'other') }));
     expect(result.approved).toBe(false);
   });
 
   it('a chip answer grants the PREFIX it names, not the file’s own folder', async () => {
     // Clicking the `mycc-test\` chip promises that subtree; the ask must honour
     // it rather than falling back to `REQUESTED_DIR`'s parent.
-    const chipPath = path.join('D:', 'dev', 'mycc-test');
+    const chipPath = path.join(EXTERNAL_ROOT, 'mycc-test');
     const result = await answerWith(encodePathScopeAnswer({ scope: 'folder_recursive', path: chipPath }));
     expect(result.approved).toBe(true);
 
