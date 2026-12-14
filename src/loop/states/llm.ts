@@ -12,6 +12,20 @@
  *   (brief-only tool calls are exempted: their text is mid-thought narration,
  *   not a committed direction reversal; see docs/crossroad/crossroad-design.md)
  *
+ * Why crossroad rarely fires (measured 2026-12-14, session ff82ada3 replay:
+ * 27/27 eligible replies scored turn:false at threshold 0.5): two gates
+ * installed here leave an agent that "just works" almost nothing detectable.
+ *   1. tools.length > 0 — since the feature's first commit (2732df57,
+ *      2026-06-11) only replies WITH tool calls are examined, so text-only
+ *      answers (the one case that genuinely reverses mid-prose) are never
+ *      seen. Typical assistant turns are ~186 chars of narration + a tool
+ *      call and simply never turn — no_turn is the correct verdict.
+ *   2. isBriefOnly exemption — added in ffe403f5 (2026-08-26); brief-only
+ *      replies are skipped because their hedging is mid-thought reasoning.
+ * Net effect: a reply that both narrates and acts passes the gates but rarely
+ * contains a turn; a reply that only narrates is invisible. The low trigger
+ * rate is therefore by construction, not a detector/threshold fault.
+ *
  * Quick-return ESC behavior:
  * - When ESC is pressed during LLM call, start background wrap-up
  * - Return PROMPT immediately so user sees the prompt ASAP
