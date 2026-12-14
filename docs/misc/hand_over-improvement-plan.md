@@ -1,6 +1,6 @@
 # hand_over Improvement Plan — Final (Revised)
 
-> **Status**: Implemented. All LOCKED items (A1 Socratic hints, P1-1 tmux nesting self-check, C1 `dangerous=i_know` escape param, C2 Socratic hint, C3 `INDIRECT_WRAPPERS`, C4 `EXEC_WRAPPERS`, C5 PARAM docs) are in the codebase. The tmux nesting check is in `src/tools/hand_over.ts` (unconditional, not `$TMUX`-gated — rejects ANY leading `tmux` command). The `dangerous=i_know` routing is in `src/context/grant/bash-judge.ts`. `INDIRECT_WRAPPERS`/`EXEC_WRAPPERS` are in `src/context/grant/dangerous-commands.ts`.
+> **Status**: Shipped: A1 Socratic dimension hints (`handleHandOver()` in `src/tools/hand_over.ts`), P1-1 tmux nesting self-check (unconditional — `handleHandOver()` rejects any inner `command` whose foreground starts with `tmux`, because hand_over already runs that command inside its own session; `$TMUX` plays no part), C1 `dangerous=i_know` routing and C2 Socratic hint (`src/context/grant/bash-judge.ts`), C3 `INDIRECT_WRAPPERS` / C4 `EXEC_WRAPPERS` (`src/context/grant/dangerous-commands.ts`), C5 PARAM docs, B1/B2/B3 in `MYCC.md` (the `intent` field name, the `RUN USER` rule with worked examples, and the multi-line `command` note). Pending: P0-2, the Linux `capture-pane` scrollback defect — `capturePane()` still issues `capture-pane -t <session> -p -S -3000 -E -1` unchanged, so the root cause remains unreproduced.
 
 Source: `~/proj/feedback/hand_over-improvement-feedback.md` (6 issues: P0-1, P0-2, P1-1, P1-2, P2-1, P2-2)
 Analysis: 3 analyst teammates (analyst-a/b/c), lead-integrated. User-reviewed design decisions marked **[LOCKED]**.
@@ -15,7 +15,7 @@ Analysis: 3 analyst teammates (analyst-a/b/c), lead-integrated. User-reviewed de
 
 ## Cluster A — Intent Validator (P0-1) + Docs Gap (P2-1)
 
-### A1. Socratic dimension-naming rejection hint  **[LOCKED]**  ·  `src/tools/hand_over.ts:96-98`
+### A1. Socratic dimension-naming rejection hint  **[LOCKED, SHIPPED]**  ·  `handleHandOver()` in `src/tools/hand_over.ts`
 
 **BEFORE:**
 ```ts
@@ -44,22 +44,19 @@ Names the wrong dimension (object vs verb), withholds the correct token. LLM re-
 
 ### A3. Surface `RUN USER` rule in tool description / `OBJECT_MEANINGS.USER`  **[DROPPED]** — spoon-feeds the always-on surfaces. Rule lives only in MYCC.md (B2) as a retrievable fallback.
 
-### B1. Fix stale field name  ·  `MYCC.md:587`  **[LOCKED, Socratic wording]**
+### B1. Field name `intent`  ·  MYCC.md hand_over paragraph  **[LOCKED, SHIPPED]**
 
-**BEFORE:** `...requires intent language validation with a justification parameter.`
-**AFTER:** `The hand_over tool requires an intent parameter in the intent language format: VERB OBJECT TO PURPOSE. Choose the VERB and OBJECT that best describe needing a human to interact with a terminal popup.`
+MYCC.md names the field `intent` in the intent-language format (`VERB OBJECT TO PURPOSE`), states the correct pair for this tool (`RUN USER TO <purpose>`), and says any other dimension returns a Socratic hint — no `justification` parameter anywhere. The answer is withheld: the paragraph names the pair, it does not hand over the reasoning. The multi-line note lives in the same paragraph: `command` is a JSON string, literal newlines escaped as `\n`, prefer one-lining with `&&`/`;`/`||`.
 
-Fixes the `justification` → `intent` bug without leaking the `RUN USER` answer.
+### B2/B3. hand_over usage subsection in `MYCC.md`  **[SHIPPED]**
 
-### B2/B3. Add hand_over usage subsection to `MYCC.md` (~line 580-590)  ·  includes the multi-line note from P2-2b
-
-Spelled-out `RUN USER` rule + worked examples live here (retrievable via `get_node`, not always-on). Cross-link from the tool description to this section. Include the P2-2b multi-line note: `command must be a valid JSON string; literal newlines must be escaped as \n; prefer && / ; / || on a single line for reliability.`
+The spelled-out `RUN USER` rule lives in MYCC.md — retrievable via `recall`, not always-on — together with the P2-2b multi-line note: `command` must be a valid JSON string, literal newlines escaped as `\n`, and `&&` / `;` / `||` on a single line are more reliable. The tool description carries the same rule in short form.
 
 ---
 
 ## Cluster B — Runtime / Output Capture (P0-2) + tmux Nesting (P1-1) + Usability (P2-2)
 
-### P0-2. Linux capture-pane defect  **[LOCKED: capture-only fix]**
+### P0-2. Linux capture-pane defect  **[LOCKED: capture-only fix — PENDING]**
 
 **Goal:** When the user answers `[y/N]`, `capture-pane -p -S -3000 -E -1` must return the full pane content visible to the user. Works on Windows/psmux; broken on Linux (returns only 2 lines — the sudo prompt — not the command output).
 
@@ -76,15 +73,11 @@ Spelled-out `RUN USER` rule + worked examples live here (retrievable via `get_no
 
 **Implementation-phase action:** Spawn a `mycc-` style detached session (`tmux new-session -d -s test -x 120 -y 40 "bash -c '...; exec bash'"`), run a multi-line command, compare `capture-pane -p -S -3000 -E -1` vs `capture-pane -p` (no flags) vs `tmux show-buffer`. Isolate the responsible flag/history-limit, then fix the capture call. **No code change spec until reproduction isolates the cause.**
 
-### P1-1. tmux nesting self-check  **[LOCKED]**  ·  `src/tools/hand_over.ts` after `hasTmux()` (~line 99)
+### P1-1. tmux nesting self-check  **[LOCKED, SHIPPED]**  ·  `handleHandOver()` in `src/tools/hand_over.ts`, between the launcher check and session creation
 
-If `process.env.TMUX` is set AND command matches `tmux (attach|a|switch-client|switch)` **including the `tmux -L <socket> attach` form**, reject with two alternatives only:
-1. Ask the user to run `tmux attach -t <name>` in their own terminal (outside mycc).
-2. Drive remotely via `tmux send-keys -t <name> '<cmd>' Enter` + `tmux capture-pane -t <name> -p`.
+The guard is **unconditional** — `process.env.TMUX` plays no part. hand_over wraps `command` as the inner shell command of the tmux session it creates itself, so a `command` starting with `tmux` nests a tmux client inside that session: `attach`/`switch-client` refuse to nest, and `new-session`/`send-keys` would create a session the agent never wanted. `/^\s*tmux\s+/` therefore rejects **any** leading `tmux` command, inside tmux and outside it alike. The rejection emits a brief plus a message that points at the bash tool for tmux management (`tmux new-session -d -s name ...`, `tmux send-keys`) and asks for the inner interactive command (ssh/vim/sudo).
 
-**Do NOT offer the `unset TMUX &&` escape hatch** — inviting it encourages routine use with known rendering/input glitches. Power users can discover it themselves.
-
-Regex covers `attach`, `a`, `switch-client`, `switch`, and the `-L <socket>` prefix form. Does NOT block `new-session`/`kill-session`/`send-keys` (safe from inside tmux).
+The message offers no `unset TMUX &&` escape hatch — inviting it encourages routine use with known rendering/input glitches. Power users can discover it themselves.
 
 ### P2-2a. sudo-prompt visibility  **[DROPPED as code change]**
 
@@ -98,17 +91,17 @@ Confirmed via `od -c`: base64 round-trip preserves newlines. The flattening symp
 
 ## Cluster C — Formatting-Guard Deadlock (P1-2) + dangerous-commands Semantics
 
-### C1. Intent Lang escape param `dangerous=i_know`  **[LOCKED]**  ·  `src/context/grant/bash-judge.ts:44-49`
+### C1. Intent Lang escape param `dangerous=i_know`  **[LOCKED, SHIPPED]**  ·  `hasDangerousEscapeParam()` + `judgeBash()` in `src/context/grant/bash-judge.ts`
 
 **Flow:** When `checkDangerousCommand` matches AND the parsed intent contains `dangerous=i_know`, skip the hard-block AND skip the LLM analysis (step 5); route directly to user confirmation (step 6). The LLM's honest declaration is the trigger; the human's y/N is the gate.
 
 Example: `WRITE SYSTEM cmd=mkfs dangerous=i_know TO format the flash drive` → user sees `Dangerous command acknowledged by agent. Command: sudo mkfs.vfat ... Purpose: format the flash drive. Allow? [y/N]`.
 
-**`dangerous=i_know` is already syntactically valid** under the existing PARAM tokenizer (`^[a-z_]+=[^\s=]+$` at intent-parser.ts ~line 80) — no parser change needed. The underscore in `i_know` is an informational-exceptional signal to the LLM (user-stated).
+**`dangerous=i_know` is syntactically valid** under the existing PARAM tokenizer (`^[a-z_]+=[^\s=]+$` in the intent parser) — no parser change was needed. The underscore in `i_know` is an informational-exceptional signal to the LLM (user-stated).
 
 **Scope of override:** `destructive` and `irreversible` categories route to user confirmation when `dangerous=i_know` is present. `system` category (git commit, npm publish — routing nudges, not danger gates) stays hard-blocked.
 
-### C2. Socratic hint for the non-override path  **[LOCKED]**  ·  `src/context/grant/bash-judge.ts:44-49`
+### C2. Socratic hint for the non-override path  **[LOCKED, SHIPPED]**  ·  `dangerousSocraticHint()` in `src/context/grant/bash-judge.ts`
 
 When a dangerous command is blocked WITHOUT the escape param, replace `Command blocked: <reason>` with:
 
@@ -122,23 +115,23 @@ Consult the intent language PARAM conventions and retry if this is intended.
 
 Names the existence of a PARAM override, withholds the exact key/value. The LLM consults the PARAM docs (C5), sees `dangerous`, makes the connection.
 
-### C3. Observation-skip for pure-observation tmux subcommands  ·  `src/context/grant/dangerous-commands.ts`
+### C3. Observation-skip for pure-observation tmux subcommands  **[SHIPPED]**  ·  `INDIRECT_WRAPPERS` in `src/context/grant/dangerous-commands.ts`
 
 Add a narrow `INDIRECT_WRAPPERS` skip list: `tmux capture-pane`, `tmux show`, `tmux display-message`, `tmux list-sessions`/`list-windows`/`list-panes`. These never execute in the target pane → dangerous-pattern check skips them entirely.
 
 **`tmux send-keys` is NOT in the skip list** — it executes in the target pane, so it routes through the dangerous check; if it matches, the LLM must declare `dangerous=i_know` and the user confirms.
 
-### C4. `EXEC_WRAPPERS` defense  ·  `src/context/grant/dangerous-commands.ts`
+### C4. `EXEC_WRAPPERS` defense  **[SHIPPED]**  ·  `EXEC_WRAPPERS` in `src/context/grant/dangerous-commands.ts`
 
 `sh -c`, `bash -c`, `eval`, `$(...)`, backticks, `xargs`, `find -exec` — always checked even when indirect, so obfuscation can't bypass the dangerous-pattern match. Defense-in-depth; no downside.
 
-### C5. Document `dangerous=i_know` in the PARAM documentation  **[LOCKED]**
+### C5. Document `dangerous=i_know` in the PARAM documentation  **[LOCKED, SHIPPED]**
 
 Add `dangerous` to the PARAM conventions emitted to the LLM system prompt (always-on, so the C2 Socratic hint can guide the LLM to find it). Also document in MYCC.md.
 
 **Contract:** "Dangerous commands are blocked by default. To request execution, declare `dangerous=i_know` in your intent PARAMs — the system skips its safeguards and asks the user to confirm. Pure observation (`tmux capture-pane`/`show`/`list-*`) is always allowed. `tmux send-keys` routing a dangerous command requires `dangerous=i_know` + user confirmation."
 
-### C6. Drop the `dangerous: boolean` hand_over flag  **[LOCKED]**
+### C6. Drop the `dangerous: boolean` hand_over flag  **[LOCKED, SHIPPED]**
 
 The intent param is the sole override channel. hand_over's `RUN USER` intent remains its authorization; the bash tool's dangerous override is `dangerous=i_know`. No parallel channel, no spoon-feeding.
 
@@ -148,19 +141,19 @@ The intent param is the sole override channel. hand_over's `RUN USER` intent rem
 
 | Step | Change | File | Priority | Depends on |
 |------|--------|------|----------|------------|
-| 1 | Socratic dimension-naming hint (A1) | `hand_over.ts:96-98` | P0 | none |
-| 2 | Fix stale `justification` field (B1, Socratic wording) | `MYCC.md:587` | P2 | none |
-| 3 | tmux nesting self-check (P1-1) | `hand_over.ts` ~99 | P1 | none |
-| 4 | **P0-2 reproduction** (spawn test session, isolate capture defect) | — | P0 | none |
-| 5 | **P0-2 fix** (adjust capture call based on step 4 findings) | `hand_over.ts` ~159/187 | P0 | 4 |
-| 6 | `dangerous=i_know` escape param (C1) + Socratic hint (C2) | `bash-judge.ts:44-49` | P1 | none |
-| 7 | Observation-skip `INDIRECT_WRAPPERS` (C3) + `EXEC_WRAPPERS` (C4) | `dangerous-commands.ts` | P1 | none |
-| 8 | Document `dangerous=i_know` in PARAM docs + MYCC.md (C5) | PARAM doc source, `MYCC.md` | P1 | 6 |
-| 9 | Add hand_over usage subsection to MYCC.md (B2/B3, includes P2-2b multi-line note) | `MYCC.md` ~580 | P2 | 1, 2 |
+| 1 | Socratic dimension-naming hint (A1) — **done** | `handleHandOver()`, `src/tools/hand_over.ts` | P0 | none |
+| 2 | `intent` field name, Socratic wording (B1) — **done** | `MYCC.md` hand_over paragraph | P2 | none |
+| 3 | tmux nesting self-check (P1-1) — **done** | `handleHandOver()`, `src/tools/hand_over.ts` | P1 | none |
+| 4 | **P0-2 reproduction** (spawn test session, isolate capture defect) — pending | — | P0 | none |
+| 5 | **P0-2 fix** (adjust capture call based on step 4 findings) — pending | `capturePane()`, `src/tools/hand_over.ts` | P0 | 4 |
+| 6 | `dangerous=i_know` escape param (C1) + Socratic hint (C2) — **done** | `src/context/grant/bash-judge.ts` | P1 | none |
+| 7 | Observation-skip `INDIRECT_WRAPPERS` (C3) + `EXEC_WRAPPERS` (C4) — **done** | `src/context/grant/dangerous-commands.ts` | P1 | none |
+| 8 | Document `dangerous=i_know` in PARAM docs + MYCC.md (C5) — **done** | `src/loop/prompts/intent-lang.ts`, `MYCC.md` | P1 | 6 |
+| 9 | hand_over usage subsection in MYCC.md (B2/B3, includes P2-2b multi-line note) — **done** | `MYCC.md` hand_over paragraph | P2 | 1, 2 |
 | 10 | Add test cases (see below) | `src/tests/...` | — | 6, 7 |
 | 11 | Run full `pnpm test` suite | — | gate | all |
 
-**Rationale:** Steps 1-3 are independent, low-risk, fast wins. Step 4 is research (no code), step 5 depends on its findings. Steps 6-8 form the Cluster C core (escape param + hint + wrapper fixes + docs). Steps 9-10 polish. Step 11 is the regression gate.
+**Rationale:** Steps 1-3 are independent, low-risk, fast wins. Step 4 is research (no code), step 5 depends on its findings. Steps 6-8 form the Cluster C core (escape param + hint + wrapper fixes + docs). Steps 9-10 polish. Step 11 is the regression gate. Steps 1-3 and 6-9 have landed; steps 4-5 remain open.
 
 ---
 
@@ -172,11 +165,10 @@ The intent param is the sole override channel. hand_over's `RUN USER` intent rem
 - `RUN SYSTEM TO ...` → rejected with Socratic object hint (names "human interacting with a terminal," doesn't say USER).
 - Malformed intent → rejected with format reminder.
 
-**Cluster B (P1-1 tmux nesting):**
-- Inside tmux, `tmux attach -t foo` → rejected with alternatives 1 & 2, no `unset TMUX`.
-- Inside tmux, `tmux -L sock attach -t foo` → rejected (covers `-L` form).
-- Inside tmux, `tmux send-keys -t foo 'x' Enter` → NOT rejected (safe from inside tmux).
-- Outside tmux, `tmux attach -t foo` → NOT rejected (`$TMUX` unset).
+**Cluster B (P1-1 tmux nesting):** every case below is rejected with the nesting message and the bash-tool pointer, with no `unset TMUX` escape hatch; `$TMUX` does not change the verdict.
+- `tmux attach -t foo`, `tmux -L sock attach -t foo`, `tmux switch-client -t foo`
+- `tmux new-session -d -s bar`, `tmux send-keys -t foo 'x' Enter`, `tmux kill-session -t bar`
+- Plain foreground payloads stay accepted: `ssh host`, `vim file`, `sudo apt install -y tmux`.
 
 **Cluster C (dangerous escape + wrappers):**
 - `sudo mkfs.vfat /dev/sdd1` with `intent="WRITE SYSTEM cmd=mkfs dangerous=i_know TO format"` → user y/N prompt fires.
@@ -190,17 +182,17 @@ The intent param is the sole override channel. hand_over's `RUN USER` intent rem
 
 ---
 
-## Files to Change (consolidated)
+## Files Changed (consolidated)
 
-- `src/tools/hand_over.ts` — A1 (step 1), P1-1 (step 3), P0-2 fix (step 5)
+- `src/tools/hand_over.ts` — A1 (step 1), P1-1 (step 3); P0-2 fix (step 5) still outstanding on `capturePane()`
 - `src/context/grant/bash-judge.ts` — C1 + C2 (step 6)
 - `src/context/grant/dangerous-commands.ts` — C3 + C4 (step 7)
-- `src/context/grant/intent-parser.ts` or wherever PARAM docs are emitted — C5 (step 8, locate during implementation)
-- `MYCC.md` — B1 (step 2), C5 (step 8), B2/B3 (step 9)
+- `src/loop/prompts/intent-lang.ts` (`buildIntentLanguageSection()`) — C5 (step 8)
+- `MYCC.md` — B1 (step 2), C5 (step 8), B2/B3 (step 9), all in the hand_over paragraph
 - `src/tests/tools/bash.test.ts` — Cluster C test cases (step 10)
-- `src/tests/tools/hand_over.test.ts` — Cluster A + B test cases (step 10, may need to create)
+- `src/tests/tools/hand_over.test.ts` — Cluster A + B test cases (step 10)
 
-## Open Research Item (implementation phase only)
+## Open Research Item
 
 **P0-2 root cause reproduction** — no code spec until the Linux `capture-pane` defect is reproduced and isolated. See step 4 candidates A-D above.
 

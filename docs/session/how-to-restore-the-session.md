@@ -71,7 +71,7 @@ All the missing parts such as team setup and todo/issues are expected to have th
 ### natural ending
 1. The user has finished the work, and hit `Enter` at the prompt to exit the agent.
 2. All the working status is kept there without cleaning.
-3. The user starts the agent again; during start, the db get's initialized, thus removing the data.
+3. The user starts the agent again; the in-process status store starts empty, so the previous run's working state is gone while the session files on disk remain.
 4. The user uses `/load` slash-command; the previous session is shown in a list, like:
    ```
    [session bbcde7]
@@ -84,7 +84,7 @@ All the missing parts such as team setup and todo/issues are expected to have th
    ```
 5. The user uses `/load bbcde7` to load the session. Behind the scene, the llm is busy processing the triologue.
 6. A temporary markdown (DOSQ) is shown with instructions to let the user add custom information, waiting for the user to save or discard.
-7. If saved, a new session file is created, and the agent runs. The session is restored.
+7. If saved, the summary pair plus the DOSQ instructions are injected into the **current** session's triologue (no new session file is created by `/load`), and the agent runs. The session is restored.
 
 ### abrupt ending
 1. The user for some reason hit Ctrl + C to break the agent and back to bash.
@@ -95,7 +95,7 @@ All the missing parts such as team setup and todo/issues are expected to have th
 
 ### saving a session
 1. The user has reached a milestone of the work, and wanted to save the session for later use.
-2. The user uses `/save` slash-command, and the agent will copy the session file from the project folder to the user's home, like `cp /var/proj/proj-kcoin/.mycc/sessions/session-ff3588.json /home/pkubangbang/.mycc-store/sessions`. After that a log is shown in the terminal "session saved at ~/.mycc-store/sessions. You can use `/load ff3588` to restore the session."
+2. The user uses `/save` slash-command, and the agent copies the whole session subdirectory from the project folder to the user's home — `.mycc/sessions/{session-id}/` → `~/.mycc-store/sessions/{session-id}/` (every file in it: `session-{sessionid}.json`, the triologue JSONL, and the mail files). After that a log is shown in the terminal "Session saved to ~/.mycc-store/sessions" followed by "Use `/load <session-id>` to restore this session."
 3. The user exits the agent.
 4. Later the user starts the agent again in a random folder, and use `/load ff3588` to load the session.
 5. The agent will set to new workdir and read the project session files + triologue files and restore the session.

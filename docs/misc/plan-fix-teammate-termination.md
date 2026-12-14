@@ -1,6 +1,7 @@
 # Plan: Fix Teammate Termination Without Results
 
 > **状态：已实施。** 所有 Fix（1-7）均已落地于当前代码。保留为历史记录。
+>
 > **关键偏差：** 计划中 `eta` 描述为"绝对 Unix 时间戳"，实际实现采用"相对秒数（seconds from now）"，由 `ChildTeam.mailTo` 转换为绝对时间戳（`Math.floor(Date.now() / 1000) + eta`）后通过 IPC `eta_update` 发送。计划中 handler 直接 `require` ipc-helpers 的设计也未采用——实际通过 `ctx.team.mailTo()` 委托给 `ChildTeam` 处理 IPC。`eta=0` 在实际实现中被允许（表示非预算邮件），计划中描述为 `eta <= 0` 被拒绝。
 
 ## Problem
@@ -334,10 +335,10 @@ if (msg.type === 'eta_update') {
 }
 ```
 
-**Modified `awaitTeammate()`:**
+**Modified `awaitTeammates()`:**
 
 ```typescript
-async awaitTeammate(name, defaultTimeout = 300000) {
+async awaitTeammates(opts?: { name?: string; timeoutMs?: number }) {
     const stored = this.teammateEta.get(name);
     let timeout = defaultTimeout;
     if (stored) {
@@ -522,7 +523,7 @@ if (Date.now() >= eta.deadlineMs) {
 
 1. **Unit**: `mail_to` rejects non-integer `eta`, accepts valid `eta`
 2. **Unit**: `createTeammate` waits for `teammate_ready`
-3. **Unit**: `awaitTeammate` polls deadline, extends on new ETA
+3. **Unit**: `awaitTeammates` polls the deadline and returns when it elapses
 4. **Integration**: spawn teammate, mail_to has `eta` in schema → LLM always provides it
 5. **Integration**: spawn with `mail_to(eta=now+30)` → works ~30s then deadline expires
 6. **Integration**: spawn + extension `mail_to(eta=now+60)` → works ~60s total
@@ -535,11 +536,11 @@ if (Date.now() >= eta.deadlineMs) {
 - [ ] `mail_to` from child→lead with `eta>0` → budget tracked + IPC sent
 - [ ] `mail_to` from child→lead with `eta=0` → normal mail, no budget
 - [ ] Text-only LLM response before budget sent → re-prompt, NOT idle
-- [ ] Lead's `awaitTeammate` uses child's ETA as dynamic deadline
+- [x] Lead's `awaitTeammates` uses the child's ETA-derived deadline as its default wait bound (`getTeammateEtaDeadline`)
 - [ ] Child sends progress heartbeats every ~30s
 - [ ] Child gets time-remaining reminders every 3 LLM rounds
 - [ ] Child can extend by sending `mail_to` with new `eta`
-- [ ] `awaitTeammate` deadline extends when new ETA arrives
+- [x] `awaitTeammates` picks up a new ETA on its next 1s tick
 - [ ] On timeout: lead's LLM informed with team status
 - [ ] `tm_remove` without force → child finishes gracefully
 - [ ] No orphan processes when lead exits

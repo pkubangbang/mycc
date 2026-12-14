@@ -1,265 +1,170 @@
-# Plan: Event-driven teammate-wait (heartbeat-pumped polling replaces one-shot await)
+# Event-driven teammate wait: the unified `awaitTeammates` primitive
 
-- **Status**: planned, awaiting implementation
-- **Date**: 2026-09-02
-- **Scope**: `src/loop/states/stop.ts` (primary), tests (secondary)
-- **Direction**: dir-1 (agent-loop-state-machine) — reopened after "fully retired"
+- **Status**: implemented
+- **Scope**: `src/loop/states/stop.ts`, `src/loop/states/await.ts`, `src/tools/tm_await.ts`, `src/context/parent/team.ts`
+- **Direction**: dir-1 (agent-loop-state-machine)
 
-## Background — two reproductions, same root cause
+## The problem the design eliminates
 
-### Reproduction 1 (deadline-passed, WebUI snapshot)
+Two hangs on the lead's teammate-wait path:
 
-A peer at `C:\Proj\bydos-func` hung. The WebUI showed:
-- `isWaiting=false`, `isRunning=false` (orchestrator idle)
-- "awaiting teammate(s)" banner + "怀疑失同步" sync-warning chip
-- An amber scratchpad message: "Deadline 15:01:37 passed. Use tm_await to wait longer, tm_remove to terminate."
-- The loop did NOT self-resume; the operator had to toggle auto mode (bliz icon) to pump it.
+### Reproduction 1 (deadline passed, WebUI snapshot)
 
-**Trace:** `awaitTeammate`'s poll loop resolved via the deadline-passed path
-(team.ts:495-499 — `resolve(); return;` WITHOUT changing the teammate's status).
-The teammate stayed 'working'. `awaitTeam` then checked the final state — only
-looked for 'holding', not 'working' — returned 'all done'. STOP routed to PROMPT.
-`waitForInput()` blocked. The loop parked.
+A peer hung. The WebUI showed `isWaiting=false`, `isRunning=false`, an
+"awaiting teammate(s)" banner and an amber scratchpad notice about the passed
+deadline, and the loop did not self-resume — the operator had to toggle auto mode
+to pump it.
 
-**Why the UI showed "等待回复中…" (not "agent >>"):** The state machine DID reach
-PROMPT (`isRunning` went false on the PROMPT transition). A `'prompt'` broadcast
-set `isWaiting=true` briefly, but a teammate message arrived moments later
-(scratchpad was still working) and hit the default case in `message-dispatch.ts`
-(`state.isWaiting = false`), resetting it. The "vacuum state"
-(`isWaiting=false`, `isRunning=false`) was a secondary desync symptom of the
-primary bug.
+The teammate stayed `working` past its declared ETA. A one-shot wait path that
+read the final state only for `holding` then reported "all done", so STOP routed
+to PROMPT and `waitForInput()` parked the loop. Toggling auto mode worked
+because `enterAutoProvider` (serve-wiring) rejects the blocked `waitForInput()`
+promise — it broke the PROMPT wait, not the teammate wait.
 
-**Why auto mode unblocked it:** `enterAutoProvider` (serve-wiring.ts) calls
-`getServeHub().rejectInput()`, which rejects the blocked `waitForInput()` Promise
-with `PromptAbortError`. PROMPT's Layer B catch returns AWAIT → COLLECT → LLM.
-The toggle broke the PROMPT wait, not the awaitTeam wait.
+### Reproduction 2 (idle transition missed)
 
-### Reproduction 2 (missed idle transition, terminal snapshot)
+A teammate sent its idle IPC *before* the wait began (the IPC handler runs
+between STOP's `presentResult()` and the wait call). A snapshot-then-subscribe
+wait subscribed for the *start-working* transition that never came, so it slept
+until its own timeout and then reported "all done" → PROMPT → park.
 
-The teammate went idle (IPC `status: idle` sent), but the lead was still waiting.
-Terminal showed both teammates idle, no `agent >>` prompt at the bottom.
+### Root cause
 
-**Trace:** The teammate sent its idle IPC *before* `awaitTeammate` was called
-(the IPC handler `handleChildMessage` runs on the Node event loop between STOP's
-`presentResult()` and the `await ctx.team.awaitTeam()` call). By the time
-`awaitTeammate` reads `this.statuses.get(name)`, the status was already 'idle'.
-`awaitTeammate` took the **phase-1 path** (subscribe for *start-working*
-transition), but the teammate never started working again — it's idle and
-waiting for mail. The phase-1 subscriber never resolves. Eventually the
-timeout poll resolves (1s tick), `awaitTeammate` returns, `Promise.all` completes,
-`awaitTeam` reads the final state — teammates are idle, `finalHolding` is false,
-returns 'all done' → PROMPT → park.
+Both come from a one-shot architecture — snapshot → subscribe → resolve once →
+route on a single return value:
 
-### Root cause convergence
+1. It can miss transitions (snapshot-vs-event mismatch).
+2. It can misreport "all done" while a teammate is still working.
+3. It leaves no self-resume path: the lead parks at PROMPT.
 
-Both reproductions converge on the same conclusion: `awaitTeam`'s one-shot
-architecture (snapshot → subscribe → resolve → route based on a single return
-value) is fundamentally fragile. It can:
-1. Miss transitions (snapshot-vs-event mismatch — reproduction 2)
-2. Misreport 'all done' (deadline-passed resolve while teammate still working — reproduction 1)
-3. Park the lead at PROMPT indefinitely (no self-resume mechanism)
+## The fix: one poll-based primitive
 
-## The deeper insight (event-driven redesign)
-
-The teammate worker already emits a rich event stream:
-
-| Event source | What it emits | Where (teammate-worker.ts) |
-|---|---|---|
-| **Status transitions** | `working`/`idle`/`holding`/`shutdown` via IPC `status` messages | `sendStatus('working')` (line 278), `enterIdleState` (line 632) |
-| **Heartbeat** | 30s `[PROGRESS] Ns elapsed, still working.` mail to lead | lines 425-431 |
-| **Watchdog report** | `WARNING: <name> stuck` mail on LLM-turn timeout | `reportStuckTurn()` (line 131) |
-| **Circuit breaker** | `WARNING: <name> network failures` mail + idle transition | lines 580-605 |
-
-The **AWAIT state** (`wait.ts`) already polls this event stream via `eventPending()`:
+`awaitTeammates(opts?)` on `TeamManager` (`src/context/parent/team.ts`) owns the
+whole wait. It is called by STOP, by AWAIT, and by the `tm_await` tool — there is
+no second wait path.
 
 ```ts
-function eventPending(env: MachineEnv): boolean {
-  if (env.ctx.mail.hasNewMails()) return true;
-  const teammates = env.ctx.team.listTeammates();
-  if (teammates.some((t) => t.status === 'holding' || t.status === 'working')) return true;
-  if (getServeHub().isRunning() && getServeHub().getSteeringNotes().length > 0) return true;
-  return false;
-}
+awaitTeammates(opts?: {
+  name?: string;                    // wait for one teammate; omit = all
+  timeoutMs?: number;               // max-wait safety valve, default 10 min
+  reasons?: TeammateWaitReason[];   // which reasons break the wait, default all
+}): Promise<TeammateWaitReason>
 ```
 
-This is the correct pattern: **re-read live status on every poll tick** instead
-of trusting a single snapshot. The flaw is that AWAIT is gated on
-`autoState.getAuto()` — it exits to PROMPT if auto is off, so manual mode never
-uses this event-driven path.
+The typed reason (`src/types.ts`) is what callers route on:
 
-## The fix: STOP polls for teammate events instead of blocking on awaitTeam
+| Reason | Meaning |
+|---|---|
+| `'all done'` | no teammate is `working` any more (idle/shutdown are the resting states) |
+| `'failed'` | a teammate CRASHED without finishing — checked before `'all done'`, since both fire when nothing is working |
+| `'holding'` | a teammate is blocked on a question for a human |
+| `'mail'` | new mail in the lead's mailbox (teammate or peer) |
+| `'steering'` | the user queued a WebUI steering note (peeked, not drained) |
+| `'esc'` | the user pressed ESC / 停止 |
+| `'timeout'` | the max-wait valve fired while a teammate was still working |
 
-### Section 1 — Replace STOP's blocking `awaitTeam()` with an event-polling wait
+Loop shape, every 1s tick (first tick immediate):
 
-**File:** `src/loop/states/stop.ts`
+1. `isNeglectedMode()` → `'esc'`. This check comes FIRST and is not gated by
+   `reasons`: the user interrupt is out-of-band and a caller cannot opt out of
+   it.
+2. any `holding` teammate → `'holding'`.
+3. a `failed` teammate with nobody working → `'failed'`.
+4. nobody working → `'all done'`.
+5. `hasNewMails()` → `'mail'`; a queued steering note → `'steering'`.
+6. elapsed ≥ `timeoutMs` → `'timeout'`.
 
-**BEFORE** (current, lines ~85-122):
+Status arrives on the event loop from the teammate worker's `status` IPC
+(`handleChildMessage` writes both `statuses` and the memory store), so the next
+tick sees it; there is no subscriber plumbing. The 1s poll is what makes the
+teammate's event stream — status transitions, 30s `[PROGRESS]` heartbeat mail,
+`reportStuckTurn()` watchdog mail, the circuit-breaker `network failures` mail —
+drive the loop instead of a single snapshot.
+
+## STOP's consumption (`src/loop/states/stop.ts`)
+
+STOP first runs chapter naming and `presentResult()`, then shows
+`awaiting teammate(s) — use ESC to interrupt` when a teammate is working. The
+wait itself is MODE-AWARE:
+
+- **AUTO mode** — STOP SKIPS the wait and returns PROMPT. PROMPT's auto gate
+  (`if (getAuto()) return AWAIT`) hands off to AWAIT, which owns the unbounded
+  teammate-event wait. STOP therefore never re-enters COLLECT on a teammate
+  event, so a still-working teammate's periodic heartbeat mail cannot build a
+  STOP→COLLECT→LLM→STOP cycle that never reaches PROMPT.
+- **INTERACTIVE mode** — a bounded wait:
+
+  ```ts
+  const reason = await ctx.team.awaitTeammates({
+    reasons: ['all done', 'failed', 'holding', 'mail', 'steering', 'esc', 'timeout'],
+    timeoutMs: 60_000
+  });
+  ```
+
+  `'esc'` must stay in the list: the primitive reports it through
+  `accepts('esc') && isNeglectedMode()`, so omitting it silently disables the
+  interrupt and the lead waits out the full 60s.
+
+Routing:
+
+| Reason | Next state |
+|---|---|
+| `'mail'`, `'steering'` | COLLECT — the lead must act |
+| `'holding'` | PROMPT — the lead cannot answer a teammate's question; the answer surfaces are the terminal Stage-B card and the WebUI dock, which live at PROMPT. New mail, a queued steering note, or a `failed` teammate wins the tie → COLLECT once, because the primitive reports `'holding'` before those, and COLLECT consumes them so nothing sits unread behind the prompt |
+| `'failed'` | PROMPT — a crash ends the turn exactly like `'all done'`; the status is sticky until `tm_remove`/`dismissTeam`, so COLLECT here would re-enter STOP forever |
+| `'timeout'` | PROMPT + a `warn` brief naming the team and pointing at `tm_await` / `tm_remove`. The timeout IS the end of the wait — returning COLLECT re-ran the whole cycle and reproduced the "prompt never reached" bug |
+| `'esc'`, `'all done'` | PROMPT (ESC also clears neglected mode first) |
+
+Every exit path calls `markTurnBoundary()`; the `finally` block flushes any
+message held back for chapter naming exactly once.
+
+## AWAIT's consumption (`src/loop/states/await.ts`)
+
+AWAIT loops while `autoState.getAuto()`, calling
+
 ```ts
-presentResult(triologue);
-
-const teammates = ctx.team.listTeammates();
-if (teammates.some((t) => t.status === 'working')) {
-  agentIO.log(chalk.yellow('awaiting teammate(s) — use /team to check status, or ESC to interrupt'));
-}
-
-const { result } = await ctx.team.awaitTeam();
-
-const steerPending =
-  getServeHub().isRunning() && getServeHub().getSteeringNotes().length > 0;
-
-if (result === 'got question' || ctx.mail.hasNewMails() || steerPending) {
-  return AgentState.COLLECT;
-}
-if (result === 'timeout') {
-  const teamInfo = ctx.team.printTeam();
-  triologue.note(
-    'SYSTEM',
-    `Timeout waiting for teammates.\n${teamInfo}\n\nUse tm_await to wait longer, or tm_remove to terminate.`,
-  );
-  return AgentState.COLLECT;
-}
-return AgentState.PROMPT;
+await ctx.team.awaitTeammates({
+  reasons: ['holding', 'mail', 'steering', 'esc', 'timeout'],
+  timeoutMs: 60_000
+});
 ```
 
-**AFTER:**
-```ts
-presentResult(triologue);
+`'all done'` and `'timeout'` are not exits: an idle teammate is not a new event,
+and the next event may be peer mail or a teammate waking up. `'timeout'` just
+increments a tick counter (verbose only — the loop is unbounded, so a brief per
+tick would add a bubble a minute) and re-checks auto mode. `'esc'` calls
+`exitAutoMode('await')`; `'holding'`/`'mail'`/`'steering'` go to COLLECT.
+`holding` routes to COLLECT here, unlike in STOP, because in auto mode a
+teammate question is settled at IPC intake with its `onEsc` default — it is never
+a bare queue entry waiting on a human.
 
-// Event-polling wait: re-read live teammate status + mailbox + steering on
-// every tick, instead of blocking on a one-shot awaitTeam() that can miss
-// transitions or misreport 'all done'. This mirrors AWAIT's eventPending()
-// pattern but works in manual mode (not gated on autoState).
-// The teammate's heartbeat (30s progress mail), status transitions (IPC),
-// and watchdog reports ARE the event stream that pumps this loop.
-const TEAM_POLL_MS = 1000;
-let firstWait = true;
+## `tm_await` (`src/tools/tm_await.ts`)
 
-while (true) {
-  // ESC pressed — return to PROMPT so the user can intervene.
-  if (agentIO.isNeglectedMode()) {
-    return AgentState.PROMPT;
-  }
+The LLM-callable tool is a thin wrapper over the same primitive. An explicit
+`timeout` is a hard bound: exactly one `awaitTeammates({ name, timeoutMs })` call,
+answer returned verbatim. With no explicit bound it follows the teammate's
+declared `eta` deadline (`getTeammateEtaDeadline`) in slices of
+`min(remaining, ETA_SLICE_MS)`, returning as soon as a reason other than
+`'timeout'` arrives and extending the deadline if the teammate declares more.
 
-  // Re-read live teammate status every tick (not a snapshot).
-  const teammates = ctx.team.listTeammates();
-  const hasWorking = teammates.some((t) => t.status === 'working');
-  const hasHolding = teammates.some((t) => t.status === 'holding');
+## Tests
 
-  if (firstWait && hasWorking) {
-    agentIO.log(chalk.yellow('awaiting teammate(s) — use /team to check status, or ESC to interrupt'));
-    firstWait = false;
-  }
+`src/tests/loop/states/stop-team-event-poll.test.ts` pins STOP's routing table
+against `awaitTeammates`: the reasons array and 60s bound it passes in
+interactive mode, the letter box printed before the wait, mail/steering →
+COLLECT, `holding` → PROMPT (and `holding` + pending mail → COLLECT once),
+`all done` → PROMPT, `esc` → PROMPT with neglected mode cleared, `timeout` →
+PROMPT with a SYSTEM report, auto mode skipping the wait entirely, and the turn
+boundary firing on every exit. `src/tests/loop/states/stop-esc-and-steering.test.ts`
+covers the neglection branches; `src/tests/tools/tm_await.test.ts` covers the
+tool wrapper.
 
-  // Event 1: a teammate is holding (has a question for the lead).
-  if (hasHolding) {
-    return AgentState.COLLECT;
-  }
+## Resources
 
-  // Event 2: no working teammates AND no holding → all done.
-  // (Idle/shutdown teammates are not events; they are the resting state.)
-  if (!hasWorking) {
-    return AgentState.PROMPT;
-  }
-
-  // Event 3: new mail arrived (teammate heartbeat, watchdog report, etc.).
-  if (ctx.mail.hasNewMails()) {
-    return AgentState.COLLECT;
-  }
-
-  // Event 4: WebUI steering note queued by the user.
-  const steerPending =
-    getServeHub().isRunning() && getServeHub().getSteeringNotes().length > 0;
-  if (steerPending) {
-    return AgentState.COLLECT;
-  }
-
-  // No event yet — sleep briefly and re-check. The 1s poll keeps the wait
-  // responsive to teammate transitions without busy-spinning. Teammate
-  // heartbeats (30s) and status IPCs are picked up on the next tick.
-  await new Promise((resolve) => setTimeout(resolve, TEAM_POLL_MS));
-}
-```
-
-**Why this works:**
-- **No one-shot awaitTeam**: the loop re-reads `ctx.team.listTeammates()` on every tick, so it can never miss a transition (the snapshot-vs-event mismatch that caused reproduction 2 is eliminated).
-- **No 'all done' misreport**: the loop only returns PROMPT when `!hasWorking` — i.e. genuinely no working teammates. If a teammate is still working (even with a passed deadline), the loop keeps polling, and the LLM never gets a chance to park at PROMPT.
-- **Heartbeat-pumped**: teammate heartbeats (30s progress mails) trigger `ctx.mail.hasNewMails()` → COLLECT, letting the LLM see the progress and decide. Watchdog reports (stuck teammate) also trigger COLLECT. The lead is now *reactive to teammate events*, not blind after a one-shot.
-- **ESC-respecting**: `agentIO.isNeglectedMode()` is checked every tick, so the user can interrupt at any point (same as AWAIT).
-- **No auto-mode coupling**: this works in manual mode. The loop doesn't touch `autoState` at all.
-
-**Design review notes:**
-- *Scope:* This replaces the entire `awaitTeam()` call site in STOP. `awaitTeam()` and `awaitTeammate()` in team.ts become unused by STOP, but `tm_await` tool still calls them directly (tm_await.ts:39,47). They are NOT removed — only decoupled from STOP's main path. This is a single-file change (stop.ts).
-- *Correlation:* The `awaitTeam()` return-value routing ('timeout' → COLLECT, 'all done' → PROMPT, 'got question' → COLLECT) is replaced by inline checks. The existing `stop-team-await.test.ts` tests mock `awaitTeam` — they will need updating (Section 3). No contract shift for `tm_await` (it calls `awaitTeammate`/`awaitTeam` directly, unchanged).
-
-**Pitfall constraint respected:** No changes to `teammateEta`, no phase-subscriber mechanism changes. The pitfall wiki's "do NOT clear teammateEta on IDLE→WORK" constraint (hash 969d2f65) is irrelevant here — we don't touch `teammateEta` at all.
-
-### Section 2 — Add a unit test for STOP's event-polling wait
-
-**File (new):** `src/tests/loop/states/stop-team-event-poll.test.ts`
-
-The existing `stop-team-await.test.ts` mocks `awaitTeam` — it can't test the new polling loop.
-
-**Test cases:**
-1. **Teammate idle at entry → returns PROMPT immediately** (no working teammates, no events). Verifies the `!hasWorking` short-circuit.
-2. **Teammate working, then goes idle mid-poll → returns PROMPT**. Mock `listTeammates()` to return 'working' on first call, 'idle' on second. Verifies the re-read catches the transition.
-3. **Teammate working, mail arrives → returns COLLECT**. Mock `hasNewMails()` to return true after first tick. Verifies the heartbeat event path.
-4. **Teammate holding → returns PROMPT** immediately (regression guard for the question path): the lead cannot answer a teammate's question, and the answer surfaces (terminal Stage-B card, webui dock) both live at PROMPT. A pending-mail check precedes it — `holding` with unread mail → COLLECT once, so a result is not left behind the prompt.
-5. **ESC pressed during wait → returns PROMPT**. Mock `isNeglectedMode()` to return true on second tick.
-6. **Steering note arrives during wait → returns COLLECT**. Mock serve hub steering notes.
-7. **Teammate working with passed deadline (stale ETA) → keeps polling, does NOT return PROMPT**. This is the reproduction-1 guard: the old code returned 'all done' → PROMPT; the new code keeps polling until the teammate goes idle or mail arrives.
-
-**Mock strategy:** Mock `ctx.team.listTeammates()` (return different statuses on sequential calls), `ctx.mail.hasNewMails()`, `agentIO.isNeglectedMode()`, `getServeHub()`. Use `vi.useFakeTimers()` to control the `setTimeout` poll ticks without real delays.
-
-**Design review notes:**
-- *Scope:* This replaces (not extends) `stop-team-await.test.ts` — the old tests mock `awaitTeam` which is no longer called. The old test file should be deleted or its tests moved to test `tm_await`'s consumption of `awaitTeam` instead.
-
-### Section 3 — Update existing tests and code-review backlog
-
-**Files:**
-- `src/tests/loop/states/stop-team-await.test.ts` — either delete (the `awaitTeam` mock-based tests are obsolete) or repurpose to test that `tm_await` still works with `awaitTeam` (the tool path is unchanged). The letter-box ordering test (presentResult before wait) stays valid and moves to the new test file.
-- `src/tests/loop/states/stop-esc.test.ts` — the "normal-mode branch (awaitTeam)" test (line 258-273) mocks `awaitTeam`; update to match the new polling loop or remove if redundant with the new test file.
-- `.mycc/code-review/SUMMARY-of-unfixed-issues.md` — update dir-1 entry to "FIXED" after commit.
-- `.mycc/code-review/2026-09-02-1644-agent-loop-teammate-wait-stall.md` — append resolution note.
-
-**Design review notes:**
-- *Correlation:* `stop-esc.test.ts` and `stop-team-await.test.ts` both mock `state-machine.js` and `agent-io.js` — the new test file reuses the same mock pattern. No ordering dependency between them.
-
-### Section 4 — Follow-up: deprecate awaitTeam/awaitTeammate phase-subscriber mechanism (NOT part of this fix)
-
-The phase-1/phase-2 subscriber mechanism in `awaitTeammate` (the `promise` half
-of `Promise.race`) is now bypassed by STOP's polling loop. It remains used only
-by `tm_await` (the LLM-callable tool). The subscriber mechanism is the source
-of the snapshot-vs-event race (reproduction 2) — a future cleanup could replace
-`awaitTeammate`'s subscriber with the same poll-based approach (re-read status
-on every tick), unifying the two wait patterns. This is a follow-up, not part
-of this fix — `tm_await` is a rarely-used tool and its one-shot await is
-acceptable for interactive use.
-
-## Summary of changes
-
-1. **Edit** `src/loop/states/stop.ts` — replace blocking `awaitTeam()` call with an event-polling loop that re-reads teammate status + mailbox + steering on every 1s tick (~40 lines replacing ~20)
-2. **Create** `src/tests/loop/states/stop-team-event-poll.test.ts` — 7 test cases using fake timers + sequential `listTeammates` mocks
-3. **Update/Delete** `src/tests/loop/states/stop-team-await.test.ts` + `stop-esc.test.ts` — remove obsolete `awaitTeam`-mock tests, keep letter-box ordering test
-4. **Document** the phase-subscriber deprecation as a follow-up; update code-review backlog after commit
-
-No changes to `team.ts` (awaitTeam/awaitTeammate preserved for `tm_await`).
-No changes to `wait.ts` (AWAIT unchanged).
-No changes to `prompt.ts`, `auto-state.ts`, or the frontend.
-The fix is localized to STOP's teammate-wait path.
-
-## Resources consulted
-
-- `src/context/parent/team.ts` (awaitTeam, awaitTeammate, phase subscribers, handleChildMessage) — IN USE
-- `src/context/teammate-worker.ts` (heartbeat, watchdog, circuit breaker, status IPC) — IN USE
-- `src/loop/states/stop.ts` (STOP handler, awaitTeam consumption) — IN USE
-- `src/loop/states/wait.ts` (AWAIT, eventPending, poll pattern) — IN USE
-- `src/loop/states/prompt.ts` (PROMPT, auto gate, Layer B catch) — IN USE
-- `src/loop/state-machine.ts` (state transitions, presentResult) — IN USE
-- `src/serve/serve-hub.ts` (waitForInput, rejectInput, steering) — IN USE
-- `src/serve/web-input-provider.ts` (getInput → waitForInput) — IN USE
-- `src/loop/serve-wiring.ts` (enterAutoProvider, rejectInput) — IN USE
-- `src/web/src/message-dispatch.ts` (isWaiting/isRunning flag transitions) — IN USE
-- `src/tools/tm_await.ts` (awaitTeammate/awaitTeam consumer) — IN USE
-- `src/tests/loop/states/stop-team-await.test.ts` (existing test coverage) — IN USE
-- Pitfall wiki (hash 969d2f65 — stale ETA constraint) — IN USE
-- Counterwork teammate verdict (line-by-line verification) — IN USE
+- `src/context/parent/team.ts` — `awaitTeammates`, `handleChildMessage`, status map
+- `src/types.ts` — `TeammateWaitReason`, `TeammateStatus`, `awaitTeammates` signature
+- `src/loop/states/stop.ts` — mode-aware wait + routing
+- `src/loop/states/await.ts` — unbounded event wait
+- `src/tools/tm_await.ts` — tool wrapper + ETA slicing
+- `src/context/teammate-worker.ts` — status IPC, heartbeat, watchdog, circuit breaker
+- `src/loop/state-machine.ts` — `markTurnBoundary`, turn tiers

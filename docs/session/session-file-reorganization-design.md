@@ -1,7 +1,7 @@
 # Session File Reorganization
 
 > **状态：已实施。** 会话文件重组已落地。保留为设计文档。
-> **关键偏差：** 邮箱文件名未使用时间戳——实际为 `unread-{owner}.jsonl` / `readmail-{owner}.jsonl`（无 `-{yyyyMMddTHHmmssZ}` 后缀），简化了文件管理。
+> **关键偏差：** 文件名的时间戳是 epoch 秒（`Math.floor(Date.now()/1000)`），不是 `yyyyMMddTHHmmssZ`；邮箱文件名则完全不带时间戳——实际为 `unread-{owner}.jsonl` / `readmail-{owner}.jsonl`（另有 `badmail-{owner}.jsonl` 隔离无法解析的片段），靠会话子目录做隔离，简化了文件管理。
 
 ## Current State
 
@@ -24,14 +24,15 @@
 ```
 .mycc/sessions/{session-id}/
   session-{sessionid}.json                          ← session metadata
-  unread-lead.jsonl                                ← lead's inbox
+  unread-lead.jsonl                                 ← lead's inbox
   readmail-lead.jsonl                               ← lead's backlog
-  triologue-lead-{yyyyMMddTHHmmssZ}.jsonl            ← lead's triologue
-  transcript-lead-{yyyyMMddTHHmmssZ}.jsonl            ← lead's auto-compact transcripts
+  badmail-lead.jsonl                                ← lead's unparseable fragments
+  triologue-lead-{epoch}.jsonl                      ← lead's triologue
+  transcript-lead-{epoch}.jsonl                     ← lead's auto-compact transcripts
   unread-dev.jsonl                                  ← teammate dev's inbox
   readmail-dev.jsonl                                ← teammate dev's backlog
-  triologue-dev-{yyyyMMddTHHmmssZ}.jsonl             ← teammate dev's triologue
-  transcript-dev-{yyyyMMddTHHmmssZ}.jsonl             ← teammate dev's transcripts
+  triologue-dev-{epoch}.jsonl                       ← teammate dev's triologue
+  transcript-explorer-{node-slug}-{epoch}.jsonl     ← explorer agent transcripts
 ```
 
 ### User-Level Storage (`~/.mycc-store/sessions/`)
@@ -39,35 +40,37 @@
 ```
 ~/.mycc-store/sessions/{session-id}/
   session-{sessionid}.json                          ← copy of session metadata
-  readmail-lead-{yyyyMMddTHHmmssZ}.jsonl            ← copy of lead's backlog
-  triologue-lead-{yyyyMMddTHHmmssZ}.jsonl           ← copy of lead's triologue
-  triologue-dev-{yyyyMMddTHHmmssZ}.jsonl            ← copy of teammate triologues
-  transcript-lead-{yyyyMMddTHHmmssZ}.jsonl          ← copy of transcripts
+  readmail-lead.jsonl                               ← copy of lead's backlog
+  unread-lead.jsonl                                 ← copy of lead's inbox
+  triologue-lead-{epoch}.jsonl                      ← copy of lead's triologue
+  triologue-dev-{epoch}.jsonl                       ← copy of teammate triologues
+  transcript-lead-{epoch}.jsonl                     ← copy of transcripts
 ```
 
 The `/save` command copies the entire session directory (not just the JSON file) to `~/.mycc-store/sessions/`. The `/load` command reads from this directory structure.
 
 ### Timestamp Format
 
-All timestamps in filenames use `yyyyMMddTHHmmssZ` format (e.g., `20260624T143052Z`):
-- Sortable lexicographically
-- Human-readable
-- Timezone-agnostic (always UTC)
-- No colons or special chars that cause issues on Windows
+Every `{epoch}` in a filename is a **unix timestamp in seconds**, `Math.floor(Date.now() / 1000)` (e.g. `triologue-lead-1797217294.jsonl`). It is:
+- Sortable numerically
+- Short — no separators at all
+- Timezone-agnostic (epoch is UTC by definition)
+- Free of colons or special chars that cause issues on Windows
+
+Mailbox files carry **no** timestamp: `unread-{owner}.jsonl` / `readmail-{owner}.jsonl`. The session subdirectory already isolates instances, so a per-file timestamp would only fragment one owner's mailbox.
 
 ## Change 1: Mailbox → Unread + Readmail Backlog
 
 Split the mailbox into "unread" and "readmail". For an agent called "dev", there will be `2 * spawn_time` mailbox files:
-- `unread-dev-{timestamp}.jsonl`: the inbox. `collectMails()` reads from this file.
-- `readmail-dev-{timestamp}.jsonl`: the backlog. Append-only, never truncated.
+- `unread-dev.jsonl`: the inbox. `collectMails()` reads from this file.
+- `readmail-dev.jsonl`: the backlog. Append-only, never truncated (capped: past 2000 lines the next collect rewrites it to the newest 1000).
 
 The transition on collect-mail:
-1. Read content of `unread-dev-{timestamp}.jsonl`
-2. Truncate the unread file (clear it)
-3. Append the content to `readmail-dev-{timestamp}.jsonl`
-4. Return the content (same as original behavior)
+1. Rename `unread-dev.jsonl` aside to an in-flight temp (`unread-dev.jsonl.collect.<…>`)
+2. Append the renamed content to `readmail-dev.jsonl`
+3. Remove the in-flight file and return the content (same as original behavior)
 
-This solves the concurrency problem: multiple instances writing to the same `unread` file is still a race, but the readmail backlog preserves history. The `timestamp` in the filename also helps distinguish instances.
+This solves the concurrency problem: the collected batch is a TRANSFER, never a delete — once renamed away it is the only copy, so any failure below the rename puts it back or writes it somewhere durable. The readmail backlog preserves history.
 
 ## Change 2: All Files Inside Session Directory
 
@@ -80,14 +83,14 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
 - `createNewSession()` — creates triologue in session dir instead of `transcripts/`
 - `getSessionsDir()` — returns `.mycc/sessions/` (the root)
 - New: `getSessionDir(sessionId)` — returns `.mycc/sessions/{sessionId}/`
-- `getSessionPathById()` — looks for `{id}/session-{id}.json`
+- `loadSessionById()` — loads `{id}/session-{id}.json` from the project or user dir
 - `findSessionPaths()` — same pattern, partial ID matching
 - `listSessions()` — reads `.mycc/sessions/*/session-*.json`
 - `cleanupEmptySessions()` — same pattern
 - `getSessionId()` — extracts UUID from `session-{uuid}.json` filename or from directory name
 
 ### 2. Session Restoration (`src/session/restoration.ts`)
-- `ensureSameTeammate()` — regex updated from `.mycc/transcripts/([^/]+)-triologue.jsonl` to `.mycc/sessions/[^/]+/triologue-([^/]+)-.*\.jsonl`
+- `extractTeammateFromPath()` — extracts the teammate name from `triologue-{name}-{epoch}.jsonl`, anchored on the trailing `-{digits}.jsonl` so a name with internal hyphens/digits is preserved whole
 - `prepareRestoration()` — reads triologue files by path stored in session JSON (paths change but logic stays same)
 
 ### 3. `/load` Command (`src/slashes/load.ts`)
@@ -102,12 +105,12 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
 - `getSessionId()` needs to handle new filename format `session-{uuid}.json`
 
 ### 6. MailBox (`src/context/shared/mail.ts`)
-- **New path**: `sessions/{sessionId}/unread-{owner}-{ts}.jsonl` and `readmail-{owner}-{ts}.jsonl`
-- **Read/unread split**: `collectMails()` appends to readmail before truncating unread
+- **New path**: `sessions/{sessionId}/unread-{owner}.jsonl`, `readmail-{owner}.jsonl`, `badmail-{owner}.jsonl`
+- **Read/unread split**: `collectMails()` appends to readmail before releasing the unread file
 - **Session ID**: uses `getSessionContext()` from config.ts (global, no constructor change needed)
 - `getMailPath()` — removed, replaced by session-dir-based path
-- `appendMail()` — writes to `unread-{owner}-{ts}.jsonl`
-- `collectMails()` — reads unread, truncates it, appends to readmail, returns content
+- `appendMail()` — writes to `unread-{owner}.jsonl`
+- `collectMails()` — renames unread aside to an in-flight temp, parses it (quarantining malformed fragments to `badmail-{owner}.jsonl`), appends to readmail, returns content
 - `listMails()` — reads from unread (peek, non-destructive)
 - `hasNewMails()` — checks unread file
 
@@ -180,12 +183,12 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
     (each `ts===0` entry inherits the previous positive timestamp) rather
     than sorting them to the head (closes pitfall `8547e85b`).
 
-### 10. Lead Auto-Compact (`src/loop/triologue.ts`)
-- `runAutoCompact()` — writes transcript to `sessions/{sessionId}/transcript-lead-{ts}.jsonl`
+### 10. Lead Auto-Compact (`src/loop/triologue/compact.ts`)
+- `saveTranscript()` — writes transcript to `sessions/{sessionId}/transcript-lead-{epoch}.jsonl`
 - Previously wrote to `transcripts/transcript_{timestamp}.jsonl`
 
 ### 11. Teammate Triologue (`src/context/teammate-worker.ts`)
-- `createPersistentTriologue()` — creates triologue at `sessions/{sessionId}/triologue-{name}-{ts}.jsonl`
+- `createPersistentTriologue()` — creates triologue at `sessions/{sessionId}/triologue-{name}-{epoch}.jsonl`
 - Previously created at `transcripts/{name}-{timestamp}-triologue.jsonl`
 
 ### 12. Teammate Spawning (`src/context/parent/team.ts`)
@@ -193,7 +196,7 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
 - Updates session file's `child_triologues` with new path format
 
 ### 13. Explorer Agent Transcripts (`src/mindmap/explorer-agent.ts`)
-- `compactMessages()` — writes transcript to `sessions/{sessionId}/transcript-explorer-{ts}.jsonl`
+- `createExplorerTriologue()` — writes transcript to `sessions/{sessionId}/transcript-explorer-{node-slug}-{epoch}.jsonl`
 - Previously wrote to `transcripts/explorer_{timestamp}.jsonl`
 
 ### 14. Config Helpers (`src/config.ts`)
@@ -208,24 +211,24 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
 - `findSessionPaths()` — same pattern
 
 ### 16. Session Validation (`src/session/index.ts`)
-- `validateSession()` — path checks stay same, just different paths
+- `readSession()` / `restoreSession()` — the path checks stay the same, just against the different paths
 
 ### 17. Session Types (`src/session/types.ts`)
 - Bump `version` to `'2.0'`
 
-### 18. clear-sessions Skill (`.mycc/skills/clear-sessions.md`)
+### 18. clear-sessions Skill (`skills/clear-sessions/`)
 - Update all bash commands:
   - `sessions/*/session-*.json` instead of `sessions/*.json`
   - `sessions/*/triologue-*.jsonl` instead of `transcripts/*.jsonl`
   - No more `transcripts/` or `mail/` directories
   - User sessions: `~/.mycc-store/sessions/*/session-*.json`
 
-### 19. session-introspect Skill (`.mycc/skills/session-introspect.md`)
+### 19. session-introspect Skill
 - Update all bash commands and path references
 - Same pattern changes as clear-sessions
 
-### 20. Tests (`src/tests/tp-violation/tp-auto-fixer.test.ts`)
-- Update mock values for `getMailDir`/`getSessionsDir`
+### 20. Tests (`src/tests/tp-violation/tp-fix.test.ts`)
+- Update the mocked `getSessionDir`/`getSessionsDir` values
 
 ### 21. Worktree System (`src/context/worktree-store.ts`)
 - **No change** — uses `.worktrees/` directory (queried live from git), not session/mail/transcript paths. No `parent/wt.ts` exists.
@@ -255,7 +258,7 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
 11. **`src/slashes/fork.ts`** — `getSessionId()` handles new format
 
 ### Phase 5: Restoration & Validation
-12. **`src/session/restoration.ts`** — Update regex in `ensureSameTeammate()`
+12. **`src/session/restoration.ts`** — Update the teammate-name extraction to the new triologue filename format
 
 ### Phase 6: Skills & Tests
 13. **`.mycc/skills/clear-sessions.md`** — Update all paths
@@ -268,7 +271,7 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
 
 2. **Two functions for sessions dir**: `getSessionsDir()` returns `.mycc/sessions/` (the root, for listing/searching). `getSessionDir(sessionId)` returns `.mycc/sessions/{sessionId}/` (for file operations within a session).
 
-3. **Explorer agent transcripts go to current session dir**: Explorer runs during mindmap compilation, which happens during a session. Write to `sessions/{currentSessionId}/transcript-explorer-{ts}.jsonl`. If no session context (e.g., during setup), fall back to a temp location.
+3. **Explorer agent transcripts go to current session dir**: Explorer runs during mindmap compilation, which happens during a session. Write to `sessions/{currentSessionId}/transcript-explorer-{node-slug}-{epoch}.jsonl`. If no session context (e.g., during setup), fall back to `.mycc/transcripts`.
 
 4. **User session mirrors project structure**: `~/.mycc-store/sessions/{id}/session-{id}.json` + triologue copies. `/save` copies the entire session directory. `/load` reads from this directory structure.
 

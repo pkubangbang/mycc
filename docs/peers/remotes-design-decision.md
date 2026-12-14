@@ -4,14 +4,16 @@ How `mycc-compose` declares and delivers **remote** peer connections: a local
 peer that should dial one or more mycc instances running on *other* machines
 (or other store roots) over the WebSocket peer-wire.
 
-Status: implemented. Code anchors are cited inline (`file:line`); this document
-is the normative rationale the code comments point at.
+Status: implemented. Code anchors are cited inline by symbol and file; this
+document is the normative rationale the code comments point at.
 
 ## Scope
 
 `mycc-compose` already materializes **local** peers and the channels that wire
-them together. A *remote* is different: compose cannot spawn it, cannot mint its
-session id, and cannot write its channel files. All compose can do is tell a
+them together (peer identity is the durable `--name <group>:<peer>`; session ids
+are minted by each peer itself — see `peer-topology.md` §6.3). A *remote* is
+different: compose cannot spawn it, cannot learn its session id, and cannot write
+its channel files. All compose can do is tell a
 local peer "you should dial URL X". Everything after that hand-off — the actual
 `peer_connect`, sid discovery, and mailing — is driven at runtime by that peer's
 own lead.
@@ -128,7 +130,7 @@ Per URL / per peer:
 
 Cross-peer:
 
-- **Mutual-dial rejection** (`spec.ts:325`): a remote URL key may appear in **at
+- **Mutual-dial rejection** (`validateSpec`'s `urlOwners` check in `spec.ts`): a remote URL key may appear in **at
   most one** peer's list. If the same URL is declared by two peers, that is the
   practical mutual-dial signature for a 2-node spec — both sides would dial the
   same endpoint and the wire's pair-dedupe convergence would have to resolve it

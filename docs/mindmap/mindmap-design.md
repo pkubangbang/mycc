@@ -274,7 +274,7 @@ If knowledge sharing is needed between agents:
 |--------|------|---------|
 | Scope | Project-level, shared | Process-level, isolated |
 | Storage | LanceDB (vector database) | JSON file + JSONL patches |
-| Query | Semantic search | Path traversal (get_node) |
+| Query | Semantic search | Path traversal (recall) |
 | Use case | General knowledge retrieval | MYCC.md navigation |
 | Updates | Manual (wiki_put) | Compilation from markdown + patch replay |
 
@@ -323,9 +323,9 @@ After compilation, `/mindmap compile` also performs a **patch rebuild**: the in-
 │                                                              │
 │  2. Prepare agent context                                   │
 │     ├─ Load root node summary                               │
-│     └─ Add "use get_node tool" instruction                 │
+│     └─ Add "use recall tool" instruction                   │
 │                                                              │
-│  3. Agent uses get_node to navigate knowledge on-demand     │
+│  3. Agent uses recall to navigate knowledge on-demand       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -341,14 +341,14 @@ If mindmap validation fails at startup:
 The mindmap is originally designed for better understanding of `MYCC.md` but the process
 has been generalized since then. For `mycc`, the mindmap is used to replace the initial
 context population of `MYCC.md` -- previously the file content, now only the root node
-and a piece of notice telling LLM to `get_node` on its own if needed.
+and a piece of notice telling LLM to `recall` on its own if needed.
 
 The expected workflow of user/mycc interaction is:
 - During mycc's start, the mindmap is loaded by reading `./.mycc/mindmap.json` and load the json.
 - If in the previous step the validation failed, a warning is shown to advise the user to 
 use `/mindmap compile` to re-compile. The re-compilation is not done automatically by mycc.
 - The user sends a query to mycc
-- Mycc finds itself lacking of knowledge, and initiates the knowledge searching using tools, including `get_node`
+- Mycc finds itself lacking of knowledge, and initiates the knowledge searching using tools, including `recall`
 - After getting enough background knowledge, mycc is good to work.
 - During the work if there is misunderstanding and the user has pointed it out, patch the mindmap
 without touching the MYCC.md; only when the user asks mycc to write to MYCC.md should
@@ -414,11 +414,10 @@ This gives the LLM immediate, actionable drill-down paths for any important term
 | Node structure | ✅ Complete | Type declarations in `types.ts`, includes `is_mycc`/`is_patch` in-memory flags |
 | Mindmap JSON | ✅ Complete | Storage format with `source_file`, ISO-string dates |
 | compile_mindmap | ✅ Complete | Rotation-based compile with lock-based resumption, explorer agent for summaries (`compile.ts`) |
-| get_node tool | ✅ Complete | Agent tool for navigation (`recall` tool in `src/tools/recall.ts`) |
+| recall tool | ✅ Complete | Agent tool for navigation (`src/tools/recall.ts`, backed by the internal `get_node` helper) |
 | patch_mindmap | ✅ Complete | Node update with cascading summaries (`patch.ts`) |
 | Link population | ✅ Complete | Explorer agent marks files/URLs/terms during compilation |
 | /mindmap commands | ✅ Complete | compile, get, patch, validate, rebuild-patches (`src/slashes/mindmap.ts`) |
-| **Terminology Hoisting** | ✅ Complete | `mark_term` tool in explorer agent, `term`-type links, recall displays Key Terms |
-| Patch system (JSONL) | ✅ Complete | Append-only `mindmap-patch.jsonl`, replay at load, BFS rebuild on compile (`patch-jsonl.ts`) |
+| **Terminology Hoisting** | ✅ Complete | `mark_term` tool in explorer agent, `term`-type links, recall displays Key Terms || Patch system (JSONL) | ✅ Complete | Append-only `mindmap-patch.jsonl`, replay at load, BFS rebuild on compile (`patch-jsonl.ts`) |
 
 Legend: ✅ Complete

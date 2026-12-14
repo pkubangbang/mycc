@@ -5,7 +5,8 @@
 > This document is a design/feasibility record only. Nothing described here
 > has been built. It is retained so the analysis (and the decisions behind
 > it) can be revisited or handed off later. Do not treat any section below
-> as describing existing behavior.
+> as describing existing behavior. §3's counts are the current registry state,
+> read from `src/context/shared/registry.ts` and each tool's `scope`.
 
 **Date:** 2026-10-13
 **Question answered:** Is it feasible to make a mycc teammate act as a
@@ -66,18 +67,21 @@ extra round-trip.
 
 ## 3. Tool counts (before the change)
 
-- Built-in registry: **50** tools.
-- Teammate sees `scope.includes('child')`: **37**.
-  - 36 are `['main','child']`; 1 is `['child']`-only (`question`).
+- `src/tools/` holds 48 files: 47 tool modules registered in
+  `src/context/shared/registry.ts` (`builtInTools`) plus the shared
+  `bash-timeout-patterns.ts` helper.
+- Teammate sees the tools whose `scope` includes `'child'`: **34**.
+  - 33 are `['main','child']`; 1 is `['child']`-only (`question`).
   - 13 are `['main']`-only and therefore **hidden** from teammates:
-    `todo_pinning, tm_create, tm_remove, tm_await, broadcast, hand_over,
-    plan_on, plan_off, recap, peer_list, peer_connect,
-    peer_disconnect`.
-- Lead sees `36 + 13 = 49`.
+    `broadcast, hand_over, mycc_title, peer_connect, peer_disconnect,
+    peer_list, plan_off, plan_on, read_read, tm_await, tm_create,
+    tm_remove, todo_pinning`.
+- Lead sees `33 + 13 = 46` of the 47 registered tools (the 47th is `question`,
+  child-only).
 - Custom tools present: **0** (`.mycc/tools/` and `~/.mycc-store/tools/` are
   both empty).
 
-**Before / after for this proposal:** teammate `37 → 38` (one new
+**Before / after for this proposal:** teammate `34 → 35` (one new
 `child`-scoped `mcp_call`). The child picks up the new tool only at its **own**
 startup (`silentLoader.loadAll()`), hence the ordering constraint in §5.
 

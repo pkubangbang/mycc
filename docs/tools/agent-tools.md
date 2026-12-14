@@ -20,7 +20,7 @@ changelog:
 
 This document describes the built-in tools available to the coding agent. Tools are implemented in `src/tools/` and registered in `src/context/shared/registry.ts`, loaded at startup via `src/context/shared/loader.ts`.
 
-**Current tool count**: 47 built-in tools (source: `src/context/shared/registry.ts` `builtInTools`)
+**Current tool count**: 47 built-in tools — the entries of `builtInTools` in `src/context/shared/registry.ts`. `src/tools/` holds one module per tool plus `bash-timeout-patterns.ts`, a library the `bash` handler imports (it is not a tool and has no schema).
 
 ## Tool Interface
 
@@ -51,8 +51,8 @@ interface ToolDefinition {
 - Tools with `['child']` only available to teammate agents (e.g., `question`)
 
 **Summary:**
-- **Lead (main)**: All 47 built-in tools except `question` (child-only)
-- **Teammate (child)**: Cannot use `broadcast`, `tm_create`, `tm_remove`, `tm_await`, `hand_over`, `plan_on`, `plan_off`, `peer_list`, `peer_connect`, `peer_disconnect`, `todo_pinning`, `mycc_title`, `read_read`. `question` is child-only. (`git_commit` IS available to teammates — it is `['main', 'child']`.)
+- **Lead (main)**: all 47 built-in tools except `question` (child-only)
+- **Teammate (child)**: 34 of the 47 — the 33 `['main', 'child']` tools plus the child-only `question`. The 13 `['main']`-only tools are `broadcast`, `hand_over`, `mycc_title`, `peer_connect`, `peer_disconnect`, `peer_list`, `plan_off`, `plan_on`, `read_read`, `tm_await`, `tm_create`, `tm_remove`, `todo_pinning`. `question` is child-only (`['child']`). `git_commit` IS available to teammates (`['main', 'child']`).
 
 ---
 
@@ -1261,7 +1261,6 @@ All three are `['main']` (lead only — child processes use NoopPeerModule). Rea
 | git_commit | main, child | Git Operations |
 | plan_on | main | Mode Control |
 | plan_off | main | Mode Control |
-
 | recall | main, child | Knowledge Discovery |
 | web_search | main, child | Web Access |
 | web_fetch | main, child | Web Access |

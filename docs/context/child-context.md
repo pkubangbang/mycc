@@ -70,7 +70,10 @@ src/context/
 │   ├── core.ts            # Core - 终端访问、web搜索、图片描述
 │   ├── issue.ts           # IssueManager - 内存存储（memory-store.ts）
 │   ├── team.ts            # TeamManager - 子进程管理
-│   └── wiki.ts            # WikiManager - 知识库
+│   ├── wiki.ts            # WikiManager - 知识库
+│   ├── wiki-skill-index.ts # skill → wiki 索引
+│   ├── wiki-utils.ts      # wiki 辅助函数
+│   └── wiki-wal.ts        # wiki WAL
 ├── child/                  # 子进程模块实现（IPC 包装）
 │   ├── core.ts            # ChildCore - IPC 转发
 │   ├── issue.ts           # ChildIssue - IPC 转发
@@ -94,6 +97,7 @@ src/context/
 │   └── index.ts           # 导出 evaluateGrant
 ├── memory-store.ts        # 内存存储（状态持久化）
 ├── worktree-store.ts      # git worktree 查询（`git worktree list`，非持久化；仅供清理 nudge）
+├── turn-watchdog.ts       # 单轮看门狗（超时/ESC 中断）
 └── teammate-worker.ts     # 子进程入口点
 ```
 
@@ -139,16 +143,16 @@ export function sendStatus(status: TeammateStatus): void;
 ```typescript
 class ChildCore extends BaseCore implements CoreModule {
   getName(): string;
-  brief(level, tool, message, detail?): void; // 通过 IPC 'log'/'error' 发送到主进程
+  brief(level, tool, message, detail?, opts?): void; // 通过 IPC 'log'/'error' 发送到主进程
   verbose(tool, message, data?): void;          // 仅 -v 模式，通过 IPC 'verbose' 发送
   question(query, asker, options?): Promise<AskResult>; // 通过 IPC 'question' 发送，等待用户回答
-  imgDescribe(image, prompt?, signal?): Promise<string>;        // IPC 'core_img_describe'
+  imgDescribe(image, prompt?, signal?, secondImage?): Promise<VisionDescription>;  // IPC 'core_img_describe'，解包响应的 vision 字段
   readPictureCached(imagePath, prompt?, cacheToken?, signal?): Promise<PictureResult>; // IPC 'core_read_picture_cached'
   requestGrant(tool, args): Promise<{ approved, reason? }>;     // IPC 'grant_request'
   requestExternalPathAccess(tool, requestedPath): Promise<{ approved, resolvedPath, reason? }>; // IPC 'external_path_access'
   getMode(): 'normal';   // 子进程始终为 normal 模式
   getAuto(): false;      // 子进程不使用 autonomous 模式
-  escAware(operation, onCleanUp): Promise<T>;  // 子进程 ESC 处理尚未实现
+  escAware<T>(operation: (abortController: AbortController) => Promise<T>, onCleanUp: () => T | Promise<T>): Promise<T>;  // 监听进程级 abort token，本地实现
 }
 ```
 
@@ -180,8 +184,8 @@ Team 模块的子进程实现，功能受限：
 ```typescript
 class ChildTeam implements TeamModule {
   // 允许的操作
-  mailTo(name, title, content, from?, eta?): void;  // 直接写邮箱文件；child→lead 且 eta>0 时发送 IPC 'eta_update'
-  broadcast(title, content): void;                   // 发送广播请求邮件给 lead（lead 决定是否广播）
+  mailTo(name, title, content, from?, eta?): void;  // lead 收件直接写邮箱；其他收件人走 fire-and-forget IPC 'mail_forward'；child→lead 且 eta>0 时额外发 IPC 'eta_update'
+  broadcast(title, content): void;                   // lead-only 工具；子进程调用直接抛错（不在子进程 schema 中）
   createTeammate(name, role, prompt): Promise<string>; // 发送创建请求邮件给 lead（lead 决定）
   printTeam(): Promise<string>;                      // IPC team_print 获取状态
   handlePendingQuestions(): Promise<void>;           // no-op（仅 lead 处理用户提问）
@@ -189,18 +193,20 @@ class ChildTeam implements TeamModule {
   // 禁止的操作 - 抛出 FORBIDDEN 错误
   getTeammate(): never;
   listTeammates(): never;
-  awaitTeammate(): never;
-  awaitTeam(): never;
+  getTeammateEtaDeadline(): never;   // 子进程没有 roster，无从得知他人的预算
+  awaitTeammates(): never;
   removeTeammate(): never;
   dismissTeam(): never;
 }
 ```
 
-> **注**：`createTeammate` 和 `broadcast` 不是直接执行，而是通过邮箱向 lead 发送建议邮件，由 lead 决定是否执行。`mailTo` 在子进程→lead 且 `eta > 0` 时额外发送 IPC `eta_update` 通知，让主进程的 TeamManager 跟踪截止时间。
+> **注**：`createTeammate` 不是直接执行，而是通过邮箱向 lead 发送建议邮件，由 lead 决定是否执行。`broadcast` 是 lead-only 工具（不在子进程的工具 schema 里，也没有对应的 IPC 转发路径），子进程实现直接抛错，避免悄悄吞掉一个 lead 无法兑现的请求。
+
+子进程的收件人校验不在本地做：子进程没有 roster（`listTeammates` 会抛 FORBIDDEN），无法区分真队友与幽灵名称。因此 child→任意收件人的邮件都改为 fire-and-forget 的 IPC `mail_forward`，由掌握权威 roster 的主进程写邮箱，并把无法路由的邮件退回给发送者（`src/context/parent/team.ts` 的 `mail_forward` 分支）。仅 lead 收件且 `eta > 0` 时额外发送 IPC `eta_update` 通知，让主进程的 TeamManager 跟踪截止时间。
 
 ## 工作状态机
 
-子进程队友实现了一个状态机来管理工作生命周期。状态值类型为 `TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown'`（见 `src/types.ts`）。
+子进程队友实现了一个状态机来管理工作生命周期。状态值类型为 `TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown' | 'failed'`（见 `src/types.ts`），其中 `failed` 是崩溃退出（非零退出码 / 进程错误），与正常退出的 `shutdown` 区分开。
 
 ```
         spawn
@@ -241,7 +247,7 @@ class ChildTeam implements TeamModule {
 
 - **WORK**：活跃工作状态，LLM 持续执行工具调用
 - **IDLE**：空闲状态，轮询检查新邮件和可认领的 Issue
-- **HOLDING**：等待用户回答 `question()` 的中间状态，主进程的 `awaitTeammate`/`awaitTeam` 会立即返回以便 lead 处理提问
+- **HOLDING**：等待用户回答 `question()` 的中间状态，主进程的 `awaitTeammates` 会把 `holding` 作为事件原因之一返回（`src/context/parent/team.ts` 的 `accepts('holding')`），`tm_await`/AWAIT 状态据此提前返回，以便 lead 处理提问。
 - **SHUTDOWN**：终止状态，进程退出
 
 ### 状态转换
@@ -259,7 +265,7 @@ class ChildTeam implements TeamModule {
 
 `tm_print` / `printTeam()` 显示的 `deadline`/`remaining` 是**建议性快照**：在子进程发送 `eta_update` IPC 时设置一次，之后**不会自动刷新**。一个被重新激活的队友（通过收到邮件或自动认领从 `IDLE` 转入 `WORK`）**不会**发送新的 `eta_update`，除非其第一个动作是 `mail_to(lead, eta>0)`（见 `src/context/child/team.ts` 的 `mailTo`）。
 
-因此，`working` 状态的队友显示 `0s remaining` 意味着"先前声明的时间预算已到期"，**而非**"即将终止"。这是正常的预期状态，无需介入。唯一可操作的到期信号是 `awaitTeammate` 中的 "Deadline passed" 警告（`src/context/parent/team.ts` 的 `awaitTeammate` 轮询）；`tm_print` 的 `0s remaining` 不是可操作信号。为避免误读，`printTeam()` 在 `remaining === 0` 时将行标注为 `deadline <time> elapsed (re-activated; no fresh eta)` 而非显示误导性的 `0s remaining`。
+因此，`working` 状态的队友显示 `0s remaining` 意味着"先前声明的时间预算已到期"，**而非**"即将终止"。这是正常的预期状态，无需介入。唯一可操作的到期信号是 `awaitTeammates` 的 `'timeout'` 原因（`src/context/parent/team.ts` 的 `awaitTeammates` 轮询）；`tm_print` 的 `0s remaining` 不是可操作信号。为避免误读，`printTeam()` 在 `remaining === 0` 时将行标注为 `deadline <time> elapsed (re-activated; no fresh eta)` 而非显示误导性的 `0s remaining`。
 
 ## 自动认领功能
 
@@ -357,7 +363,7 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 | `grant_result` | 授权 IPC 响应 | `{ type: 'grant_result', reqId, success, data?, error? }` |
 | `question_result` | 用户提问响应 | `{ type: 'question_result', reqId, success, data?, error? }` |
 
-> **注**：所有 IPC 响应共享相同结构 `{ type, reqId, success, data?, error? }`，`type` 区分响应类别。响应类型集合定义于 `child/ipc-helpers.ts` 的 `RESPONSE_TYPES`。`message` 类型在代码中声明但当前未由主进程主动发送（邮件通过文件邮箱传递）。
+> **注**：所有 IPC 响应共享相同结构 `{ type, reqId, success, data?, error? }`，`type` 区分响应类别。响应类型集合定义于 `child/ipc-helpers.ts` 的 `RESPONSE_TYPES`：`db_result`、`wt_result`、`team_result`、`question_result`、`grant_result`、`core_result`、`wiki_result`。其中 `wt_result` 已随 worktree 模块一起失去注册方，属于遗留项。`message` 类型在代码中声明但当前未由主进程主动发送（邮件通过文件邮箱传递）。
 
 ### 子进程 → 主进程
 
@@ -372,6 +378,7 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 | `error` | 错误消息 | `{ type: 'error', error, detail?, tool? }` |
 | `verbose` | 详细日志（仅 -v 模式） | `{ type: 'verbose', tool, message, data? }` |
 | `condition_replace` | skill_compile 后通知主进程重载 hook 条件 | `{ type: 'condition_replace', skillName }` |
+| `mail_forward` | 子进程发起的收件人转发，由主进程按权威 roster 写邮箱或退回 | `{ type: 'mail_forward', to, from, title, content }` |
 | `db_issue_clear_all` | 清空所有 Issue（fire-and-forget） | `{ type: 'db_issue_clear_all' }` |
 
 **请求（有 reqId，等待响应）：**
@@ -392,6 +399,14 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 | `wiki_prepare` | Wiki 准备 | `{ type: 'wiki_prepare', reqId, document }` |
 | `wiki_put` | Wiki 存储 | `{ type: 'wiki_put', reqId, hash, document }` |
 | `wiki_get` | Wiki 查询 | `{ type: 'wiki_get', reqId, query, options? }` |
+| `wiki_get_by_domain` | 按 domain 取全部文档 | `{ type: 'wiki_get_by_domain', reqId, domain }` |
+| `wiki_batch_put` | 批量写入预嵌入文档 | `{ type: 'wiki_batch_put', reqId, entries }` |
+| `wiki_wal_get` | 读取 WAL（可按日期） | `{ type: 'wiki_wal_get', reqId, date? }` |
+| `wiki_wal_append` | 追加 WAL 条目 | `{ type: 'wiki_wal_append', reqId, entry }` |
+| `wiki_rebuild` | 重建向量索引 | `{ type: 'wiki_rebuild', reqId }` |
+| `wiki_domains_list` | 列出所有 domain | `{ type: 'wiki_domains_list', reqId }` |
+| `wiki_domain_get` | 获取单个 domain | `{ type: 'wiki_domain_get', reqId, name }` |
+| `wiki_domain_register` | 注册新 domain | `{ type: 'wiki_domain_register', reqId, name, description? }` |
 | `wiki_delete` | Wiki 删除 | `{ type: 'wiki_delete', reqId, hash }` |
 | `core_img_describe` | 图片描述 | `{ type: 'core_img_describe', reqId, image, prompt?, aborted? }` |
 | `core_read_picture_cached` | 图片缓存读取 | `{ type: 'core_read_picture_cached', reqId, imagePath, prompt?, cacheToken?, aborted? }` |
@@ -402,41 +417,46 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 
 ## IPC 处理器注册
 
-主进程在 `ParentContext.initializeIpcHandlers()` 中注册处理器。Handler 覆盖 issue、team、wiki、core、grant 五类操作，每个 handler 声明 `messageType`、`module`、`handler` 三字段：
+主进程在 `ParentContext.initializeIpcHandlers()` 中注册处理器。handler 列表由独立导出的 `buildIpcHandlers()` 产出（同一文件），每个 handler 声明 `messageType`、`module`、`handler` 三字段；`initializeIpcHandlers()` 只是把它注册到 TeamManager：
 
 ```typescript
 // src/context/parent-context.ts
 export class ParentContext implements AgentContext {
   // ...
-  
-  initializeIpcHandlers(): void {
-    const handlers: IpcHandlerRegistration[] = [
-      // Issue handlers (db_issue_get, db_issue_list, db_issue_create,
-      //   db_issue_claim, db_issue_publish, db_issue_close,
-      //   db_issue_comment, db_block_add, db_block_remove, db_issue_clear_all)
-      {
-        messageType: 'db_issue_get',
-        module: 'issue',
-        handler: async (_sender, payload, ctx, sendResponse) => {
-          const { id } = payload as { id: number };
-          const issue = await ctx.issue.getIssue(id);
-          sendResponse('db_result', true, issue);
-        },
-      },
-      // Team handlers (team_print)
-      // Wiki handlers (wiki_prepare, wiki_put, wiki_get, wiki_delete,
-      //   wiki_get_by_domain, wiki_batch_put, wiki_wal_get, wiki_wal_append,
-      //   wiki_rebuild, wiki_domains_list, wiki_domain_get, wiki_domain_register)
-      // Core handlers (core_img_describe, core_read_picture_cached)
-      // Grant handlers (grant_request, external_path_access)
-    ];
 
+  initializeIpcHandlers(): void {
+    const handlers: IpcHandlerRegistration[] = buildIpcHandlers();
     for (const handler of handlers) {
       this.teamModule.registerHandler(handler);
     }
   }
 }
+
+export function buildIpcHandlers(): IpcHandlerRegistration[] {
+  return [
+    // Issue handlers (db_issue_get, db_issue_list, db_issue_create,
+    //   db_issue_claim, db_issue_publish, db_issue_close,
+    //   db_issue_comment, db_block_add, db_block_remove, db_issue_clear_all)
+    {
+      messageType: 'db_issue_get',
+      module: 'issue',
+      handler: async (_sender, payload, ctx, sendResponse) => {
+        const { id } = payload as { id: number };
+        const issue = await ctx.issue.getIssue(id);
+        sendResponse('db_result', true, issue);
+      },
+    },
+    // Team handlers (team_print)
+    // Wiki handlers (wiki_prepare, wiki_put, wiki_get, wiki_delete,
+    //   wiki_get_by_domain, wiki_batch_put, wiki_wal_get, wiki_wal_append,
+    //   wiki_rebuild, wiki_domains_list, wiki_domain_get, wiki_domain_register)
+    // Core handlers (core_img_describe, core_read_picture_cached)
+    // Grant handlers (grant_request, external_path_access)
+  ];
+}
 ```
+
+把 handler 列表放在 `ParentContext` 之外，是为了让跨进程的 payload 契约（例如 `core_img_describe` 回 `{ vision }`）可以在不启动 peer/filesync/wire 的情况下被测试直接绑定 fake context 验证；`initializeIpcHandlers()` 注册的就是这份列表，没有第二份副本会漂移。
 
 ## 创建上下文
 
@@ -524,13 +544,13 @@ export function buildNormalModePrompt(
 
 | 模块 | 主进程 | 子进程 |
 |------|--------|--------|
-| `core` | 直接访问终端 | IPC 转发 `brief`, `question`, `imgDescribe`, `readPictureCached`, `requestGrant`, `requestExternalPathAccess` |
+| `core` | 直接访问终端 | IPC 转发 `brief`, `question`, `imgDescribe`, `readPictureCached`, `requestGrant`, `requestExternalPathAccess`；`escAware` 由 `ChildCore` 自己实现（监听进程级 abort token），不走 IPC |
 | `todo` | 内存状态 | 相同（独立） |
 | `mail` | 文件邮箱 | 文件邮箱（独立邮箱） |
 | `skill` | 文件系统 | 相同（静默模式 Loader） |
 | `issue` | 直接内存存储（MemoryStore） | IPC 转发所有操作 |
 | `bg` | 直接管理子进程 | 相同（BackgroundTasks，基于 coreModule） |
-| `team` | 管理队友（spawn/remove/await/broadcast） | ChildTeam（受限：mailTo/broadcast/createTeammate 经邮箱建议 lead，printTeam 经 IPC；禁止 getTeammate/listTeammates/awaitTeammate/awaitTeam/removeTeammate/dismissTeam） |
+| `team` | 管理队友（spawn/remove/await/broadcast） | ChildTeam（受限：mailTo 对 lead 直接写邮箱、对其他收件人经 IPC `mail_forward`，createTeammate 经邮箱建议 lead，printTeam 经 IPC，broadcast 抛错；禁止 getTeammate/listTeammates/getTeammateEtaDeadline/awaitTeammates/removeTeammate/dismissTeam） |
 | `wiki` | 直接文件 WAL 访问 | IPC 转发所有操作 |
 | `peer` | PeerManager（跨实例路由） | NoopPeerModule（子进程不运行 peer discovery） |
 

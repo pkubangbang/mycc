@@ -2,7 +2,7 @@
 
 > **Status:** Implemented (code-complete, all tests passing)
 > **Date:** 2026-08-07
-> **Scope:** `src/loop/triologue.ts`, `src/loop/states/llm.ts`, `src/loop/states/tool.ts`, `src/loop/states/hook.ts`, `src/context/teammate-worker.ts`, `src/slashes/compact.ts`
+> **Scope:** `src/loop/triologue.ts`, `src/loop/triologue/compact.ts`, `src/loop/states/llm.ts`, `src/loop/states/hook.ts`, `src/context/teammate-worker.ts`, `src/slashes/compact.ts`
 
 ## 1. Problem
 
@@ -10,19 +10,22 @@ Two issues with the current auto-compact:
 
 ### 1.1 Lost recent focus
 
-`Triologue.runAutoCompact` (in `src/loop/triologue.ts`) minifies ALL messages via `minifyMessages()` (truncating content to 500 chars, args to 200), feeds the lossy text to a fresh `retryChat` (no tools, no prompt cache), and replaces the entire history with `[summary, ack]` (now a 3-message `[summary, brief-call, brief-result]` resume sequence — see §3.2). The agent loses its *recent focus* — actual tool results it just produced, the file it was editing, the decision it was about to make. After compact, the agent must re-orient from the summary alone, often re-reading files or re-running commands it just touched.
+`Triologue.compact()` minifies ALL messages via `minifyMessages()` (truncating content to 500 chars, args to 200), feeds the lossy text to a fresh `retryChat` (no tools, no prompt cache), and replaces the entire history with `[summary, ack]` (now a 3-message `[summary, brief-call, brief-result]` resume sequence — see §3.2). The agent loses its *recent focus* — actual tool results it just produced, the file it was editing, the decision it was about to make. After compact, the agent must re-orient from the summary alone, often re-reading files or re-running commands it just touched.
 
 ### 1.2 Compact can happen anywhere — no tools available
 
-Auto-compact currently fires from three call sites with three different tool-availability contexts:
+Auto-compact has exactly two triggers, and both are consumed at the top of the
+LLM stage, where the tool list is in scope:
 
-| Caller | Location | Tools available? |
+| Trigger | Where it is raised | Where it is consumed |
 |--------|----------|-----------------|
-| Tool state (context overflow) | `src/loop/states/tool.ts` | ❌ No — inside tool execution loop |
-| Hook state (hook-requested) | `src/loop/states/hook.ts` | ❌ No — hooks processed before tool execution |
-| Teammate worker | `src/context/teammate-worker.ts` | ❌ No — inside tool execution loop |
+| Proactive — `triologue.needsCompact()` (a prior tool result pushed the token count over the threshold) | checked directly at the top of the LLM stage | `src/loop/states/llm.ts` |
+| Deferred — a hook requested compaction during HOOK (e.g. compact-on-intent-trap), which sets `chat.deferredCompact = true` | `src/loop/states/hook.ts` | the same check at the top of the LLM stage |
 
-Because compact can fire mid-tool-execution, the `toolsProvider` callback needed for a cache-friendly `forkChat` would have to be wired into the Triologue constructor — an awkward indirection. Worse, even with a callback, the fork would fork from `getMessages()` which may not be the exact prefix the *next* LLM call will use (tools may have changed via hot-reload, scope may differ).
+The teammate worker runs the same proactive check before its own `retryChat`
+(`src/context/teammate-worker.ts`), with `tools` already computed.
+
+Firing compact mid-tool-execution would force the `toolsProvider` callback needed for a cache-friendly `forkChat` into the Triologue constructor — an awkward indirection. Worse, even with a callback, the fork would fork from `getMessages()` which may not be the exact prefix the *next* LLM call will use (tools may have changed via hot-reload, scope may differ).
 
 ## 2. Solution
 
@@ -164,6 +167,11 @@ async compact(focus?: string, signal?: AbortSignal, tools?: Tool[]): Promise<voi
 
 `tools` flows through to `runAutoCompact`, which uses it for the focus `forkChat`. When `tools` is omitted or empty, the focus call is skipped (fallback to summary-only).
 
+`runAutoCompact` itself lives in `src/loop/triologue/compact.ts`, not in the
+facade: `compact()` builds a `CompactDeps` adapter over its own state and
+delegates (imported as `doRunAutoCompact`), then installs the result and bumps
+`compactionEpoch` on the compaction chain.
+
 ### 4.2 `TriologueOptions` — no changes
 
 No `toolsProvider` field needed. Tools are passed per-call, not wired at construction.
@@ -174,20 +182,21 @@ Unlike the previous design, there are **zero changes** to `agent-repl.ts` or `te
 
 ## 5. File Changes
 
-### 5.1 `src/loop/triologue.ts` — core change
+### 5.1 `src/loop/triologue.ts` + `src/loop/triologue/compact.ts` — core change
 
-**Imports**: Add `forkChat` to the chat-provider import; add `Tool` to the types import.
-
-**`compact()` method** (in `src/loop/triologue.ts`): Add `tools?: Tool[]` parameter, pass through to `runAutoCompact`:
+**`compact()`** (facade, `src/loop/triologue.ts`): takes `tools?: Tool[]` and a `domains` list, and passes both through to `runAutoCompact` on the compaction chain:
 ```ts
-async compact(focus?: string, signal?: AbortSignal, tools?: Tool[]): Promise<void> {
-  const compacted = await this.runAutoCompact(focus, signal, tools);
-  this.messages = compacted;
-  // ... rest unchanged
+async compact(focus?, signal?, tools?: Tool[], domains: Array<{ domain_name: string; description?: string }> = []): Promise<void> {
+  const run = async () => {
+    const compacted = await doRunAutoCompact({ /* CompactDeps adapter */ }, focus, signal, tools);
+    this.installCompacted(compacted);
+    this.compactionEpoch++;
+  };
+  await this.enqueueCompaction(run);
 }
 ```
 
-**`runAutoCompact()` method** (in `src/loop/triologue.ts`): Add `tools?: Tool[]` parameter. After the transcript save + wiki domains (unchanged), restructure the LLM call section:
+**`runAutoCompact()`** (compaction layer, `src/loop/triologue/compact.ts`): owns the summarization and the focus `forkChat`. It takes a `tools?: Tool[]` parameter; after the transcript save + wiki domains (unchanged), the LLM call section is:
 
 ```
 1-5. Save transcript, get wiki domains, build summary prompt  # unchanged
@@ -201,37 +210,26 @@ async compact(focus?: string, signal?: AbortSignal, tools?: Tool[]): Promise<voi
 
 ### 5.2 `src/loop/states/llm.ts` — compact relocation (lead)
 
-Insert compact check at the top of `handleLlm`, before the system prompt is built:
+The check sits at the top of `handleLlm`, before the system prompt is built, and handles both triggers in one block:
 
 ```ts
-export async function handleLlm(env, turn, pass): Promise<HandlerResult> {
+export async function handleLlm(env, turn, chat): Promise<HandlerResult> {
   const { triologue, ctx, scope } = env;
 
-  // ── NEW: Auto-compact at the top of LLM stage ──
-  // Tools are computed here (already a local variable below), and
-  // triologue.getMessages() is the exact cache prefix the next LLM call
-  // will use — so a forkChat inside compact() is a guaranteed cache hit.
-  if (triologue.needsCompact()) {
+  if (triologue.needsCompact() || chat.deferredCompact) {
     const compactTools = loader.getToolsForScope(scope);
-    ctx.core.brief('info', 'autoCompact', 'Context threshold exceeded, compacting...');
-    await triologue.compact(turn.lastUserQuery || undefined, undefined, compactTools);
-    // Reset stat counts — old context is summarized away
+    const reason = chat.deferredCompact
+      ? 'Compacting context (hook-deferred)...'
+      : 'Context threshold exceeded, compacting...';
+    ctx.core.brief('info', 'autoCompact', reason);
+    loopEvents.emit('compact_triggered', { reason: chat.deferredCompact ? 'deferred' : 'proactive' });
+    await triologue.compact(turn.lastUserQuery || undefined, undefined, compactTools, await ctx.wiki.listDomains());
+    chat.deferredCompact = false;
+    // Reset stat counts — old context is summarized away.
     ctx.core.resetConfusionIndex();
     env.requestEmbeddingTracker.clear();
-    env.sequence.clear();
-    env.crossroadOccurred = false;
-  }
-
-  // ── Handle hook-deferred compact ──
-  // If the HOOK state set a compact-requested flag (compact-on-intent-trap),
-  // the compact is deferred to here (LLM stage) where tools are available.
-  if (pass.deferredCompact) {
-    pass.deferredCompact = false;
-    const compactTools = loader.getToolsForScope(scope);
-    ctx.core.brief('info', 'compact', 'Compacting context (hook-deferred)...');
-    await triologue.compact(turn.lastUserQuery || undefined, undefined, compactTools);
-    ctx.core.resetConfusionIndex();
-    env.sequence.clear();
+    env.sequence.compactReset();
+    env.hookExecutor.resetTurn();
     env.crossroadOccurred = false;
   }
 
@@ -267,19 +265,18 @@ if (hookResult.compactRequested) {
 // AFTER
 if (hookResult.compactRequested) {
   // Defer compact to the LLM stage where tools are available for cache-friendly forkChat.
-  // Set a flag on pass; llm.ts checks it at the top of the next LLM entry.
-  pass.deferredCompact = true;
+  // Set a flag on the pass data; llm.ts checks it at the top of the next LLM entry.
+  chat.deferredCompact = true;
   // Still reset stat counts — the confusion that triggered the compact is stale
   env.ctx.core.resetConfusionIndex();
-  env.sequence.clear();
   env.crossroadOccurred = false;
   return AgentState.COLLECT;
 }
 ```
 
-**Add `deferredCompact` to `PassData`** in `src/loop/state-machine.ts`:
+**Add `deferredCompact` to `ChatData`** (the pass-scoped struct) in `src/loop/state-machine.ts`:
 ```ts
-export interface PassData {
+export interface ChatData {
   // ... existing fields ...
   /** Set by HOOK when a hook requests compact; consumed and cleared by LLM stage */
   deferredCompact: boolean;
@@ -352,7 +349,7 @@ COLLECT → LLM → HOOK → TOOL               COLLECT → LLM ─────�
 BEFORE                                    AFTER
 ──────────────────────                    ──────────────────────
 HOOK: compactRequested?                   HOOK: compactRequested?
-  → compact() immediately                   → set pass.deferredCompact = true
+  → compact() immediately                   → set chat.deferredCompact = true
   → COLLECT                                 → COLLECT
                                            COLLECT → LLM
                                                      │ deferredCompact?
@@ -406,7 +403,7 @@ Because the compact check moved to the **top** of `handleLlm` (before the existi
 - `src/tests/loop/states/llm-crossroad-cooldown.test.ts`
 - `src/tests/loop/states/llm-esc-midcall.test.ts`
 
-**Fix:** added `needsCompact = vi.fn(() => false);` to each `TriologueStub` (after the last method, `getMessages`). The stub returns `false` so the compact branch is skipped in these tests (they test ESC/crossroad behavior, not compaction). The shared `createPassData()` factory in `src/tests/loop/esc-test-helpers.ts` was also updated with `deferredCompact: false`.
+**Fix:** added `needsCompact = vi.fn(() => false);` to each `TriologueStub` (after the last method, `getMessages`). The stub returns `false` so the compact branch is skipped in these tests (they test ESC/crossroad behavior, not compaction). The shared `createChatData()` factory in `src/tests/loop/esc-test-helpers.ts` was also updated with `deferredCompact: false`.
 
 ### 9.2 Verification result
 
@@ -425,6 +422,6 @@ Because the compact check moved to the **top** of `handleLlm` (before the existi
   - Assert `compact` is called with tools before `retryChat`.
   - Assert stat counts are reset.
 - **Hook-deferred test** — `handleHook` with `compactRequested`:
-  - Assert `pass.deferredCompact` is set to true.
+  - Assert `chat.deferredCompact` is set to true.
   - Assert `compact` is NOT called in hook.ts.
   - Assert `handleLlm` calls `compact` when `deferredCompact` is true.

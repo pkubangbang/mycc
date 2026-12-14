@@ -111,8 +111,15 @@ interface Skill {
   content: string;     // Full skill content (markdown)
   when?: string;       // Natural language hook condition (optional)
   sourceFile?: string; // Source file path (format: "layer:path")
+  service?: boolean;   // Declares the skill runnable as a daemon via `--daemon <name>`
+  service_cron?: string; // Cron expression for scheduled self-nudge mail (daemon only)
 }
 ```
+
+`service: true` marks the skill as a daemon entry point. Adding `service_cron`
+(e.g. `0/10 * * * *`) makes the daemon send itself a nudge mail on that
+schedule; `service: true` without a cron keeps a passive daemon that only
+wakes on an external `mail_to`.
 
 ### Jargon keywords (`word*`)
 

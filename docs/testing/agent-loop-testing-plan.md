@@ -1,8 +1,8 @@
 # Agent-Loop Testing Plan
 
-> **Goal**: Enhance agent-loop observability, build a maintainable mock harness, and exhaustively test all state transition paths for streak x=1,2,3 using a parametric test generator.
+> **Goal**: Enhance agent-loop observability and cover every state transition path of the loop, grouped by the state module that owns the transition.
 >
-> **Status:** Mostly implemented. Shipped: `src/loop/loop-events.ts` (12 event types), `src/tests/loop/{loop-events-helper,mock-harness,console-capture,path-generator}.ts`, `src/tests/loop/states/paths-x1.test.ts`, and `src/tests/loop/states/hang-detection.test.ts`. The generator (`pathGenerator`) enumerates all 53 paths for x=1,2,3. **Deviation from plan:** the dedicated `paths-x2.test.ts` / `paths-x3.test.ts` files were not created — x=2/x=3 path coverage lives in `hang-detection.test.ts` (which seeds from `pathGenerator.x2()/x3()`), so the "one test file per streak" breakdown below is historical design, not the shipped layout.
+> **Status:** Implemented. Shipped: `src/loop/loop-events.ts` (15 event types), `src/tests/loop/loop-events-helper.ts`, `src/tests/loop/console-capture.ts`, `src/tests/loop/esc-test-helpers.ts`, and the per-state suites under `src/tests/loop/states/` (31 `*.test.ts` files named after their module: `collect-*`, `llm-*`, `stop-*`, `hook-*`, `prompt-*`, `tool-esc`, `esc-*`, `await-steering-reentry`).
 
 ---
 
@@ -10,7 +10,7 @@
 
 The agent-loop uses an explicit state machine (`src/loop/state-machine.ts`) with 8 states: PROMPT, SLASH, COLLECT, LLM, HOOK, TOOL, STOP, AWAIT. Three data tiers (MachineEnv, TurnVars, PassData) manage state lifetime. The LLM call surface is `retryChat()` / `forkChat()` in `src/engine/chat-provider.ts`.
 
-Existing tests (13 files in `src/tests/loop/states/`) focus on ESC scenarios. The test infrastructure (vitest, `mock-context.ts`, `esc-test-helpers.ts`) is solid but lacks structured observability, a centralized mock layer, and systematic path coverage.
+The suites in `src/tests/loop/states/` are grouped by state module rather than by enumerated path: `collect-*` (hint round, keyword discovery, skill scoring, transient retry), `llm-*` (ESC precheck/midcall/crossroad, crossroad cooldown, empty tool role), `hook-*` (brief batching, conclusion defer, crossroad merge, deferred feedback, plan scope), `stop-*` (prevent-stop arming matrix, steering surface, team event poll, conclusion gaps, ESC + steering), `prompt-*` (autofly engagement, upload rollback), plus `tool-esc`, `esc-full-loop`, `esc-wrap-up-lifecycle` and `await-steering-reentry`. Shared infrastructure: vite-plus test runner, `src/tests/test-utils/mock-context.ts`, `src/tests/loop/esc-test-helpers.ts` (TurnVars / ChatData / response / tool-call factories and a wired `MachineEnv`), `src/tests/loop/loop-events-helper.ts` and `src/tests/loop/console-capture.ts`.
 
 ---
 
@@ -44,7 +44,7 @@ Each LLM call enters `LLM → HOOK`. From HOOK (and from LLM/TOOL/COLLECT), the 
 
 ### Counting Formula
 
-A path of streak x consists of:
+The formula below counts the *symbol sequences* of the design; the shipped suites cover the same transitions grouped by module. A path of streak x consists of:
 - **(x−1) bridges** — each independently chosen from {T, H, W} → 3 choices each
 - **1 exit** — chosen from {E, X, P, S} → 4 choices (CE is a zero-LLM exit, only counts for x=1 as an independent path)
 
@@ -55,8 +55,6 @@ A path of streak x consists of:
 M(1) = 4 (exits E,X,P,S) + 1 (CE) = 5
 M(2) = 3 (bridge) × 4 (exit)     = 12
 M(3) = 3² (bridges) × 4 (exit)   = 36
-
-Total = 5 + 12 + 36 = 53  (well under 100)
 ```
 
 ### Complete Path Enumeration
@@ -94,7 +92,7 @@ Total = 5 + 12 + 36 = 53  (well under 100)
 
 #### x=3: 36 paths (2 bridges + 1 exit)
 
-Each of the 9 bridge combinations (TT, TH, TW, HT, HH, HW, WT, WH, WW) × 4 exits = 36 paths. The full table is mechanically generated — see the parametric generator below.
+Each of the 9 bridge combinations (TT, TH, TW, HT, HH, HW, WT, WH, WW) × 4 exits = 36 combinations. They are covered implicitly: each bridge and each exit is exercised by the suite that owns the transition (the `hook-*`, `llm-*`, `stop-*`, `tool-esc` and `collect-*` files), so a specific two-bridge sequence needs no dedicated file.
 
 ### How x≥4 Decomposes
 
@@ -112,14 +110,14 @@ No structured event log exists. State transitions, tool execution results, hook 
 
 Create a lightweight **LoopEventEmitter** — a no-op singleton when no listeners are attached (zero production overhead). Tests subscribe to collect assertions.
 
-### Files to Create
+### Files
 
 | File | Purpose |
 |------|---------|
-| `src/loop/loop-events.ts` | **LoopEventEmitter** singleton. Shipped events: `state_transition`, `llm_call`, `llm_empty`, `tool_executed`, `tool_error`, `hook_result`, `compact_triggered`, `confusion_score`, `triologue_event`, `esc_interrupt`, plus `brief_message` and `serve_state`. Exports `loopEvents`, `LOOP_EVENT_TYPES`, `LoopEventType`, `TraceEntry`. |
+| `src/loop/loop-events.ts` | **LoopEventEmitter** singleton. `LOOP_EVENT_TYPES` holds 15 types: `state_transition`, `llm_call`, `llm_empty`, `tool_executed`, `tool_error`, `hook_result`, `compact_triggered`, `confusion_score`, `triologue_event`, `esc_interrupt`, `brief_message`, `serve_state`, `crossroad_skipped`, `crossroad_fired`, `crossroad_merged`. Exports `loopEvents`, `LOOP_EVENT_TYPES`, `LoopEventType`, `TraceEntry`. |
 | `src/tests/loop/loop-events-helper.ts` | `captureLoopEvents()` → `{ trace, cleanup }`. `getStateSequence(trace)` → `AgentState[]`. |
 
-### Files to Modify (instrumentation)
+### Instrumentation points
 
 | File | Instrumentation |
 |------|-----------------|
@@ -132,303 +130,81 @@ Create a lightweight **LoopEventEmitter** — a no-op singleton when no listener
 
 ### Acceptance Criteria
 
-- [ ] Emitter is silent when no listeners attached (no production impact)
-- [ ] `state_transition` events capture full state sequence
-- [ ] `tool_executed` / `tool_error` events capture tool outcomes
-- [ ] `compact_triggered` fires on auto-compact
-- [ ] All existing tests pass
-- [ ] `pnpm typecheck` passes
+- [x] Emitter is silent when no listeners attached (no production impact)
+- [x] `state_transition` events capture the full state sequence
+- [x] `tool_executed` / `tool_error` events capture tool outcomes
+- [x] `compact_triggered` fires on auto-compact
+- [x] All tests pass
+- [x] `pnpm typecheck` passes
 
 ---
 
-## Workstream 2: Centralized Mock Harness + Console Capture
+## Workstream 2: Shared Test Fixtures + Console Capture
 
 ### Problem
 
-Every test file has 10+ `vi.mock()` blocks with hardcoded paths. Any import path refactor breaks them all. LLM responses are hand-assembled per test. No console output capture.
+Every test file repeats `vi.mock()` blocks with hardcoded paths — any import path refactor breaks them all. LLM responses are hand-assembled per test, and console output is not capturable.
 
 ### Design
 
-**MockHarness** centralizes all `vi.mock` setup into one file. LLM responses and tool results are driven by a **path descriptor** (the bridge/exit symbol sequence) rather than hand-written per test. **ConsoleCapture** intercepts console output.
+Shared factories plus a console interceptor. `src/tests/loop/esc-test-helpers.ts` owns the fixtures: `createTurnVars()`, `createChatData()`, `createMockChatResponse()`, `createMockToolCall()`, `createMockHookResult()`, and a wired `MachineEnv` whose dependencies are mocked. Test files install their own `vi.mock()` blocks (for `agent-io.js`, `ollama.js`, `chat-provider.js`) because the mock registry is per-module-graph and cannot be centralized without leaking state between suites. `ConsoleCapture` intercepts console output.
 
-### Files to Create
+### Files
 
 | File | Purpose |
 |------|---------|
-| `src/tests/loop/mock-harness.ts` | **MockHarness** — centralizes ALL vi.mock for agent-loop tests. One `install()` call replaces 10+ scattered mock blocks. Driven by a `PathDescriptor` (bridge/exit symbols) that auto-generates the correct LLM response sequence. |
-| `src/tests/loop/console-capture.ts` | **ConsoleCapture** — `start()/stop()/getOutput()/filter()`. Intercepts `console.log/warn/error`. |
-
-### MockHarness Core Design
-
-```typescript
-// src/tests/loop/mock-harness.ts
-
-/** A bridge or exit symbol from the topological alphabet */
-export type Symbol = 'T' | 'H' | 'W' | 'E' | 'X' | 'P' | 'S' | 'CE';
-
-/** Describes a path by its symbol sequence, e.g. ['T', 'S'] = x=2 tool-then-stop */
-export interface PathDescriptor {
-  symbols: Symbol[];       // e.g. ['T', 'S'] for x=2
-  userQuery?: string;      // initial user input
-  toolResults?: string[];  // outputs for T bridges (defaults to 'ok')
-}
-
-export class MockHarness {
-  constructor(private desc: PathDescriptor) {}
-
-  install(): void {
-    // ALL vi.mock blocks centralized here — test files have ZERO vi.mock
-    vi.mock('../../../engine/chat-provider.js', () => ({
-      retryChat: vi.fn(async () => this.nextLlmResponse()),
-      forkChat: vi.fn(async () => ({ message: { role: 'assistant', content: 'fork' }, done: true })),
-      MODEL: 'test-model',
-    }));
-    vi.mock('../../../loop/agent-io.js', () => { /* ... */ });
-    vi.mock('../../../loop/esc-wrap-up.js', () => ({ /* ... */ }));
-    vi.mock('../../../loop/crossroad.js', () => ({ /* ... */ }));
-    vi.mock('../../../engine/chat-helpers.js', () => ({ /* ... */ }));
-    vi.mock('../../../loop/agent-prompts.js', () => ({ /* ... */ }));
-    vi.mock('../../../context/shared/loader.js', () => ({
-      loader: {
-        getToolsForScope: vi.fn(() => [{ function: { name: 'bash' } }]),
-        execute: vi.fn(async () => this.nextToolResult()),
-      },
-    }));
-    vi.mock('../../../loop/triologue.js', () => { /* ... */ });
-    vi.mock('../../../loop/state-machine.js', () => ({ /* ... */ }));
-  }
-
-  /** Generate the correct LLM response for the current symbol */
-  private nextLlmResponse(): unknown {
-    const sym = this.consumeSymbol();
-    // Bridges (T,H,W): LLM produces tool calls (T) or triggers hook-block (H) or no-tools (W)
-    // Exits (E,X,P,S): E=ESC during LLM, X/P/S=LLM succeeds then exit fires downstream
-    switch (sym) {
-      case 'T': return createMockChatResponse({ toolCalls: [createMockToolCall('bash')] });
-      case 'H': return createMockChatResponse({ toolCalls: [createMockToolCall('recap')] }); // triggers HOOK→COLLECT
-      case 'W': return createMockChatResponse({ content: 'text only' }); // no tools → STOP awaits → COLLECT
-      case 'E': throw new Error('ESC'); // simulates ESC during LLM
-      case 'X': return createMockChatResponse({ content: 'text' }); // HOOK catch will fire
-      case 'P': return createMockChatResponse({ toolCalls: [createMockToolCall('bash')] }); // TOOL ESC fires
-      case 'S': return createMockChatResponse({ content: 'final answer' }); // no tools → STOP → PROMPT
-      default:  return createMockChatResponse({ content: 'ok' });
-    }
-  }
-}
-```
+| `src/tests/loop/esc-test-helpers.ts` | Factories for `TurnVars`, `ChatData`, `ChatResponse`, `ToolCall`, `HookResult`, and a fully-wired `MachineEnv`. A test file imports `Triologue` itself after installing its `vi.mock()` blocks. |
+| `src/tests/loop/console-capture.ts` | `ConsoleCapture` — `start()/stop()/getOutput()/filter()`. Intercepts `console.log/warn/error` and restores the originals on `stop()`. |
+| `src/tests/loop/loop-events-helper.ts` | `captureLoopEvents()` → `{ trace, cleanup }`; `getStateSequence(trace)` → `AgentState[]`. |
 
 ### Acceptance Criteria
 
-- [ ] `MockHarness.install()` replaces all scattered vi.mock blocks
-- [ ] `PathDescriptor` drives LLM response generation from symbol sequence
-- [ ] Test files contain ZERO `vi.mock()` calls
-- [ ] `ConsoleCapture` captures console.log/warn/error
-- [ ] `ConsoleCapture.stop()` fully restores originals
-- [ ] All existing tests pass
-- [ ] `pnpm typecheck` passes
+- [x] Fixtures cover every `MachineEnv` dependency, so a suite builds a runnable env in a few lines
+- [x] `ConsoleCapture.stop()` fully restores the originals
+- [x] `getStateSequence()` turns a trace into the ordered `AgentState` list
+- [x] `pnpm typecheck` passes
 
 ---
 
-## Workstream 3: Parametric Path Test Generator
+## Workstream 3: State-Module Test Suites
 
 ### Problem
 
-53 paths is too many to hand-write individual tests. But the paths are mechanically generated from the bridge/exit alphabet — a **parametric test generator** can produce all 53 tests from a compact specification.
+Hand-writing one test per enumerated transition path does not survive refactoring: a renamed state handler invalidates dozens of files that encode a symbol sequence rather than a behaviour.
 
 ### Design
 
-A single `path-generator.ts` enumerates all valid symbol sequences for x=1,2,3, and a data-driven `it.each()` block runs one test per path. Each test:
-1. Creates a `MockHarness` from the path's `PathDescriptor`
-2. Drives the state handlers through the path
-3. Asserts the `state_transition` event trace matches the expected sequence
-4. Verifies `ConsoleCapture` output where applicable
+Coverage is organized by the state module that owns the transition. Each suite drives the real handler with the shared fixtures and asserts on behaviour (state returned, events emitted, console output), not on an enumerated path id. Shared helpers live next to the suites: `stop-test-helpers.ts` and `collect-helpers.test.ts` provide per-module fixtures.
 
-### Files to Create (as shipped)
+### Shipped layout (`src/tests/loop/states/`)
 
-| File | Status |
+| Area | Suites |
 |------|--------|
-| `src/tests/loop/path-generator.ts` | Shipped. Enumerates all 53 paths as `PathSpec[]` (`{ id, x, symbols, expectedStates, description }`). Exports `pathGenerator.x1()/x2()/x3()/all()` and `expandStates()`. |
-| `src/tests/loop/states/paths-x1.test.ts` | Shipped. Data-driven tests for all 5 x=1 paths. |
-| `src/tests/loop/states/paths-x2.test.ts` | **Not shipped.** x=2 coverage folded into `hang-detection.test.ts`. |
-| `src/tests/loop/states/paths-x3.test.ts` | **Not shipped.** x=3 coverage folded into `hang-detection.test.ts`. |
-
-### path-generator.ts Design
-
-```typescript
-// src/tests/loop/path-generator.ts
-
-import type { Symbol } from '../mock-harness.js';
-import { AgentState } from '../../../loop/state-machine.js';
-
-export interface PathSpec {
-  id: string;           // e.g. "x2-T-S"
-  x: number;            // streak length
-  symbols: Symbol[];    // e.g. ['T', 'S']
-  expectedStates: AgentState[];  // full state sequence
-  description: string;
-}
-
-const BRIDGES: Symbol[] = ['T', 'H', 'W'];
-const EXITS: Symbol[] = ['E', 'X', 'P', 'S'];
-
-/** Expand symbols into the full state sequence */
-function expandStates(symbols: Symbol[]): AgentState[] {
-  const states: AgentState[] = [AgentState.PROMPT, AgentState.COLLECT];
-  for (let i = 0; i < symbols.length; i++) {
-    const sym = symbols[i];
-    const isLast = i === symbols.length - 1;
-    // LLM always runs (except CE which exits before LLM)
-    if (sym === 'CE') {
-      states.push(AgentState.PROMPT);
-      return states;
-    }
-    states.push(AgentState.LLM, AgentState.HOOK);
-    if (isLast) {
-      // Exit symbol
-      switch (sym) {
-        case 'E': states.push(AgentState.PROMPT); break;
-        case 'X': states.push(AgentState.PROMPT); break;
-        case 'P': states.push(AgentState.TOOL, AgentState.PROMPT); break;
-        case 'S': states.push(AgentState.STOP, AgentState.PROMPT); break;
-      }
-    } else {
-      // Bridge symbol
-      switch (sym) {
-        case 'T': states.push(AgentState.TOOL, AgentState.COLLECT); break;
-        case 'H': states.push(AgentState.COLLECT); break;
-        case 'W': states.push(AgentState.STOP, AgentState.COLLECT); break;
-      }
-    }
-  }
-  return states;
-}
-
-/** Generate all paths for streak x */
-function generatePaths(x: number): PathSpec[] {
-  const paths: PathSpec[] = [];
-  if (x === 1) {
-    // CE: zero-LLM exit
-    paths.push({ id: 'x1-CE', x: 1, symbols: ['CE'],
-      expectedStates: expandStates(['CE']), description: 'COLLECT→PROMPT (ESC/error in COLLECT)' });
-    // Single exit after 1 LLM call
-    for (const exit of EXITS) {
-      paths.push({ id: `x1-${exit}`, x: 1, symbols: [exit],
-        expectedStates: expandStates([exit]), description: `Exit ${exit} after 1 LLM` });
-    }
-  } else {
-    // (x-1) bridges + 1 exit
-    const bridgeCombos = cartesian(BRIDGES, x - 1);
-    for (const bridges of bridgeCombos) {
-      for (const exit of EXITS) {
-        const symbols = [...bridges, exit];
-        paths.push({
-          id: `x${x}-${bridges.join('')}-${exit}`,
-          x, symbols,
-          expectedStates: expandStates(symbols),
-          description: `Bridges ${bridges.join('')} then exit ${exit}`,
-        });
-      }
-    }
-  }
-  return paths;
-}
-
-function cartesian<T>(items: T[], n: number): T[][] {
-  if (n === 0) return [[]];
-  const sub = cartesian(items, n - 1);
-  return sub.flatMap(s => items.map(i => [...s, i]));
-}
-
-export const pathGenerator = {
-  x1: () => generatePaths(1),  // 5 paths
-  x2: () => generatePaths(2),  // 12 paths
-  x3: () => generatePaths(3),  // 36 paths
-  all: () => [...generatePaths(1), ...generatePaths(2), ...generatePaths(3)],  // 53 paths
-};
-```
-
-### Test File Pattern (paths-x1.test.ts)
-
-```typescript
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { pathGenerator, type PathSpec } from '../path-generator.js';
-import { MockHarness } from '../mock-harness.js';
-import { captureLoopEvents, getStateSequence } from '../loop-events-helper.js';
-import { ConsoleCapture } from '../console-capture.js';
-
-describe.each(pathGenerator.x1())('x=1 path: $id', (spec: PathSpec) => {
-  let consoleCap: ConsoleCapture;
-  let eventCap: ReturnType<typeof captureLoopEvents>;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    consoleCap = new ConsoleCapture();
-    consoleCap.start();
-    eventCap = captureLoopEvents();
-  });
-
-  afterEach(() => {
-    consoleCap.stop();
-    eventCap.cleanup();
-  });
-
-  it(`should match expected state sequence for ${spec.description}`, async () => {
-    const harness = new MockHarness({ symbols: spec.symbols, userQuery: 'test' });
-    harness.install();
-
-    // Dynamically import after mock install
-    const { drivePath } = await import('../path-generator.js');
-    await drivePath(spec, harness);
-
-    // Assert state transition trace
-    const actualStates = getStateSequence(eventCap.trace);
-    expect(actualStates).toEqual(spec.expectedStates);
-  });
-});
-```
+| COLLECT | `collect-esc-hint`, `collect-helpers`, `collect-keyword-discovery`, `collect-keyword-integration`, `collect-repeated`, `collect-skill-scoring`, `collect-transient-retry` |
+| LLM | `llm-esc-precheck`, `llm-esc-midcall`, `llm-esc-crossroad`, `llm-esc`, `llm-crossroad-cooldown`, `llm-empty-tool-role` |
+| HOOK | `hook-brief-batching`, `hook-conclusion-defer`, `hook-crossroad-merge`, `hook-deferred-feedback`, `hook-plan-scope` |
+| STOP | `stop-prevent-stop`, `stop-prevent-stop-arming-matrix`, `stop-esc`, `stop-esc-and-steering`, `stop-steering-surface`, `stop-team-event-poll`, `stop-conclusion-gaps`, `stop-test-helpers` |
+| PROMPT | `prompt-autofly`, `prompt-upload-rollback` |
+| TOOL + end-to-end ESC | `tool-esc`, `esc-full-loop`, `esc-wrap-up-lifecycle`, `await-steering-reentry` |
 
 ### Acceptance Criteria
 
-- [ ] `pathGenerator.x1()` returns exactly 5 paths
-- [ ] `pathGenerator.x2()` returns exactly 12 paths
-- [ ] `pathGenerator.x3()` returns exactly 36 paths
-- [ ] `pathGenerator.all()` returns exactly 53 paths
-- [ ] Each path's `expectedStates` is mechanically derived from `symbols`
-- [ ] Every test passes: actual state trace === expected state trace
-- [ ] `drivePath()` correctly simulates each bridge/exit symbol
-- [ ] All test files under 300 lines
-- [ ] `pnpm test` passes
-- [ ] `pnpm typecheck` passes
+- [x] Every state handler has at least one suite asserting the state it returns
+- [x] ESC is covered at each interruptible stage (COLLECT hint round, LLM precheck/midcall, HOOK crossroad, TOOL, STOP, wrap-up lifecycle)
+- [x] Loop-level events are asserted through `captureLoopEvents()` rather than by spying on internals
+- [x] `pnpm test` passes
 
 ---
 
-## Team Structure (Divide-and-Conquer / Wheel)
+## Workstream Ownership
 
-```
-     observability
-          |
-harness — LEAD — scenarios
-```
+| Workstream | Owns |
+|------------|------|
+| WS1 — observability | `src/loop/loop-events.ts` plus the emit calls in the state handlers |
+| WS2 — fixtures | `src/tests/loop/esc-test-helpers.ts`, `console-capture.ts`, `loop-events-helper.ts` |
+| WS3 — suites | every `*.test.ts` under `src/tests/loop/states/` |
 
-- **LEAD** (me): Create issues, spawn teammates, relay context, integrate, verify.
-- **observability**: WS1 — LoopEventEmitter + instrumentation.
-- **harness**: WS2 — MockHarness + ConsoleCapture.
-- **scenarios**: WS3 — path-generator + data-driven tests. **Blocked by WS1 + WS2.**
-
-### Dependencies
-
-```
-WS1 (observability) ──┐
-                       ├──► WS3 (scenarios)
-WS2 (harness) ────────┘
-```
-
-### Execution Order
-
-1. Create 3 issues (WS3 blockedBy WS1 + WS2).
-2. Spawn `observability` and `harness` in parallel.
-3. When WS1 + WS2 complete, spawn `scenarios`.
-4. Integrate, run full test suite, verify all 53 paths pass.
+WS3 depends on both: a suite asserts the events WS1 emits and builds its env from WS2's factories.
 
 ---
 
@@ -439,7 +215,7 @@ WS2 (harness) ────────┘
 | `src/loop/state-machine.ts` | State machine runner — instrument for state_transition |
 | `src/loop/states/*.ts` | 8 state handlers — instrument for specific events |
 | `src/loop/triologue.ts` | Message management — instrument for compact/misorder |
-| `src/engine/chat-provider.ts` | LLM facade — mock target for MockHarness |
-| `src/tests/loop/esc-test-helpers.ts` | Existing helpers — reused by MockHarness |
-| `src/tests/test-utils/mock-context.ts` | AgentContext mocks — used by MockHarness |
+| `src/engine/chat-provider.ts` | LLM facade — the mock target for `retryChat()` / `forkChat()` |
+| `src/tests/loop/esc-test-helpers.ts` | TurnVars / ChatData / response / tool-call factories + a wired `MachineEnv` |
+| `src/tests/test-utils/mock-context.ts` | AgentContext mocks — used by every suite |
 | `src/tests/test-utils/TESTING_STANDARDS.md` | Testing conventions |

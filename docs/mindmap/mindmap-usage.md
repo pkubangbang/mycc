@@ -251,7 +251,7 @@ These are **separate concerns** with different purposes:
 | **Storage** | LanceDB (vector database) | JSON file + JSONL patches |
 | **Query** | Semantic search (similarity) | Path traversal |
 | **Scope** | Project-level, shared | Process-level, isolated |
-| **Tools** | wiki_put, wiki_get, wiki_prepare | get_node |
+| **Tools** | wiki_put, wiki_get, wiki_prepare | recall |
 | **Commands** | /wiki | /mindmap |
 
 ### When to Use Which?

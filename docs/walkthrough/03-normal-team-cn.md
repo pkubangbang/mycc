@@ -58,7 +58,7 @@ tm_create({
 每个队友运行自己的**自主代理循环**，带有：
 - **ChildContext**：受限版本的 AgentContext，写操作通过 IPC 发送到父进程
 - **silentLoader**：抑制非关键警告的 Loader 实例
-- **子作用域工具**：工具子集（没有 `tm_create`、`tm_remove`、`tm_await`、`broadcast`、`order`、`hand_over`、`plan_on/off`）
+- **子作用域工具**：工具子集（没有 `tm_create`、`tm_remove`、`tm_await`、`broadcast`、`hand_over`、`plan_on/off`）
 
 ---
 
@@ -103,7 +103,6 @@ tm_create({
 队友不能：
 - 生成自己的队友（`tm_create`、`tm_remove`、`tm_await`）
 - 向团队广播（`broadcast`）
-- 使用 `order`（组合 mail_to + await）
 - 打开交互式终端（`hand_over`）
 - 切换模式（`plan_on`、`plan_off`）
 
@@ -254,33 +253,43 @@ broadcast({
 })
 ```
 
-### order——同步任务分配
+### 同步任务分配
 
-`order` 工具将 `mail_to` + `tm_await` 组合为单个调用：
+派发任务并等待它是两个工具：`mail_to` 然后 `tm_await`：
 
 ```typescript
-order({
+mail_to({
   name: "extractor",
   title: "修复这个特定文件",
-  content: "编辑 src/math/fib.ts 添加错误处理..."
+  content: "编辑 src/math/fib.ts 添加错误处理...",
+  eta: 300
 })
-// 阻塞直到 extractor 完成
+// ……之后，当领导确实需要结果才能继续时：
+tm_await({ name: "extractor" })
+// 阻塞直到 extractor 完成（或其它被等待的事件触发）
 ```
 
-这在领导需要在继续之前完成特定任务时很有用。
+两者分开是刻意的：领导只在真正需要结果时才阻塞，而队友用 `mail_to(eta=…)` 声明的预算正是之后那次等待所遵循的。
 
 ---
 
 ## 第六幕：监控和等待
 
-### 两阶段等待
+### 等待语义
 
-当领导调用 `tm_await()` 时，系统进入**两阶段等待**：
+`tm_await()` 是 `TeamManager.awaitTeammates()` 的薄封装。不传 `name` 时作用于**所有**队友，每秒重检一次，直到出现以下受支持的结果之一：
 
-1. **阶段 1**（working → idle）：等待所有工作中的队友完成当前任务。当队友转换到空闲时，订阅者被通知。
-2. **阶段 2**（idle → shutdown）：等待空闲队友关闭。这发生在他们没有更多工作要做时。
+| 结果 | 条件 |
+|------|------|
+| `esc` | 用户按下了 ESC（被忽略模式） |
+| `holding` | 有队友提出了等待答复的问题 |
+| `failed` | 有队友崩溃且已无队友在 working |
+| `all done` | 没有队友处于 `working` 状态 |
+| `mail` | 领导的邮箱来了新邮件 |
+| `steering` | 有 WebUI 转向留言在排队 |
+| `timeout` | 等待上限已过而仍有队友在工作 |
 
-每个阶段都有可配置的超时。如果队友超过其 ETA，领导会被通知。
+传入 `name` 会把上述每项检查收窄到该队友。等待上限由工具而非管理器决定：显式 `timeout` 是硬上限；省略时则遵循队友用 `mail_to(eta=…)` 声明的截止时间（未声明时为 5 分钟），并在每个切片之间重新读取，因此队友延长自己的预算会相应拉长等待。
 
 ### Issue 追踪
 
@@ -491,7 +500,7 @@ brief({
 - **mail_to**：异步，基于文件。发送者追加到 JSONL 文件；接收者读取并清除。
 - **IPC**：同步请求-响应。用于写操作、授权请求和状态更新。
 - **broadcast**：向所有队友的邮箱发送相同邮件。
-- **order**：mail_to + tm_await 组合为一个阻塞调用。
+- **tm_await**：阻塞在“等待语义”所述的队友事件流上，通常前面配一个携带任务的 `mail_to`。
 
 ### 独立的 Mindmap
 
@@ -504,7 +513,7 @@ brief({
 ### 关键设计决策
 
 1. **基于文件的邮件**而非直接 IPC：解耦代理——它们不需要同步。即使接收者忙碌，邮件也会持久存在。
-2. **两阶段等待**：防止竞态条件——领导先等待工作完成，再等待关闭。
+2. **基于原因白名单的单次等待**：一个轮询循环返回最先发生的有意义事件（`all done`、`failed`、`holding`、`mail`、`steering`、`esc`、`timeout`），领导对它作出反应，而不是走固定的多个阶段。
 3. **自动认领**：消除了显式任务分配的需要——空闲队友自动接手工作。
 4. **子作用域限制**：队友不能生成自己的队友（防止失控进程）。写操作通过 IPC 进行（强制执行工作树所有权）。
 5. **困惑指数与求助**：队友自我检测卡住状态并升级到领导。

@@ -1,6 +1,6 @@
 # Mindmap Module Redesign
 
-> **Status**: Implemented. This plan shipped in full — both the compile+patch-rebuild flow (Part 1) and the recap→patch concurrent forkChat flow (Part 2). The sections below describe the shipped design. File paths and function names reference the actual implementation in `src/mindmap/`.
+> **Status**: Implemented. Part 1 (compile + patch rebuild), Part 3 (startup load + hash-gated replay) and Part 4 (`/mindmap` commands) describe the code in `src/mindmap/` and `src/slashes/mindmap.ts`. Part 2 records the concurrent recap+patch fork as designed; the loop has no recap-side patch producer, so the patch log is written at compile/rebuild time (see the head of Part 2).
 
 ## Overview
 
@@ -31,7 +31,7 @@ At runtime: load mindmap.json → replay patches → in-memory merged model. `re
 ### Line 2: mindmap-patch.jsonl (agent-discovered knowledge)
 - Append-only JSONL file at `.mycc/mindmap-patch.jsonl`
 - Each line is one patch action: `add` / `update` / `delete`
-- Recorded during recap (one action per recap, via forkChat)
+- Rebuilt from the in-memory merged tree by `/mindmap compile` and `/mindmap rebuild-patches` (`rebuildPatches()` + `writePatches()`); `appendPatch()` is the validating append primitive
 - Can reference any node in mindmap.json (by path) — add children to existing nodes, update existing node text, delete existing nodes
 
 ### Runtime Merge (in-memory only)
@@ -219,6 +219,8 @@ No file watch. No automatic compile. Same as current behavior.
 
 ## Part 2: Recap → Patch Flow (Two Concurrent forkChat Calls)
 
+**Patch-log writer.** The in-loop producer is not the source of the file: `.mycc/mindmap-patch.jsonl` is written by `writePatches()` during `/mindmap compile` and `/mindmap rebuild-patches` (`src/slashes/mindmap.ts`), deriving actions from the merged tree via `rebuildPatches()` in `src/mindmap/patch-jsonl.ts`, and replayed at load time by `src/loop/mindmap-loader.ts`. `appendPatch()` stays as the validated append primitive: empty title/text on `add`, malformed paths, and root `update`/`delete` are rejected before a line reaches the log. `hook.ts` imports only `briefResultLine` from `src/loop/triologue/recap-note.js`.
+
 ### 2.1 Design: Two Concurrent forkChat Calls
 
 Each recap launches **two concurrent forkChat calls** (via `Promise.all`), both forking from the same triologue state:
@@ -244,7 +246,7 @@ This is exactly the existing `handleRecap` logic — `buildRecapPrompt` + `forkC
 
 ### 2.3 forkChat #2 — Patch Decision
 
-forkChat #2 runs concurrently with #1, forking from the same triologue messages. It does NOT receive the recap summary. Its prompt:
+The patch decision runs as a second `forkChat` call (`src/engine/chat-provider.ts`) alongside the recap summary: independent, concurrent, forking from the same triologue messages, with its own validation and retry. It does NOT receive the recap summary. Its prompt:
 
 ```
 [MINDMAP PATCH] You just completed a recap span: "{description}".
@@ -511,10 +513,10 @@ Truncate if tree is large (> 200 nodes): show first 3 levels + count of deeper n
 
 | File | Role |
 |------|------|
-| `src/loop/recap-rewind.ts` | `handleRecap` / `handleRecapSpan` (forkChat #1). `generatePatchAction` (forkChat #2, independent, concurrent, with validation + retry). `handleRecapWithPatch` wrapper launching both via `Promise.all`. Returns patch to caller. |
+| `src/engine/chat-provider.ts` | `forkChat()` — the side-chat primitive the recap summary and the patch decision both fork from. |
 | `src/mindmap/patch.ts` | `applyPatchAction()` (pure in-memory, no LLM). Also has `patch_mindmap()`, `summarize_node()`, `add_child_node()`, `remove_node()`, `move_node()`. |
 | `src/mindmap/types.ts` | `MindmapPatchAction` interface |
-| `src/loop/states/hook.ts` | Calls `handleRecapWithPatch`, applies patch (in-memory + jsonl simultaneously) |
+| `src/slashes/mindmap.ts` | `/mindmap compile` rebuilds the patch log after compiling (`rebuildPatches()` + `writePatches()`); `/mindmap rebuild-patches` does the same standalone |
 
 ---
 
@@ -602,7 +604,7 @@ STARTUP:
   Hash-check (existing logic — warn if mismatch, no auto-compile)
 
 DURING SESSION:
-  recap → forkChat → one patch action
+  /mindmap compile → rebuildPatches → clean action set
     → applyPatchAction (in-memory) + appendPatch (jsonl) — simultaneously
 
 NEXT STARTUP:
@@ -699,13 +701,10 @@ Takes current in-memory tree, does BFS, rewrites jsonl. Useful if jsonl has grow
 │                   DURING SESSION                      │
 │                                                       │
 │  ┌──────────────────┐   ┌───────────────────────┐   │
-│  │  recall tool      │   │  brief anchor → recap  │   │
-│  │  (reads in-mem    │   │  forkChat #1: summary  │   │
-│  │   merged tree)    │   │  forkChat #2: patch    │   │
-│  └──────────────────┘   │   (validate + retry)   │   │
-│                          │   apply in-memory       │   │
-│                          │   + append to jsonl     │   │
-│                          └───────────────────────┘   │
+│  │  recall tool      │   │  /mindmap patch        │   │
+│  │  (reads in-mem    │   │  updates node text +   │   │
+│  │   merged tree)    │   │  cascades summaries    │   │
+│  └──────────────────┘   └───────────────────────┘   │
 └──────────────────────────────────────────────────────┘
             │
             ▼
@@ -731,13 +730,13 @@ The implementation was completed in this order, all files now exist in `src/`:
 2. **`src/mindmap/load.ts`** — Sets `is_mycc = true, is_patch = false` on every node during `load_mindmap` / `load_mindmap_from_json`; strips flags before serialization
 3. **`src/mindmap/patch-jsonl.ts`** — `validatePatchAction()`, `appendPatch()`, `readAllPatches()`, `writePatches()`, `rebuildPatches()`, `clearPatches()`, `getPatchPath()`
 4. **`src/mindmap/patch.ts`** — `applyPatchAction()` (pure in-memory, no LLM, sets `is_mycc`/`is_patch` flags)
-5. **`src/loop/recap-rewind.ts`** — `handleRecap` / `handleRecapSpan` (forkChat #1). `generatePatchAction` (forkChat #2, concurrent, with validation + retry). `handleRecapWithPatch` wrapper.
-6. **`src/loop/states/hook.ts`** — After `handleRecapWithPatch`, applies patch (in-memory + jsonl simultaneously)
+5. **`src/engine/chat-provider.ts`** — `forkChat()`, the side-chat primitive both recap forks build on.
+6. **`src/slashes/mindmap.ts`** — `/mindmap compile` rebuilds the patch log after compiling; `/mindmap rebuild-patches` does it standalone
 7. **`src/loop/agent-repl.ts`** — Mindmap loading with patch replay. Keeps existing hash-check.
 8. **`src/tools/recall.ts`** — Shows `[M]`/`[P]` marker in output, hoisted term collection at root
 9. **`src/slashes/mindmap.ts`** — `/mindmap compile` does patch rebuild; `/mindmap rebuild-patches` standalone
 10. **`src/mindmap/index.ts`** — Exports all functions
-11. **`src/context/teammate-worker.ts`** — Teammate recap also applies patches
+11. **`src/context/teammate-worker.ts`** — Teammates publish the project mindmap index as project context (`try_load_mindmap` + `buildMindmapIndexMessages`)
 
 ---
 
@@ -751,9 +750,9 @@ The implementation was completed in this order, all files now exist in `src/`:
 
 4. **Hash-gated patch replay** — each patch records the mindmap.json hash it was created against. At replay, only hash-matching patches are applied. After recompile (new hash), old patches are naturally invalid — the rebuild step creates new patches with the new hash.
 
-5. **Two concurrent forkChat calls per recap** — forkChat #1 produces the recap summary (unchanged from current behavior, proven prompt). forkChat #2 produces the patch decision (focused prompt, easy to validate). Both fork from the same triologue state and run concurrently via `Promise.all` — neither depends on the other's output. Separating them ensures the LLM has a single objective per call → more stable responses. Each has its own retry loop.
+5. **One objective per fork** — the patch decision gets its own `forkChat` call instead of being mixed into summarization: one output format (a JSON action or `none`), so it stays easy to validate and retry. Both forks share the prompt-cache prefix and run concurrently via `Promise.all`.
 
-6. **Simultaneous in-memory + jsonl update** — when a patch is produced, both the in-memory tree and the jsonl are updated. The jsonl is the source of truth; in-memory is ephemeral.
+6. **Patch log regenerated from the merged tree** — the in-memory tree is the working copy; `rebuildPatches()` derives a minimal action set from it at compile/rebuild time and `writePatches()` rewrites the jsonl. `appendPatch()` rejects an orphan-creating action before it can enter the log.
 
 7. **No file watch** — startup hash-check only, same as existing logic. Simple and predictable.
 

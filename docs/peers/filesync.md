@@ -1,6 +1,10 @@
 # filesync — Shared Folders Synced Across Wire Peers
 
-Status: **DESIGN** (approved; implementation phases 1–4 tracked in issue #1).
+Status: **IMPLEMENTED**. The engine ships as the npm package
+`@pkubangbang/filesync-manager` (`^0.1.0`, own repo); mycc keeps only the host
+adapter in `src/peer/filesync/` (`frames.ts`, `manager.ts`, `wire-codec.ts`).
+Tests: `src/tests/peer/filesync-wire.test.ts`,
+`filesync-handshake-order.test.ts`, `filesync-share-tag.test.ts`.
 
 `filesync` is an **enhancement over the peer wire protocol** (see
 `remote-peer-protocol.md`) that makes *cross-machine file sharing* viable:
@@ -27,14 +31,17 @@ from mail to **folders**. Two or more peers binding the same share id see
 - **Root (sealed):** `<workdir>/.mycc/filesync/<id>/` — created at bind. This
   is the ONLY filesystem surface filesync ever reads or writes (state lives
   in the sibling `.sync/` area, §6).
-- **Membership / auto-pairing:** a share's members are every wired peer whose
-  `announce` frame carries the same id (§3). Pairing a *machine* is still
-  `peer_connect` (one dialed WS per pair, the wire's firewall story is
-  unchanged); pairing a *folder* is the matching id. There is no per-share
-  connect step and no accept round.
+- **Membership / auto-pairing:** a share's members are every wired peer that
+  *proved* it holds the same id — the announce carries only a nonce
+  (`shareTag`), and membership is granted after a `share-challenge` /
+  `share-proof` round (§6). Pairing a *machine* is still `peer_connect` (one
+  dialed WS per pair, the wire's firewall story is unchanged); pairing a
+  *folder* is the matching id. There is no per-share connect step and no
+  accept round.
 - `/share <id> --unbind` stops syncing (the folder and its files stay).
-- `/share --list` shows each share: partners (from `announce.shares`), state
-  (syncing / idle), pending conflicts, in-flight pieces.
+- `/share --list` shows each bound share: its root, the **proved** partners
+  (peers that answered the share challenge, §6), and any conflicts on the
+  index with their kept/lost sids.
 
 Multiple `--share` flags = multiple independent swarms/folders; membership
 may differ per share.
@@ -91,11 +98,13 @@ Two frame classes on the same socket, demuxed by WS frame type:
 
 | Frame | WS | Payload | Purpose |
 |---|---|---|---|
-| `announce` | text | `+ shares: string[]` — **membership TAGS**, not ids | membership gossip at connect |
+| `announce` | text | `+ shares: string[]` — membership **nonces**, not ids; a claim only, granted after `share-challenge`/`share-proof` (§6) | membership gossip at connect |
 | `sync-index` | text | `{t:"index", share, entries[], tombstones[], conflicts[]}` (paged; `conflicts` is always empty now — see §4) | join / change / periodic reconcile |
 | `sync-req` | text | `{t:"req", share, pieceHashes[]}` or `{t:"req", share, file, want:"pieces"}` | fetch missing pieces / lazy piece list **from this partner** |
+| `sync-pieces` | text | `{t:"pieces", share, file, pieceHashes[]}` | the piece-list REPLY to `want:"pieces"` — a distinct verb, so a reply can never be read as a fresh request |
 | `sync-data` | **binary** | `[0x04][32B sha256][2B shareLen][share][raw piece]` | piece payload (raw bytes; no base64) |
 | `sync-del` | text | `{t:"del", share, relPath, gen}` | tombstone propagation |
+| `sync-err` | text | `{t:"err", share?, reason}` | reject an oversize / malformed request without dropping the wire |
 
 Control frames are JSON text frames (as `mail`/`announce` today); data
 frames are binary with a 35-byte + shareLen header. Chunk sizing (avg
@@ -169,8 +178,9 @@ differs: "yours kept / theirs preserved" vs "theirs kept / yours preserved").
    folder; resolve [sync-conflict] mail when it arrives` — pinned +
    never-done (the wire's info-symmetry pattern), so it survives
    auto-compact; marked done on `--unbind`.
-2. **`peer_list`** shows each peer's `shares:` from `announce` (display-only,
-   like `workDir`) — which folders overlap with whom.
+2. **`peer_list`** shows, per remote peer, which of OUR bound shares that peer
+   also announced (display-only, like `workDir`) — which folders overlap with
+   whom.
 3. **`/share --list`** on demand (partners, conflicts, in-flight).
 4. Sync generates **only** conflict mail — no per-file arrival spam.
 
@@ -201,12 +211,18 @@ differs: "yours kept / theirs preserved" vs "theirs kept / yours preserved").
 - **The share id never travels in an announce.** It is a read-write
   capability, so a general announcement carrying it would hand every
   connected peer the ability to claim a share it was never given. The
-  `announce` frame carries `sha256("filesync-share:<id>")` truncated to 16
-  hex chars instead (wire-registry `shareTag`). A peer only learns that
-  another peer overlaps with shares *it also holds* — it cannot enumerate
-  ours, and a tag is useless without the id. Version skew: a peer running
-  pre-tag code compares a tag against bare ids, finds no overlap and simply
-  shows no shared folder — it stops participating, but the wire stays valid.
+  `announce` frame carries a **nonce** — `sha256("filesync-share:<id>")`
+  truncated to 16 hex chars (`shareTag` in `wire-registry.ts`) — and a nonce
+  authorizes **nothing**: any peer that sees it can echo it back. Membership
+  is granted only after a challenge round: we send `share-challenge`
+  (single-use 16B nonce) for the tags we recognize, the peer answers
+  `share-proof` with `sha256("filesync-share-proof:<challenge>:<id>")` per
+  tag, and the proof is compared in constant time. A peer that never held the
+  id cannot produce it, and a recorded exchange cannot be replayed. A peer
+  also learns only that another peer overlaps with shares *it itself holds* —
+  it cannot enumerate ours. Version skew: a peer running pre-tag code compares
+  a tag against bare ids, finds no overlap and simply shows no shared folder —
+  it stops participating, but the wire stays valid.
 - **Secret possession = read-write membership** (all members read-write).
   `MYCC_WIRE_TOKEN` gates the wire connection; the share id gates the folder.
   Both must pass; neither substitutes the other.
@@ -223,25 +239,27 @@ differs: "yours kept / theirs preserved" vs "theirs kept / yours preserved").
   excluded from the share and **outside `.mycc/public/`** (the webui serves
   that statically) — received files are never web-exposed by placement.
 
-## 7. Phases & tests
+## 7. Tests
 
-| Phase | Deliverable |
+| Layer | Where |
 |---|---|
-| 1 | this spec + `remote-peer-protocol.md` §6 update |
-| 2 | `@pkubangbang/filesync-manager` (github.com/pkubangbang/filesync-manager) — chunker + piece store, index/tombstones/conflict log, watcher + 30 s gossip, fetch engine (transport-agnostic); host adapter `src/peer/filesync/` (frames, codec, registry) + frame diffs (`wire-client.ts`, `wire-registry.ts`, `serve/peer-wire.ts`) |
-| 3 | config (`--share`/`MYCC_SHARES`/`--debug-filesync`: `config.ts`, `arg-canonical.ts`, `help.ts`, README), `announce.shares`, `/share` slash, conflict→mail + pinned share todo, `peer_list` shares display |
-| 4 | tests |
+| engine (chunker, piece store, index/tombstones/conflict log, watcher + gossip, fetch engine) | `@pkubangbang/filesync-manager`'s own repo and suite |
+| host adapter (frame folding, handshake order, share nonce/proof) | `src/tests/peer/filesync-wire.test.ts`, `filesync-handshake-order.test.ts`, `filesync-share-tag.test.ts` |
 
-**Unit:** chunker determinism + piece verify · index diff (new/changed/
-deleted/dedupe-skip) · relPath confinement (`..`, absolute, symlink escape) ·
-piece-store re-request after kill (only missing hashes requested) · LWW
-tiebreak · conflict: loser preserved + log entry + mail both sides + seen-set
-dedupe · resolution-by-file-ops converges (rm conflict copy → entries expire;
-overwrite → new gen) · tombstone vs newer-edit resurrection · pinned todo
-lifecycle · frame encode/decode (binary + text) · `--debug-filesync` frame
-transcript contents.
+**Engine unit coverage** (in `~/proj/filesync`): chunker determinism + piece
+verify · index diff (new/changed/deleted/dedupe-skip) ·
+relPath confinement (`..`, absolute, symlink escape) · piece-store re-request
+after kill (only missing hashes requested) · LWW tiebreak · conflict: loser
+preserved + log entry + mail both sides + seen-set
+dedupe · resolution-by-file-ops converges (rm conflict copy → entries
+expire; overwrite → new gen) · tombstone vs newer-edit resurrection.
 
-**Integration — LOCAL ONLY** (two/three instances via `bg_create` daemon +
+**Host adapter coverage** (in mycc): frame encode/decode (binary + text) ·
+engine-message ↔ wire-verb folding both ways · handshake order over the
+announcing socket · share nonce/proof (a replayed nonce grants nothing) ·
+pinned share todo lifecycle · `--debug-filesync` frame transcript contents.
+
+**Integration — LOCAL ONLY, by hand** (two/three instances via `bg_create` daemon +
 webui, wired with `--debug-wire` + `peer_connect`, `MYCC_WIRE_ALLOW_LOCAL`;
 assert on **real files** — content, mtime, `.conflict-*` copies, tombstoned
 deletes — and on frame sequences from the `--debug-filesync` audit log):

@@ -1,12 +1,12 @@
 # Plan: Thoroughly Test ESC-Neglection Features from Within the Loop
 
-> **Status:** Implemented. All planned test files exist in `src/tests/loop/states/` (llm-esc-precheck, llm-esc-midcall, llm-esc-crossroad, tool-esc, stop-esc, hook-esc-recap, esc-full-loop, esc-wrap-up-lifecycle; `collect-esc-hint.test.ts` covers the COLLECT hint branch). The shared helpers live in `src/tests/loop/esc-test-helpers.ts`.
+> **Status:** Implemented. The planned test files exist in `src/tests/loop/states/` — llm-esc-precheck, llm-esc-midcall, llm-esc-crossroad, tool-esc, stop-esc, stop-esc-and-steering, llm-esc, esc-full-loop, esc-wrap-up-lifecycle (`collect-esc-hint.test.ts` covers the COLLECT hint branch). The shared helpers live in `src/tests/loop/esc-test-helpers.ts`, whose `createTurnVars()` initializes `lastBriefMessage: ''` (TurnVars no longer carries `extractedKeywords`). There is no hook/recap ESC test file: the recap-cancel branch of `handleHook` is not covered by a dedicated suite.
 >
 > **Note:** The mock import paths in the code examples below reference `../../../engine/chat-provider.js` (the LLM facade was refactored from `src/ollama.ts` to `src/engine/chat-provider.ts`).
 
 ## Goal
 
-Test all 7 ESC-neglection branches across state handlers + the wrap-up commit/rollback lifecycle — exercising real handler logic (not fake handlers) while mocking only the LLM streaming seam (`retryChat`) and IO-level modules.
+Test every ESC-neglection branch across state handlers + the wrap-up commit/rollback lifecycle — exercising real handler logic (not fake handlers) while mocking only the LLM streaming seam (`retryChat`) and IO-level modules.
 
 ## Architecture Summary (What We're Testing)
 
@@ -19,7 +19,7 @@ ESC pressed
   → Next prompt.ts entry: evaluateWrapUp() → commit (keep) or rollback (truncate)
 ```
 
-### The 7 Neglected-Mode Branches in State Handlers
+### The 6 Neglected-Mode Branches in State Handlers
 
 | # | Handler | File | Branch | Trigger | Expected Return |
 |---|---------|------|--------|---------|-----------------|
@@ -29,7 +29,9 @@ ESC pressed
 | 4 | `handleTool` | `states/tool.ts:45-55` | Pre-tool | `isNeglectedMode()` true before each tool | `skipPendingTools()` + PROMPT |
 | 5 | `handleStop` | `states/stop.ts:22-33` | Post-LLM | `isNeglectedMode()` true at STOP entry | Clear flag, `flushOutput()`, `presentResult()`, PROMPT |
 | 6 | `handleCollect` | `states/collect.ts:83-92` | Hint-abort | ESC during hint gen → escAware returns `'aborted'` | PROMPT |
-| 7 | `handleHook` | `states/hook.ts:268-275` | Recap-cancel | ESC during recap LLM → `isNeglectedMode()` true | PROMPT (or COLLECT if flag clear) |
+| 7 | `handleHook` | `states/hook.ts` (ESC gate in the crossroad-merge branch) | Crossroad-merge cancel | `isNeglectedMode()` true when the hook executor's `await` returns | Discard the resolved crossroad, then the neglected-mode path ends the turn |
+
+Branch 7 is the only ESC gate left in HOOK: the recap tool no longer exists, so the old recap-cancel branch is gone. Its coverage lives in `hook-crossroad-merge.test.ts` (the ESC arm) rather than in a dedicated `hook-esc-recap.test.ts`.
 
 ### Wrap-Up Lifecycle (3 outcomes in prompt.ts)
 
@@ -66,9 +68,9 @@ interface AugmentedToolCall extends ToolCall {
 }
 ```
 
-### PassData (from `loop/state-machine.ts:77`)
+### ChatData (from `loop/state-machine.ts`)
 ```typescript
-interface PassData {
+interface ChatData {
   abortController: AbortController | null;
   rawToolCalls: ToolCall[];
   assistantContent: string;
@@ -136,11 +138,11 @@ Test `startWrapUp` + `evaluateWrapUp` + `commitWrapUp`/`rollbackWrapUp` with con
 ```typescript
 /**
  * Shared test helpers for ESC-neglection loop tests.
- * Provides factories for MachineEnv, PassData, TurnVars, and mock ChatResponse.
+ * Provides factories for MachineEnv, ChatData, TurnVars, and mock ChatResponse.
  */
 import { vi } from 'vitest';
 import { createMockContext, type MockContextOptions } from '../test-utils/mock-context.js';
-import type { MachineEnv, TurnVars, PassData } from '../../../loop/state-machine.js';
+import type { MachineEnv, TurnVars, ChatData } from '../../../loop/state-machine.js';
 import type { AgentContext, ToolScope, ToolCall } from '../../../types.js';
 import type { Triologue } from '../../../loop/triologue.js';
 import type { ConditionRegistry } from '../../../hook/conditions.js';
@@ -157,13 +159,15 @@ export function createTurnVars(overrides: Partial<TurnVars> = {}): TurnVars {
     lastTodoState: '',
     nextBriefNudge: 5,
     lastUserQuery: '',
-    extractedKeywords: [],
+    lastBriefMessage: '',
+    lastHintFocus: '',
+    collectTransientRetries: 0,
     ...overrides,
   };
 }
 
-/** Create a fresh PassData with default values */
-export function createPassData(overrides: Partial<PassData> = {}): PassData {
+/** Create a fresh ChatData with default values */
+export function createChatData(overrides: Partial<ChatData> = {}): ChatData {
   return {
     abortController: null,
     rawToolCalls: [],
@@ -361,7 +365,7 @@ import { agentIO } from '../../loop/agent-io.js';
 import { startWrapUp } from '../esc-wrap-up.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { retryChat } from '../../../engine/chat-provider.js';
-import { createTurnVars, createPassData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
 ```
 
 **Test cases** (3 tests):
@@ -372,7 +376,7 @@ it('should call startWrapUp with triologue and tools, then return PROMPT', async
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   const result = await handleLlm(env, turn, pass);
 
@@ -389,7 +393,7 @@ it('should clear neglected mode after starting wrap-up', async () => {
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleLlm(env, turn, pass);
 
@@ -403,7 +407,7 @@ it('should not call retryChat when already in neglected mode', async () => {
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleLlm(env, turn, pass);
 
@@ -421,7 +425,7 @@ it('should pass empty tools array since isNeglectedMode returns true at line 55'
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleLlm(env, turn, pass);
 
@@ -480,12 +484,12 @@ it('should return PROMPT and discard response when ESC fires during LLM call', a
   }) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   const result = await handleLlm(env, turn, pass);
 
   expect(result).toBe(AgentState.PROMPT);
-  // PassData should NOT be populated with LLM response
+  // ChatData should NOT be populated with LLM response
   expect(pass.rawToolCalls).toEqual([]);
   expect(pass.assistantContent).toBe('');
   expect(pass.abortController).toBeNull(); // released after ESC
@@ -502,7 +506,7 @@ it('should call startWrapUp during ESC cleanup', async () => {
   }) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleLlm(env, turn, pass);
 
@@ -522,7 +526,7 @@ it('should clear neglected mode and stop spinner after ESC cleanup', async () =>
   }) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleLlm(env, turn, pass);
 
@@ -542,7 +546,7 @@ it('should pass think=false in retryChat request when not in neglected or plan m
   }) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   // Mock retryChat to return a valid response
   vi.mocked(retryChat).mockResolvedValueOnce(createMockChatResponse({ content: 'hello' }));
@@ -568,7 +572,7 @@ it('should not execute crossroad block when tools array is empty', async () => {
   }) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
   vi.mocked(retryChat).mockResolvedValueOnce(createMockChatResponse({ content: 'response' }));
 
   await handleLlm(env, turn, pass);
@@ -632,7 +636,7 @@ it('should return PROMPT when ESC fires during crossroad processing', async () =
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   // Mock escAware: 1st call (LLM) runs normally, 2nd call (crossroad) triggers ESC
   let escAwareCallCount = 0;
@@ -664,7 +668,7 @@ it('should store LLM response data on pass before crossroad ESC', async () => {
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   let escAwareCallCount = 0;
   env.ctx.core.escAware = vi.fn(async (operation, cleanup) => {
@@ -698,7 +702,7 @@ it('should stop spinner before returning to PROMPT on crossroad ESC', async () =
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   let escAwareCallCount = 0;
   env.ctx.core.escAware = vi.fn(async (operation, cleanup) => {
@@ -762,7 +766,7 @@ import { handleTool } from '../../loop/states/tool.js';
 import { AgentState } from '../../loop/state-machine.js';
 import { agentIO } from '../../loop/agent-io.js';
 import { loader } from '../../context/shared/loader.js';
-import { createMockToolCall, createMockHookResult, createTurnVars, createPassData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { createMockToolCall, createMockHookResult, createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
 import { Triologue } from '../../loop/triologue.js';
 ```
 
@@ -774,7 +778,7 @@ it('should skip all tools and return PROMPT when ESC pressed before first tool',
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData({
+  const pass = createChatData({
     hookResult: createMockHookResult({
       calls: [
         createMockToolCall('read_file', { path: '/a.ts' }),
@@ -807,7 +811,7 @@ it('should skip remaining tools when ESC pressed mid-execution (after first tool
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData({
+  const pass = createChatData({
     hookResult: createMockHookResult({
       calls: [
         createMockToolCall('read_file', { path: '/a.ts' }, 'call-1'),
@@ -844,7 +848,7 @@ it('should not skip tools when neglectedMode is false throughout', async () => {
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData({
+  const pass = createChatData({
     hookResult: createMockHookResult({
       calls: [
         createMockToolCall('read_file', { path: '/a.ts' }, 'call-1'),
@@ -866,7 +870,7 @@ it('should clear neglected mode before returning to PROMPT', async () => {
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData({
+  const pass = createChatData({
     hookResult: createMockHookResult({
       calls: [createMockToolCall('read_file', { path: '/a.ts' })],
     }),
@@ -888,7 +892,7 @@ it('should check ESC before processing each tool, including blocked calls', asyn
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
   const blockedCalls = new Map([['call-blocked', 'Blocked by hook']]);
-  const pass = createPassData({
+  const pass = createChatData({
     hookResult: createMockHookResult({
       calls: [
         createMockToolCall('read_file', { path: '/a.ts' }, 'call-1'),
@@ -958,7 +962,7 @@ import { handleStop } from '../../loop/states/stop.js';
 import { AgentState, presentResult } from '../../loop/state-machine.js';
 import { agentIO } from '../../loop/agent-io.js';
 import { createMockContext } from '../test-utils/mock-context.js';
-import type { MachineEnv, TurnVars, PassData } from '../../loop/state-machine.js';
+import type { MachineEnv, TurnVars, ChatData } from '../../loop/state-machine.js';
 import { Triologue } from '../../loop/triologue.js';
 ```
 
@@ -971,7 +975,7 @@ it('should clear neglected mode FIRST, then flush, present, and return PROMPT', 
   const ctx = createMockContext();
   const env = { triologue, ctx, /* ... minimal env ... */ } as any;
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   const result = await handleStop(env, turn, pass);
 
@@ -989,7 +993,7 @@ it('should call presentResult with triologue', async () => {
   const triologue = new Triologue();
   const env = createMockMachineEnv({ triologue });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleStop(env, turn, pass);
 
@@ -1014,7 +1018,7 @@ it('should warn about working teammates when ESC at STOP', async () => {
   ]) } as any } });
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleStop(env, turn, pass);
 
@@ -1035,7 +1039,7 @@ it('should NOT warn about teammates when none are working', async () => {
     },
   });
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   await handleStop(env, turn, pass);
 
@@ -1099,7 +1103,7 @@ import { AgentState } from '../../loop/state-machine.js';
 import { agentIO } from '../../loop/agent-io.js';
 import { startWrapUp } from '../esc-wrap-up.js';
 import { Triologue } from '../../loop/triologue.js';
-import { createTurnVars, createPassData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
 ```
 
 **Test cases** (4 tests):
@@ -1126,7 +1130,7 @@ it('should return PROMPT when ESC fires during hint generation', async () => {
   }) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   const result = await handleCollect(env, turn, pass);
 
@@ -1171,7 +1175,7 @@ it('should return LLM (not PROMPT) when confusionIndex is below threshold', asyn
   env.ctx.core.escAware = vi.fn(async (operation) => operation(new AbortController())) as any;
 
   const turn = createTurnVars();
-  const pass = createPassData();
+  const pass = createChatData();
 
   const result = await handleCollect(env, turn, pass);
 
@@ -1205,140 +1209,31 @@ it('should NOT trigger hint generation when message count < 6', async () => {
 
 ---
 
-#### A7: `src/tests/loop/states/hook-esc-recap.test.ts`
+#### A7: `src/tests/loop/states/hook-crossroad-merge.test.ts`
 
-**Branch**: `handleHook` — ESC during the recap forks
+**Branch**: `handleHook` — the ESC gate in the crossroad-merge path, the only
+ESC gate HOOK still owns. The recap tool no longer exists, so a recap-cancel
+branch has nothing to test.
 
-**Code path under test** (current `handleRecapCall` — summary forks run through
-`handleRecapSpan`, which wraps BOTH forks in one spinner):
+**Code path under test** (`handleHook`, after the hook executor's `await`):
 ```typescript
-const { summary, patch, patchError } = await handleRecapSpan(
-  fullMessages, anchor.span, allTools, description, mindmap, escAware, comment, lastQueryForRecap,
-);
-
-// Check for ESC cancellation — the triologue is still untouched at this point.
-if (summary.startsWith('[RECAP] Cancelled:')) {
-  // Answer the recap call so the assistant→tool pair stays complete. The NOTE
-  // still lands in the recap call's own result here: nothing was rewound, so
-  // there is no anchor brief result to rewrite.
-  triologue.agent(chat.assistantContent, chat.rawToolCalls as ToolCall[] | undefined, {
-    reasoningContent: chat.assistantReasoningContent,
-  });
-  triologue.tool('recap', summary, call.id);
-  ctx.core.brief('warn', 'recap', summary);
-  // ESC pressed during recap - return STOP for centralized wrap-up
-  // (stop.ts handles startWrapUp + auto-off + setNeglectedMode).
-  // Neglected mode is NOT cleared here.
-  if (agentIO.isNeglectedMode()) {
-    return AgentState.STOP;
-  }
-  turn.isFirstRound = false;
-  return AgentState.COLLECT;
+if (chat.crossroadContinuation && agentIO.isNeglectedMode()) {
+  ctx.core.verbose('crossroad', 'ESC before merge — discarding the resolved crossroad for this turn');
+  loopEvents.emit('crossroad_skipped', { reason: 'esc' });
+  clearCrossroadState(chat);
 }
 ```
 
-**Mock setup**: Mock `handleRecap` from `../recap-rewind.js` to return `'[RECAP] Cancelled: ESC pressed'`. Mock `augmentToolCalls` to pass through. Mock `hookExecutor.processToolCalls` to return a result with a recap call. (`../checkpoint-recap.js` was split into `../recap-rewind.js` (recap) and `../recap-note.js`; the `checkpoint` half no longer exists.)
+The gate exists because the hook executor is a real `await`: a cancel can land
+after the hooks ran but before the merged assistant message is committed.
+Committing it would persist a resolved crossroad into a turn the user aborted.
 
-```typescript
-vi.mock('../../loop/agent-io.js', () => {
-  let neglected = false;
-  return {
-    agentIO: {
-      isNeglectedMode: vi.fn(() => neglected),
-      setNeglectedMode: vi.fn((v: boolean) => { neglected = v; }),
-      log: vi.fn(),
-    },
-  };
-});
-vi.mock('../../../loop/recap-rewind.js', () => ({
-  validateRecapIsolation: vi.fn(() => ({ valid: true })),
-  handleRecap: vi.fn(async () => ({ cancelled: true, text: '[RECAP] Cancelled: ESC pressed during recap' })),
-  handleRecapSpan: vi.fn(),
-}));
-vi.mock('../../hook/hook-preprocessor.js', () => ({
-  augmentToolCalls: vi.fn((calls) => calls), // pass through
-}));
-vi.mock('../../context/shared/loader.js', () => ({
-  loader: { getToolsForScope: vi.fn(() => []) },
-}));
-
-import { handleHook } from '../../loop/states/hook.js';
-import { AgentState } from '../../loop/state-machine.js';
-import { agentIO } from '../../loop/agent-io.js';
-import { handleRecap } from '../../../loop/recap-rewind.js';
-import { createMockToolCall, createMockHookResult, createTurnVars, createPassData, createMockMachineEnv } from '../esc-test-helpers.js';
-import { Triologue } from '../../loop/triologue.js';
-```
-
-**Test cases** (3 tests):
-
-**Test 1**: `should return PROMPT when ESC fires during recap and neglectedMode is true`
-```typescript
-it('should return PROMPT when ESC fires during recap and neglectedMode is true', async () => {
-  const triologue = new Triologue();
-  // recap resolves its anchor by SCANNING for the last unconsumed brief's
-  // tool result — there is no checkpoint id and no manager to stub. Seed the
-  // triologue with one complete brief round-trip instead:
-  //   agent(content, [brief call]) → tool('brief', 'OK.', callId)
-
-  const recapCall = createMockToolCall('recap', { description: 'test recap' }, 'call-recap');
-  const env = createMockMachineEnv({
-    triologue,
-    hookExecutor: {
-      processToolCalls: vi.fn(async () => createMockHookResult({
-        calls: [recapCall],
-      })),
-    },
-  });
-
-  vi.spyOn(triologue, 'getTokenCount').mockReturnValue(1000);
-  vi.spyOn(triologue, 'getMessages').mockReturnValue([]);
-
-  // ESC is active
-  agentIO.setNeglectedMode(true);
-
-  const turn = createTurnVars({ lastUserQuery: 'test query' });
-  const pass = createPassData({
-    rawToolCalls: [recapCall],
-    assistantContent: 'Let me summarize.',
-  });
-
-  const result = await handleHook(env, turn, pass);
-
-  expect(result).toBe(AgentState.PROMPT);
-  expect(agentIO.isNeglectedMode()).toBe(false); // cleared
-});
-```
-
-**Test 2**: `should return COLLECT when recap is cancelled but neglectedMode is false`
-```typescript
-it('should return COLLECT when recap is cancelled but neglectedMode is false', async () => {
-  // Same setup but neglectedMode stays false
-  // handleRecap still returns '[RECAP] Cancelled: ...'
-  // Since isNeglectedMode() is false, the if-block doesn't fire
-  // Falls through to turn.isFirstRound = false; return AgentState.COLLECT;
-
-  // ... same setup but do NOT setNeglectedMode(true) ...
-  const result = await handleHook(env, turn, pass);
-  expect(result).toBe(AgentState.COLLECT);
-});
-```
-
-**Test 3**: `should register agent message and recap tool result before returning`
-```typescript
-it('should register agent message and recap tool result before returning on ESC', async () => {
-  // ... setup with ESC ...
-  const agentSpy = vi.spyOn(triologue, 'agent');
-  const toolSpy = vi.spyOn(triologue, 'tool');
-
-  await handleHook(env, turn, pass);
-
-  // triologue.agent called with assistantContent + rawToolCalls
-  expect(agentSpy).toHaveBeenCalledWith('Let me summarize.', expect.any(Array), undefined);
-  // triologue.tool called with recap + cancelled message
-  expect(toolSpy).toHaveBeenCalledWith('recap', expect.stringContaining('[RECAP] Cancelled:'), 'call-recap');
-});
-```
+**What the suite asserts**:
+- With `isNeglectedMode()` true, the resolved crossroad produces no merged
+  message and `crossroad_skipped` is emitted with `reason: 'esc'`.
+- With the flag false, the merge proceeds normally.
+- The crossroad card brief and the merged content both come from the same
+  resolution, so the suite can assert on one `buildCrossroadCard()` call.
 
 ---
 
@@ -1850,11 +1745,11 @@ it('should replace previous wrap-up state when startWrapUp called again', async 
 | `src/tests/loop/states/tool-esc.test.ts` | A | 5 | handleTool: ESC before/mid tool |
 | `src/tests/loop/states/stop-esc.test.ts` | A | 4 | handleStop: neglected mode at entry |
 | `src/tests/loop/states/collect-esc-hint.test.ts` | A | 5 | handleCollect: ESC during hint gen |
-| `src/tests/loop/states/hook-esc-recap.test.ts` | A | 3 | handleHook: ESC during recap |
+| `src/tests/loop/states/hook-crossroad-merge.test.ts` | A | — | handleHook: ESC vs compact race in the crossroad merge |
 | `src/tests/loop/states/esc-full-loop.test.ts` | B | 5 | Full-loop integration with real handlers |
 | `src/tests/loop/states/esc-wrap-up-lifecycle.test.ts` | C | 8 | Wrap-up commit/rollback timing |
 
-**Total**: 10 files, ~42 test cases. All 8 ESC branches (7 handler-isolation files + the wrap-up lifecycle) are covered.
+**Total**: 10 files. Every ESC branch in the table above (6 handler-isolation files + the HOOK crossroad-merge gate + the wrap-up lifecycle) is covered.
 
 ## Execution Order
 

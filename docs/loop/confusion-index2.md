@@ -105,6 +105,8 @@ read_file, web_search, web_fetch, brief,
 issue_list, bg_print, tm_print, question, recall
 ```
 
+The authoritative set is the `EXPLORATION_TOOLS` constant in `src/loop/states/tool.ts`, and the scoring branches off it: a non-exploration tool takes `similarityToDelta(maxSim)` when that is positive and `-1` otherwise, an error result adds `+2`, and the exploration tools themselves change nothing. Treat the constant as the source of truth rather than this list.
+
 Child process (`src/context/teammate-worker.ts`) uses the same set.
 
 ### Bash Tool (Child Process — Dynamic)
@@ -118,26 +120,31 @@ Child process (`src/context/teammate-worker.ts`) uses the same set.
 
 ### Main Process
 
-In `src/loop/states/collect.ts`:
+The thresholds and the whole trigger live in the `hintRound` singleton
+(`src/loop/hint-round.ts`), not in `collect.ts`:
 
 ```typescript
+// src/loop/hint-round.ts
 const CONFUSION_THRESHOLD = 10;
 const MIN_MESSAGES_FOR_HINT = 6;
 
-if (confusionIndex >= CONFUSION_THRESHOLD && messageCount >= MIN_MESSAGES_FOR_HINT) {
-  ctx.core.brief('info', 'loop', 'Generating hint...');
-  const result = await ctx.core.escAware(
-    async (abortController) => {
-      return await triologue.generateHintRound(abortController, confusionIndex, breakdown, pendingSkills);
-    },
-    () => { startWrapUp(...); return 'aborted'; }
-  );
-  if (result === 'aborted') {
-    return AgentState.PROMPT;
-  }
-  ctx.core.resetConfusionIndex();
+if (confusionIndex < CONFUSION_THRESHOLD || messageCount < MIN_MESSAGES_FOR_HINT) {
+  return; // normal pass — the confusion signal is preserved for a later round
 }
 ```
+
+`collect.ts` only delegates and acts on the returned signal:
+
+```typescript
+// src/loop/states/collect.ts
+const hintSignal = await hintRound.run(turn);
+```
+
+The singleton reads the triologue / ctx / sequence itself, runs the analysis
+under `escAware` (ESC during generation yields `'stop'` so the caller returns
+STOP for centralized wrap-up), and calls `resetConfusionIndex()` only after a
+hint actually lands — a failed analysis returns `'continue'` and keeps the
+confusion signal for the next round.
 
 ### Child Process
 

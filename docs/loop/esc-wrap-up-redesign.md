@@ -1,13 +1,13 @@
 # ESC Wrap-Up Redesign: Inline Triologue with Rollback
 
-> **Status:** Implemented. The Triologue wrap-up API (`beginWrapUp`/`finishWrapUp`/`commitWrapUp`/`rollbackWrapUp`/`hasActiveWrapUp`) is in `src/loop/triologue.ts`. The `startWrapUp(triologue, tools?)` function is in `src/loop/esc-wrap-up.ts`. The commit/rollback decision is in `src/loop/states/prompt.ts` via `evaluateWrapUp()`. Note: `startWrapUp` gained an optional `tools` parameter (used for the wrap-up LLM call); `beginWrapUp()` also flushes stale pending tool calls via `skipPendingTools()`.
+> **Status:** Implemented. The Triologue wrap-up API (`beginWrapUp`/`finishWrapUp`/`commitWrapUp`/`rollbackWrapUp`/`hasActiveWrapUp`) is in `src/loop/triologue.ts`. The `startWrapUp(triologue, tools?)` orchestration is in `src/loop/esc-wrap-up.ts`. The wrap-up lifecycle STATE and the commit/rollback policy (`WrapUpState`, `WRAP_UP_GRACE_PERIOD_MS`, `evaluateWrapUp()`, `beginWrapUpState()`/`settleWrapUp()`/`getWrapUpState()`/`hasPendingWrapUp()`/`markWrapUpShown()`) live in the framework-free `src/loop/wrap-up-state.ts`; `src/loop/states/prompt.ts` imports `evaluateWrapUp()` from there and applies the verdict with `triologue.commitWrapUp()` / `triologue.rollbackWrapUp()`.
 
-## Problem
+## Problem (the pre-redesign state)
 
-The current `esc-wrap-up.ts` has a triologue parity issue. When ESC interrupts
-an LLM call, `startWrapUp()` manually snapshots messages and runs a background
-LLM call. The wrap-up content is later injected via `injectWrapUp()`, bypassing
-normal triologue append methods.
+The pre-redesign `esc-wrap-up.ts` had a triologue parity issue. When ESC
+interrupted an LLM call, `startWrapUp()` manually snapshotted messages and ran a
+background LLM call. The wrap-up content was later injected via `injectWrapUp()`,
+bypassing normal triologue append methods.
 
 ### Root Cause
 
@@ -132,62 +132,49 @@ hasActiveWrapUp(): boolean {
 }
 ```
 
-### Updated `esc-wrap-up.ts`
+### `esc-wrap-up.ts`
 
 ```ts
-// startWrapUp now calls triologue.beginWrapUp() instead of snapshotting
-export function startWrapUp(triologue: Triologue): void {
+// startWrapUp calls triologue.beginWrapUp() instead of snapshotting.
+// beginWrapUp() first flushes any stale pending tool calls via
+// skipPendingTools(), so the wrap-up turn never interposes user→user on top
+// of an unresolved assistant(tool_calls) (the shape DeepSeek rejects).
+export function startWrapUp(triologue: Triologue, tools?: Tool[]): void {
   triologue.beginWrapUp();
 
-  const promise = runWrapUpLLM(triologue);
-
-  wrapUpState = {
-    promise,
-    content: null,
-    completedAt: null,
-    shown: false,
-    triologue,
-  };
+  const promise = runWrapUpLLM(triologue, tools);
+  beginWrapUpState(promise, triologue);   // state lives in wrap-up-state.ts
 
   promise.then((content) => {
-    if (wrapUpState.promise !== promise) return;
-    wrapUpState.content = content;
-    wrapUpState.completedAt = Date.now();
+    if (!settleWrapUp(promise, content)) return;  // stale capsule — ignore
 
     if (content) {
-      // Try to add agent response. If triologue was already rolled back
-      // (user submitted quickly), this is a no-op (wrapUpMark === -1).
+      // If the triologue was already rolled back (user submitted quickly),
+      // finishWrapUp is a no-op (wrapUpMark === -1).
       triologue.finishWrapUp(content);
     }
   });
 }
 
-// Simplified public API — no more injectWrapUp()
-export function isWrapUpReady(): boolean {
-  return wrapUpState.content !== null && wrapUpState.content !== '';
-}
-
-export function commitWrapUp(triologue: Triologue): void {
-  triologue.commitWrapUp();
-  clearWrapUp();
-}
-
-export function rollbackWrapUp(triologue: Triologue): void {
-  triologue.rollbackWrapUp();
-  clearWrapUp();
-}
+// Liveness is read from the state module, not tracked here:
+// isWrapUpInFlight() / hasPendingWrapUp() / getWrapUpState() (wrap-up-state.ts)
 ```
 
-### Updated `prompt.ts`
+### `prompt.ts`
 
 ```ts
 // Quick-return ESC: Handle wrap-up timing logic
-const wrapUpAction = shouldAppendWrapUp();
-if (wrapUpAction === 'append') {
-  commitWrapUp(triologue);    // keep the wrap-up turn
-} else {
-  rollbackWrapUp(triologue);  // remove wrap-up messages
+// The wrap-up turn is already in the triologue (beginWrapUp + finishWrapUp);
+// only the verdict has to be applied.
+if (triologue.hasActiveWrapUp()) {
+  const action = evaluateWrapUp();   // from src/loop/wrap-up-state.ts
+  if (action === 'commit') {
+    triologue.commitWrapUp();        // keep user_wrap + agent_wrap
+  } else {
+    triologue.rollbackWrapUp();      // truncate back to wrapUpMark
+  }
 }
+clearWrapUp();
 
 // Bridge tool → user gap: if last role is 'tool', insert placeholder
 if (triologue.getLastRole() === 'tool') {
@@ -299,7 +286,8 @@ If ESC is pressed during a tool execution (not LLM), the flow in `tool.ts`:
 ```
 system, user, [tool1]?, tool1!
 
-# ESC pressed → tool.ts calls skipPendingTools() + startWrapUp()
+# ESC pressed → tool.ts calls skipPendingTools(), then returns STOP
+# STOP calls startWrapUp()
 
 # skipPendingTools adds placeholder tool results
 system, user, [tool1]?, tool1!, tool1_placeholder!
@@ -336,9 +324,10 @@ Then bridge tool → user gap with agent placeholder.
 | File | Change |
 |------|--------|
 | `src/loop/triologue.ts` | Add `beginWrapUp()`, `finishWrapUp()`, `commitWrapUp()`, `rollbackWrapUp()`, `hasActiveWrapUp()`, `wrapUpMark` field |
-| `src/loop/esc-wrap-up.ts` | Replace snapshot with `triologue.beginWrapUp()`, replace `injectWrapUp()`/`shouldAppendWrapUp()` with simplified API |
-| `src/loop/states/prompt.ts` | Replace `injectWrapUp` + `shouldAppendWrapUp` with `commitWrapUp()` / `rollbackWrapUp()` |
-| `src/loop/agent-io.ts` | Keep letter-box display polling as-is (reads from `wrapUpState.content`) |
+| `src/loop/esc-wrap-up.ts` | Replace snapshot with `triologue.beginWrapUp()`, replace `injectWrapUp()`/`shouldAppendWrapUp()` with the simplified API |
+| `src/loop/wrap-up-state.ts` | Own the wrap-up lifecycle state and the pure policy (`WrapUpState`, `WRAP_UP_GRACE_PERIOD_MS`, `evaluateWrapUp()`, `beginWrapUpState()`/`settleWrapUp()`/`getWrapUpState()`/`hasPendingWrapUp()`/`markWrapUpShown()`/`clearWrapUp()`) |
+| `src/loop/states/prompt.ts` | Replace `injectWrapUp` + `shouldAppendWrapUp` with `evaluateWrapUp()` + `commitWrapUp()` / `rollbackWrapUp()` |
+| `src/loop/agent-io.ts` | Keep letter-box display polling as-is (reads `getWrapUpState()` from `wrap-up-state.ts`) |
 
 ## Benefits
 

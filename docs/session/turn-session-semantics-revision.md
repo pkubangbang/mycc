@@ -2,8 +2,8 @@
 
 ## Problem
 
-The `turn.*` and `session.*` hook condition scopes share a `Sequence.clear()`
-method that zeroes BOTH on compaction. This is wrong:
+A single `Sequence.clear()` that zeroed BOTH the `turn.*` and `session.*`
+scopes on compaction treats them as one lifetime. They are not:
 
 - **`turn.*`** should mean "events since the last turn boundary" — a turn spans
   from a user query (or autonomous event) through all tool calls and LLM stages
@@ -14,10 +14,12 @@ method that zeroes BOTH on compaction. This is wrong:
   This is the current behavior and is correct.
 
 Additionally, in **daemon/auto mode**, PROMPT short-circuits to AWAIT
-(`prompt.ts` line 165: `if (autoState.getAuto()) return AgentState.AWAIT`)
-BEFORE reaching `markPromptBoundary()`. So `turn.*` accumulates forever
-without clearing — a bug. Moving the boundary to STOP (reached in all modes)
-fixes this.
+(`prompt.ts`: `if (autoState.getAuto() && !hasSeededFirstQuery) return
+AgentState.AWAIT`) BEFORE reaching `markPromptBoundary()`. So `turn.*`
+accumulates forever without clearing — a bug. Moving the boundary to STOP
+(reached in all modes) fixes this. `hasSeededFirstQuery` is the exception to
+that short-circuit: a restored first query must not be swallowed by auto
+redirection, so it falls through to the normal prompt path.
 
 Finally, there is no compaction-immune counter for "has substantial work
 happened this session." `session.count()` is compaction-fragile, so the
@@ -100,8 +102,8 @@ fullClear(): void {
 }
 ```
 
-Keep `clear()` temporarily as an alias for `fullClear()` (backward compat
-during migration). Remove after all callers migrated.
+There is no `clear()` alias: every caller names `compactReset()` or
+`fullClear()` explicitly, so the two behaviours can never be confused.
 
 **Update class docblock:**
 
@@ -137,41 +139,46 @@ wraps all three calls and is invoked before each):
 | catch block | error recovery → PROMPT |
 
 (The `awaitTeammates` switch handles 'esc'/'all done'/'default' in one branch,
-so the table lists 4 logical sites but 5 physical `return AgentState.PROMPT`
-statements — the catch block is the 5th.)
+so the table lists 4 logical sites but more physical `return
+AgentState.PROMPT` statements — the `'holding'`, `'failed'` and `'timeout'`
+arms and the catch block all end the turn too and call `markTurnBoundary()`.)
 
-**NOT added before `return AgentState.COLLECT`** (lines 118, 126) — STOP→COLLECT
-is a continuation. Turn events, hook dedup, and totalTurns all persist.
+**NOT added before `return AgentState.COLLECT`** — STOP→COLLECT is a
+continuation (interactive-mode teammate mail / steering, the `'mail'` and
+`'steering'` switch arms, and a prevented stop). Turn events, hook dedup, and
+totalTurns all persist.
 
-### Section 3 — `src/loop/states/prompt.ts` (NO CHANGE)
+### Section 3 — `src/loop/states/prompt.ts` (fallback only)
 
-Lines 277 and 436 already call `env.sequence.markPromptBoundary()` +
-`env.hookExecutor.resetTurn()`. These stay as-is — they serve as fallbacks
-for paths that bypass STOP (e.g. LLM error → direct PROMPT at llm.ts:329/378).
-In normal flow they're no-ops (STOP already cleared). No `incrementTotalTurns()`
-here — that's at STOP only.
+PROMPT still calls `env.sequence.markPromptBoundary()` +
+`env.hookExecutor.resetTurn()` on both of its own paths — the seeded/typed
+first-query path and the autonomous null-skip early return — and these stay
+as-is: they serve as fallbacks for paths that bypass STOP (e.g. LLM error →
+direct PROMPT). In normal flow they're no-ops (STOP already cleared). No
+`incrementTotalTurns()` here — that's at STOP only, so a fallback path cannot
+double-count.
 
 ### Section 4 — Call-site migration
 
 **Compaction sites → `compactReset()`:**
 
-| File | Line | Context |
-|------|------|---------|
-| `src/loop/states/llm.ts` | 76 | auto-compact at LLM stage |
-| `src/loop/states/collect.ts` | 498 | hint-round signalled compaction |
-| `src/loop/states/hook.ts` | 391 | deferred compact (hook-triggered) |
-| `src/slashes/compact.ts` | 36 | `/compact` slash command |
+| File | Call site | Context |
+|------|-----------|---------|
+| `src/loop/states/llm.ts` | `needsCompact() / chat.deferredCompact` block in `handleLlm` | auto-compact at LLM stage |
+| `src/loop/states/hook.ts` | the deferred-compact branch | deferred compact (hook-triggered) |
+| `src/slashes/compact.ts` | `/compact` handler | `/compact` slash command |
 
 **Full-wipe sites → `fullClear()`:**
 
-| File | Line | Context |
-|------|------|---------|
-| `src/slashes/clear.ts` | 16 | `/clear` slash command |
-| `src/loop/agent-repl.ts` | 202 | double-Ctrl+L callback |
+| File | Call site | Context |
+|------|-----------|---------|
+| `src/slashes/clear.ts` | `/clear` handler | `/clear` slash command |
+| `src/loop/agent-repl.ts` | the display-clear callback | double-Ctrl+L callback |
 
-**Compaction-site `resetTurn()` calls** (llm.ts:82, collect.ts:499, hook.ts,
-slash/compact.ts:40) stay as-is — they re-arm hooks after mid-turn compaction.
-Idempotent with STOP's `resetTurn()` (both clear a Set). No conflict.
+**Compaction-site `resetTurn()` calls** (llm.ts next to `compactReset()`,
+hook.ts, slash/compact.ts) stay as-is — they re-arm hooks after mid-turn
+compaction. Idempotent with STOP's `resetTurn()` (both clear a Set). No
+conflict.
 
 ### Section 5 — `src/hook/evaluator.ts`
 
@@ -222,11 +229,10 @@ LIFETIME (never reset by compaction, only by /clear):
 ### Section 8 — Tests
 
 **`src/tests/hook/compact-reset-session-state.test.ts`:**
-- Update `seq.clear()` → `seq.compactReset()`.
-- Add assertion: `turn.count` is NOT reset by `compactReset()` (new behavior).
-- Add assertion: `totalTurns` is NOT reset by `compactReset()`.
+- Asserts `turn.count` is NOT reset by `compactReset()`.
+- Asserts `totalTurns` is NOT reset by `compactReset()`.
 
-**New `src/tests/hook/turn-boundary-at-stop.test.ts`:**
+**`src/tests/hook/turn-boundary-at-stop.test.ts`:**
 
 ```
 Scenario 1: Normal turn — query → 3 tool calls → STOP → PROMPT
@@ -250,15 +256,12 @@ Scenario 5: fullClear() resets totalTurns
 ```
 
 **`src/tests/loop/states/prompt-autofly.test.ts`:**
-- Line 392 test asserting `markPromptBoundary` called at PROMPT — still valid
-  (PROMPT still calls it as fallback). No change.
-
-**Existing tests with `seq.clear()`:**
-- Update to `seq.compactReset()` or `seq.fullClear()` as appropriate.
+- Asserts `markPromptBoundary` is called at PROMPT on the autonomous
+  null-skip path (PROMPT still calls it as a fallback).
 
 **`src/tests/hook/condition-executor.test.ts`:**
-- Update mock sequences to include `totalTurns: () => 0`.
-- Update any `clear()` calls to the appropriate new method.
+- Mock sequences expose `totalTurns()`, so evaluator tests can drive the
+  counter.
 
 ### Section 9 — Recompile `learn-from-past` skill
 
@@ -311,26 +314,30 @@ Condition: `session.count('skill_load#hand-over-ethics') == 0`
 | Normal turn | query→...→STOP→PROMPT | STOP→PROMPT ✓ | STOP→PROMPT ✓ | Yes |
 | Daemon cycle | AWAIT→...→STOP→PROMPT→AWAIT | STOP→PROMPT ✓ | STOP→PROMPT ✓ | Yes (fixes the bug) |
 | STOP→COLLECT (teammate mail) | STOP→COLLECT→LLM→...→STOP→PROMPT | At final STOP→PROMPT ✓ | At final STOP→PROMPT ✓ | Yes — continuation |
-| LLM error → PROMPT | LLM→PROMPT (bypasses STOP) | PROMPT fallback ✓ | NO (next STOP) | Yes — temp stale events. In daemon/auto mode the PROMPT fallback is unreachable: `prompt.ts` short-circuits `PROMPT→AWAIT` at the top when `autoState.getAuto()` is on, before reaching the fallback `markPromptBoundary()`/`resetTurn()` calls — so no double-increment can occur. The next STOP→PROMPT increments exactly once. |
+| LLM error → PROMPT | LLM→PROMPT (bypasses STOP) | PROMPT fallback ✓ | NO (next STOP) | Yes — temp stale events. In daemon/auto mode the PROMPT fallback is unreachable: `prompt.ts` short-circuits `PROMPT→AWAIT` at the top when `autoState.getAuto() && !hasSeededFirstQuery`, before reaching the fallback `markPromptBoundary()`/`resetTurn()` calls — so no double-increment can occur. The next STOP→PROMPT increments exactly once. |
 | Compaction mid-turn | LLM→compactReset→...→STOP→PROMPT | At STOP→PROMPT ✓ | At STOP→PROMPT ✓ | Yes — turn.* survives compaction |
 | Stop-trigger hooks | HOOK evaluates → STOP | Already evaluated before STOP | N/A | Yes — clearing at STOP is safe |
 | Bang/slash commands | PROMPT→PROMPT/SLASH | No (no turn happened) | No | Yes — correct to skip |
 
-## Execution order
+## Where each piece lives
 
-1. `sequence.ts` — add `totalTurns` field, `incrementTotalTurns()`,
-   `getTotalTurns()`, split `clear()` into `compactReset()` + `fullClear()`.
-   Keep `markPromptBoundary()` as events-only. Keep `clear()` as temp alias
-   for `fullClear()`.
-2. `stop.ts` — add `markPromptBoundary()` + `resetTurn()` +
-   `incrementTotalTurns()` before each `return AgentState.PROMPT` (5 sites,
-   via a `markTurnBoundary()` helper).
-3. Migrate compaction call-sites → `compactReset()`; full-wipe sites →
+1. `src/hook/sequence.ts` — the `totalTurns` field, `incrementTotalTurns()`,
+   `getTotalTurns()`, `compactReset()` and `fullClear()`.
+   `markPromptBoundary()` stays events-only.
+2. `src/loop/states/stop.ts` — the `markTurnBoundary()` helper calls
+   `markPromptBoundary()` + `hookExecutor.resetTurn()` +
+   `incrementTotalTurns()` before every `return AgentState.PROMPT`.
+3. Compaction call-sites use `compactReset()`; full-wipe sites use
    `fullClear()`.
-4. `evaluator.ts` — add `totalTurns` to `EvalContext` + evaluation logic.
-5. `condition-validator.ts` — add `totalTurns` to interfaces + mocks.
-6. `conditions.ts` — update compile prompt.
-7. Update tests.
-8. `pnpm test` to verify.
-9. Remove `clear()` alias (all callers migrated).
-10. Recompile `learn-from-past` with `totalTurns() >= 5`.
+4. `src/hook/evaluator.ts` — `totalTurns` on `EvalContext` plus the
+   `callee.type === 'Identifier'` branch in `evaluateNode`.
+5. `src/hook/condition-validator.ts` — `totalTurns` in the interfaces, the
+   mocks, and the `FUNCTION_ONLY_NAMES` guard (a bare `totalTurns` without
+   parens is rejected).
+6. `src/hook/conditions.ts` — the compile prompt's scope descriptions.
+7. Tests: `src/tests/hook/compact-reset-session-state.test.ts`,
+   `src/tests/hook/turn-boundary-at-stop.test.ts`,
+   `src/tests/hook/condition-executor.test.ts`,
+   `src/tests/hook/learn-from-past-v7-condition.test.ts`.
+8. `skills/learn-from-past/SKILL.md` — the `when` condition uses
+   `totalTurns() >= 5`.

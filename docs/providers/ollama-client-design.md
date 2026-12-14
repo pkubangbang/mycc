@@ -10,13 +10,15 @@ The Ollama client serves as the primary interface between the agent system and t
 
 ### Core Components
 
-The integration is split into three main areas:
+The integration is split into five main areas:
 
 1.  **`src/engine/ollama.ts` (The Provider)**: Robust retry, timeout, and stream-collection patterns.
 2.  **`src/engine/ollama-http.ts` / `ollama-web.ts` (Owned Transport)**: REST/NDJSON chat and embeddings, plus host-aware web tools.
 3.  **`src/engine/provider-types.ts` (Contracts)**: Provider-neutral request/response shapes shared with DeepSeek.
 4.  **`src/setup/ollama-setup.ts` (Environment Discovery)**: Handles cross-platform detection of the Ollama binary and service connectivity checks.
 5.  **`src/engine/health-check.ts` (Validation)**: A startup sequence that ensures the server is reachable, the model is available, and the system configuration (like `TOKEN_THRESHOLD`) is compatible with the model's context window.
+
+The DeepSeek adapter (`src/engine/deepseek.ts`) reuses the same transport through `src/engine/openai-compat.ts` and the same resilience utilities; `src/engine/provider-registry.ts` selects between providers, and `src/engine/rag-*.ts` holds the embedding implementations.
 
 ### Client Initialization
 
@@ -33,8 +35,8 @@ The client implements a `retryWithBackoff` utility to handle transient network e
 
 #### 2. Two-Tier Timeout System
 To prevent the agent from hanging on slow responses, the `collectStream` utility implements two distinct timeout thresholds:
-- **First-Token Timeout**: Ensures the model starts responding within a reasonable window.
-- **Inter-token Liveness Timeout**: Aborts a stalled stream while allowing slow-but-steady responses to continue.
+- **First-Token Timeout**: Ensures the model starts responding within a reasonable window. On retry after a previous first-token timeout, `escalateFirstTokenTimeout()` (`src/engine/chat-helpers.ts`) doubles the base window per attempt up to a cap, so a slow-but-alive model is not killed by a fixed window.
+- **Inter-token Liveness Timeout**: Aborts a stalled stream while allowing slow-but-steady responses to continue. It is escalated by the same helper, separately from the first-token window.
 
 #### 3. Stream Collection and Cancellation
 The `collectStream` function is provider-agnostic (working with any `AsyncIterable`) and integrates with an `AbortSignal`. This allows the agent to immediately terminate the underlying transport connection when a user cancels a request with ESC. Cancellation also reaches the initial POST before response headers arrive.

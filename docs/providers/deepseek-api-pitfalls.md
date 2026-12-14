@@ -36,7 +36,7 @@ tmux kill-session -t mycc-test
 
 **Fix:** When disabling thinking, also `delete body.reasoning_effort`.
 
-**File:** `src/engine/deepseek.ts` — body construction in `retryChat`.
+**File:** `src/engine/deepseek.ts` — `getProfile().extendBody`, which sets `thinking`/`reasoning_effort` on every chat body.
 
 ### 2. `tool_calls[].function.arguments` must be a JSON string, not an object
 
@@ -46,7 +46,7 @@ tmux kill-session -t mycc-test
 
 **Fix:** In `normalizeMessage()`, check `typeof tc.function.arguments` — if it's not a string, `JSON.stringify()` it.
 
-**File:** `src/engine/deepseek.ts` — `normalizeMessage()`.
+**File:** `src/engine/openai-compat.ts` — `normalizeMessage()` (shared by every OpenAI-compatible provider; DeepSeek's profile in `src/engine/deepseek.ts` does not re-implement it).
 
 ### 3. `tool_calls[].type` is required by DeepSeek but absent in Ollama
 
@@ -56,7 +56,7 @@ tmux kill-session -t mycc-test
 
 **Fix:** In `normalizeMessage()`, add `type: tc.type || 'function'` to each tool call.
 
-**File:** `src/engine/deepseek.ts` — `normalizeMessage()`.
+**File:** `src/engine/openai-compat.ts` — `normalizeMessage()`.
 
 ### 4. `reasoning_content` must be echoed back in subsequent requests
 
@@ -65,7 +65,7 @@ tmux kill-session -t mycc-test
 **Cause:** DeepSeek requires that when an assistant message has `tool_calls`, its `reasoning_content` MUST be included in all subsequent requests (same turn and future turns). The triologue was not storing `reasoning_content` on assistant messages — only `content` and `tool_calls` were captured.
 
 **Fix:**
-- Added `assistantReasoningContent` to `PassData` (state-machine.ts)
+- Added `assistantReasoningContent` to `ChatData` (`src/loop/state-machine.ts`)
 - Extract `reasoning_content` from LLM response in `llm.ts` and `teammate-worker.ts`
 - Added optional `reasoningContent` parameter to `triologue.agent()`
 - `triologue.agent()` stores it in the message so `normalizeMessage()` can echo it back
@@ -80,7 +80,7 @@ tmux kill-session -t mycc-test
 
 **Fix:** In `normalizeMessage()`, for assistant messages with tool_calls that lack reasoning_content, set it to empty string `""`. DeepSeek accepts this for messages generated without thinking mode.
 
-**File:** `src/engine/deepseek.ts` — `normalizeMessage()`.
+**File:** `src/engine/openai-compat.ts` — `normalizeMessage()` (assistant messages with `tool_calls` always get `reasoning_content`, defaulting to `''`).
 
 ### 6. DSML tags leak into content stream (ASCII-pipe AND fullwidth-vline forms)
 

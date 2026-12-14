@@ -48,13 +48,16 @@ src/context/
 ```
 src/context/
 
-├── parent-context.ts           # ParentContext class
+├── parent-context.ts           # ParentContext class + buildIpcHandlers()
 ├── child-context.ts            # ChildContext class
 ├── parent/                     # Parent implementations
 │   ├── core.ts                 # Core
 │   ├── issue.ts                # IssueManager
 │   ├── team.ts                 # TeamManager
-│   └── wiki.ts                 # WikiManager
+│   ├── wiki.ts                 # WikiManager
+│   ├── wiki-skill-index.ts     # skill → wiki 索引
+│   ├── wiki-utils.ts           # wiki 辅助
+│   └── wiki-wal.ts             # wiki WAL
 ├── child/                      # Child implementations (IPC wrappers)
 │   ├── core.ts                 # ChildCore
 │   ├── issue.ts                # ChildIssue
@@ -62,13 +65,18 @@ src/context/
 │   ├── wiki.ts                 # ChildWiki
 │   └── ipc-helpers.ts          # IPC primitives
 ├── shared/                     # Shared implementations (used by both)
+│   ├── base-core.ts            # BaseCore - workDir/mindmap
 │   ├── todo.ts                 # Todo
 │   ├── mail.ts                 # MailBox
 │   ├── bg.ts                   # BackgroundTasks
-│   └── loader.ts               # Loader
+│   ├── loader.ts               # Loader
+│   ├── registry.ts             # ConditionRegistry
+│   └── format-issue.ts         # Issue 格式化
+├── grant/                      # 授权系统
 ├── ipc-registry.ts             # IPC handler registration (used by parent)
 ├── memory-store.ts
 ├── worktree-store.ts
+├── turn-watchdog.ts
 └── teammate-worker.ts
 ```
 

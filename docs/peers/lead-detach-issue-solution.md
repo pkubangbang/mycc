@@ -1,5 +1,9 @@
 # Lead Detach Issue & Solution
 
+Status: **IMPLEMENTED** — `src/native/daemon-wrapper/{main.go,go.mod}` and the
+committed `bin/mycc-daemon.exe`, the relaxed IPC guard, the `process.send?.()`
+rewrites, and the `windowsHide` removal are all in the tree.
+
 ## Problem History
 
 ### Issue 1 — Daemon Lead Silent Exit (Windows-only)
@@ -127,10 +131,12 @@ installing from npm get the binary — no Go toolchain needed.
 **Prerequisite:** Install Go (`winget install GoLang.Go`) — dev-only, not a
 user dependency.
 
-### Section 2 — Modify `startDaemonLead()` in `src/index.ts`
+### Section 2 — Modify the daemon launch path (`spawnDaemonLead()` in `src/utils/daemon-launch.ts`, called from `startDaemonLead()` in `src/index.ts`)
 
 Replace the direct `spawnTsx` call with spawning the Go wrapper binary on
-Windows. On non-Windows, keep the existing `spawnTsx` approach.
+Windows. On non-Windows, keep the existing `spawnTsx` approach. The wrapper
+prints the Lead's real PID on stdout (`child.pid` is the wrapper's PID), which
+`spawnDaemonLead()` parses and returns.
 
 ```typescript
 function startDaemonLead(): void {
@@ -175,12 +181,13 @@ function startDaemonLead(): void {
 
 ### Section 3 — Relax IPC Guard for Daemon Mode
 
-The Lead's `agent-repl.ts:54` guard `if (!process.send)` blocks startup
-without Node.js IPC. The Go wrapper can't do Node.js IPC. Since the daemon
+The Lead's startup guard `if (!process.send)` at the top of `main()` in
+`src/loop/agent-repl.ts` blocks startup without Node.js IPC. The Go wrapper
+can't do Node.js IPC. Since the daemon
 Lead's IPC is fire-and-forget (Coordinator exits immediately, all messages
 are harmlessly dropped), we relax the guard for daemon mode.
 
-**`src/loop/agent-repl.ts` line 54:**
+**`src/loop/agent-repl.ts`, the guard at the top of `main()`:**
 ```typescript
 // BEFORE:
 if (!process.send) {
@@ -198,13 +205,12 @@ if (!process.send && !shouldDaemon()) {
 **Fix unguarded `process.send!()` calls** (would crash with `undefined` when
 no IPC):
 
-| File | Line | Current | Fixed |
+| File | Site | Current | Fixed |
 |------|------|---------|-------|
-| `agent-repl.ts` | 333 | `process.send({ type: 'ready' })` | `process.send?.({ type: 'ready' })` |
-| `agent-repl.ts` | 456 | `process.send({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
-| `daemon-init.ts` | 69 | `process.send!({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
-| `daemon-init.ts` | 82 | `process.send!({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
-| `signal-handlers.ts` | 64 | `process.send!({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
+| `src/loop/agent-repl.ts` | REPL ready | `process.send({ type: 'ready' })` | `process.send?.({ type: 'ready' })` |
+| `src/loop/agent-repl.ts` | shutdown path | `process.send({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
+| `src/loop/daemon-init.ts` | fatal-startup exit, both sites | `process.send!({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
+| `src/loop/signal-handlers.ts` | signal shutdown | `process.send!({ type: 'exit' })` | `process.send?.({ type: 'exit' })` |
 
 All other `process.send` calls in the codebase are already guarded with
 `if (process.send)` — no changes needed.
@@ -212,13 +218,13 @@ All other `process.send` calls in the codebase are already guarded with
 ### Section 4 — Remove `windowsHide: true` from `spawnTsx`
 
 Per the user's instruction, remove the `windowsHide: true` line from
-`spawnTsx()` in `src/utils/tsx-run.ts` (line ~228). It's redundant:
+`spawnTsx()` in `src/utils/tsx-run.ts`. It's redundant:
 `DETACHED_PROCESS` (from `detached: true`) already means no console, and
 without `detached: true` the child inherits the parent's console (which is
 the terminal — no flashing). The `windowsHide` was a false fix that never
 propagated to grandchildren.
 
-Also remove the JSDoc comment about `windowsHide` on lines ~221-226.
+Also remove the JSDoc comment about `windowsHide` from the same function.
 
 ### Section 5 — Export `getTsxLoaderPath()` from `tsx-run.ts`
 

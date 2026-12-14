@@ -4,6 +4,11 @@ Live observation of a real blocking teammate question, scratch instance
 session e797e7a, mycc 0.11.13, `--serve 8237`. Captures in
 `%TEMP%\mycc-before-observe\shots\` (copies staged in `.mycc/longtext/`).
 
+> **状态：§3.2 的设计已实施。** `src/web/src/components/QuestionDock.vue` 由
+> `ChatInput.vue` 导入并挂载为 `:questions="state.questionQueue"`；待答问题队列
+> 已迁出 `TeamManager`，由 `src/loop/question-center.ts` 持有。§1 的 BEFORE 观察
+> 保留为对照证据。
+
 ---
 
 ## 1. BEFORE — what actually happens today (observed)

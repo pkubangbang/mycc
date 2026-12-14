@@ -17,8 +17,8 @@ never written to. So the forked instance runs in parallel with its own session i
 ## Implementation details
 
 `src/slashes/fork.ts` implements the command with platform-specific handling:
-- **Windows**: uses `node.exe` + `bin/mycc.js` (single-quoted PowerShell paths), opens via `wt.exe` with `-EncodedCommand` (Base64 UTF-16LE) to avoid `wt.exe`'s `;` splitting bug.
-- **Unix**: uses `node_modules/.bin/tsx` + `src/index.ts`, opens via native terminal emulator.
+- **Windows**: launches `node.exe` + `bin/mycc.js` (single-quoted PowerShell paths) and hands the terminal a `powershell -NoExit -EncodedCommand <Base64 UTF-16LE>` command, so the script carries no `;`, quotes or spaces — this sidesteps `wt.exe`'s habit of splitting on `;` even inside one argv element (the same mechanism documented in `docs/peers/peer-launch-windows.md`).
+- **Unix**: launches `node_modules/.bin/tsx` + `src/index.ts`, opened through the shared `openTerminal()` helper (`src/utils/open-terminal.ts`), which probes the available native emulator.
 - Supports `--env KEY=VALUE` flags to forward environment variables to the forked instance.
 - Forwards `--skip-healthcheck` if the current instance was started with it.
 - Falls back to printing manual instructions if no terminal can be opened automatically.

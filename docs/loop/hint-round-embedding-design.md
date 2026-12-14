@@ -13,7 +13,7 @@ The "same tool repetition" heuristic is coarse — it cannot detect **semantic d
 
 ## Solution
 
-Introduce a **`RequestEmbeddingTracker`** that maintains an in-memory rolling window of the last 20 agent tool calls, converts each into an embedding vector via Ollama's existing `getEmbedding()`, and computes cosine similarity to detect semantic duplication. The max similarity is mapped to a delta of +0 to +2 and added to the confusion index.
+Introduce a **`RequestEmbeddingTracker`** that maintains an in-memory rolling window of the last 20 agent tool calls, converts each into an embedding vector via Ollama's existing `getEmbedding()`, and computes cosine similarity to detect semantic duplication. The max similarity is mapped to a delta of +0, +1 or +3 and added to the confusion index.
 
 The old "same tool name in last 5 calls" repetition heuristic is **removed entirely** from the lead agent's `tool.ts` — the embedding-based approach subsumes it.
 
@@ -57,7 +57,7 @@ class RequestEmbeddingTracker {
   getMaxSimilarity(): number
 
   /**
-   * Map a similarity score (0.0–1.0) to a confusion delta (0–2).
+   * Map a similarity score (0.0–1.0) to a confusion delta (0–3).
    *   < 0.7   → 0  (no significant similarity)
    *   0.7–0.85 → +1 (moderate similarity — possible loop)
    *   > 0.85  → +3 (high similarity — likely stuck)
@@ -152,9 +152,12 @@ The `addEntry()` call happens **before** this scoring block, so `getMaxSimilarit
 
 **Error results still add +2** (unchanged).
 
-### 3. Integration in `src/loop/states/collect.ts`
+### 3. Integration with the hint round
 
-No change needed here — the confusion index already drives the hint round trigger. The embedding-based scoring feeds into the same confusion index, so the existing `confusionIndex >= CONFUSION_THRESHOLD` check works automatically.
+No change needed: the confusion index already drives the hint round trigger. The
+embedding-based scoring feeds into the same confusion index, so the existing
+`confusionIndex >= CONFUSION_THRESHOLD` / `messageCount >= MIN_MESSAGES_FOR_HINT`
+check in `src/loop/hint-round.ts` works automatically.
 
 ### 4. Integration in `src/loop/hint-round.ts`
 

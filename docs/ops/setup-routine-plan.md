@@ -19,7 +19,7 @@ Interactive setup wizard for first-time installation or environment recovery whe
 | `DEEPSEEK_HOST` | No | `https://api.deepseek.com` | DeepSeek API endpoint (DeepSeek provider) |
 | `DEEPSEEK_API_KEY` | No | (empty) | DeepSeek API key (sensitive; DeepSeek provider) |
 | `DEEPSEEK_MODEL` | No | `deepseek-chat` | DeepSeek model name (DeepSeek provider) |
-| `TOKEN_THRESHOLD` | No | `50000` | Context limit threshold |
+| `TOKEN_THRESHOLD` | No | `100000` | Context limit threshold (`DEFAULT_TOKEN_THRESHOLD` in `src/config.ts`) |
 | `EDITOR` | No | Platform default | Text editor for file editing |
 
 ## User Flow
@@ -115,7 +115,7 @@ src/setup/
 | File | Changes |
 |------|---------|
 | `src/index.ts` | Add `--setup` flag handling, show setup instruction on env validation failure |
-| `src/config.ts` | Export `ENV_REQUIREMENTS` for reuse (imported from `src/setup/prompts.ts`) |
+| `src/config.ts` | Import `ENV_REQUIREMENTS` from `src/setup/prompts.ts` and iterate it in `validateEnv()` |
 
 ## Success Criteria
 

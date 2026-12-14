@@ -35,7 +35,7 @@ must therefore be an absolute, directly-invocable path, probed in this order:
 Nothing resolved ⇒ fall back to the bare `mycc` name (best effort).
 
 Quoting: the launch command is passed with the PowerShell call operator
-(`& '<abs launcher>' '--session-id' '<sid>' …`, `'` doubled inside tokens) so
+(`& '<abs launcher>' '--name' '<group>:<peer>' …`, `'` doubled inside tokens) so
 space-bearing paths/args stay one token; POSIX uses `'a'\''b'` escaping.
 
 `.cmd`/`.bat` shims in the **terminal** path stay wrapped in `cmd /c` —

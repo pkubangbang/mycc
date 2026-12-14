@@ -14,7 +14,7 @@ Ranked by frequency in `src/**/*.ts` and docs. Terms are core to the mycc agent 
 | 8 | autofly | Auto-mode engagement gate that arms at the PROMPT stage after a per-turn LLM streak (`--autofly=N`) |
 | 9 | autoCompact / microCompact | Context-budget compaction: micro summarizes small spans; autoCompact fires past `TOKEN_THRESHOLD` |
 | 10 | brief | The checkpoint/status tool — a user-visible, journal-durable progress note with confidence 0-10 |
-| 11 | mindmap | Compiled knowledge tree from `MYCC.md`, navigated on demand via `get_node` |
+| 11 | mindmap | Compiled knowledge tree from `MYCC.md`, navigated on demand with the `recall` tool (`src/tools/recall.ts`); on disk it is `mindmap.json` plus `mindmap-patch.jsonl` |
 | 12 | session | A mycc run instance; stored as JSONL triologue, sealed on exit, reloadable via `/load` |
 | 13 | session-id | Unique identifier per session, used to address peers (`mail_to("<session-id>/lead")`) |
 | 14 | peer wire | Dialed WebSocket connection between mycc instances (`peer_connect`, `wire-client`, `peer-wire.ts`) |

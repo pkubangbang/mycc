@@ -66,8 +66,9 @@ STOP
 | Producer of the hold | `src/loop/states/hook.ts` (normal terminal append) |
 | Checker + naming | `src/loop/states/stop-conclusion.ts` |
 | STOP hook point + flush | `src/loop/states/stop.ts` |
-| Archiving trigger (shared) | `src/loop/title-archive-trigger.ts` |
--> 补充：`compactSegment` 的实现在 `src/loop/triologue/segment-archive.ts`（`SegmentArchiver` 类，含 `MIN_SEGMENT_TOKENS = 2000` 与 `ARCHIVE_WATCHDOG_MS`，默认 120s）；facade 侧的 `installCompacted` / `compactChain` 仍在 `src/loop/triologue.ts`（`:883` / `:103`），`emitControl` 已支持 `'segment-archive'`（`:219`）。`triggerTitleArchive` 见 `title-archive-trigger.ts:21`。
+| Archiving trigger (shared) | `src/loop/title-archive-trigger.ts` (`triggerTitleArchive`) |
+| Segment archiving | `src/loop/triologue/segment-archive.ts` (`SegmentArchiver`, `MIN_SEGMENT_TOKENS = 2000`, `ARCHIVE_WATCHDOG_MS` default 120s / `MYCC_ARCHIVE_WATCHDOG_MS`) |
+| Facade side of the swap | `src/loop/triologue.ts` (`installCompacted`, `compactChain`; `emitControl` accepts `'clear' \| 'compact' \| 'rollback' \| 'segment-archive'`) |
 
 ## Tests
 

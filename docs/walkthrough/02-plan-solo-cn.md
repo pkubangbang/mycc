@@ -40,7 +40,7 @@ plan >> 我需要先了解项目结构，然后再做修改
 |--------|----------|-----------|
 | **提示前缀** | `agent >>`（黄底黑字） | `plan >>`（蓝底白字） |
 | **使命** | "使用工具完成任务" | "产出一个清晰、可执行的计划" |
-| **代码修改** | 允许 | **禁止** |
+| **代码修改** | 允许 | **禁止**（`allowed_file`、工具输出目录、wiki 工具除外） |
 | **工具访问** | 全部 30+ 工具 | 只读子集 |
 | **Bash 命令** | 完整执行 | 仅 READ/TEST 动词 |
 | **困惑评分** | 标准 | 每轮助手回合 +1 |
@@ -93,7 +93,7 @@ if (ctx.core.getMode() === 'plan') {
 }
 ```
 
-在计划模式下，代理无法采取生产性行动（写文件、运行构建）。它只能阅读和探索。系统加速了困惑时钟，使得**提示轮次触发得更早**——代理能更频繁地获得指导。
+在计划模式下，代理无法对项目源码采取生产性行动（写文件、运行构建）。它只能阅读和探索。系统加速了困惑时钟，使得**提示轮次触发得更早**——代理能更频繁地获得指导。
 
 ---
 
@@ -122,6 +122,8 @@ LLM 不写代码，而是专注于探索：
 | 编辑文件 | `edit_file` | 授权系统拒绝："计划模式已激活" |
 | 破坏性 bash | 带有 WRITE/EDIT/DELETE/BUILD/INSTALL 的 `bash` | Bash 裁判拒绝："不能在计划模式下 WRITE" |
 | 交互终端 | `hand_over` | 被阻止 |
+
+三处豁免仍然可写（`src/context/grant/grant-evaluator.ts` 的 `isPlanModeWritablePath`）：`getAllowedFile()` 指定的那一个文件（`plan_on(allowed_file=…)` / `/plan on <file>`）、`getPlanModeWritableDirs()` 的工具输出目录（`.mycc/longtext`、`.mycc/imgcache`——存放瞬时分析产物，不是项目源码），以及 wiki 工具 `wiki_prepare`/`wiki_put`。
 
 ### 十字路口仍然工作
 
@@ -165,7 +167,7 @@ if (mode === 'plan') {
   if (request.path && allowedFile && resolvedRequested === resolvedAllowed) {
     return { approved: true }; // 允许文件例外
   }
-  return { approved: false, reason: '计划模式已激活——代码修改暂时受限。' };
+  return { approved: false, reason: 'Plan mode is ACTIVE - code changes are temporarily restricted.' };
 }
 ```
 
@@ -173,7 +175,7 @@ if (mode === 'plan') {
 
 ## 第五幕：TOOL——只读执行
 
-计划模式下的工具执行很直接——只有只读工具能成功。
+计划模式下的工具执行很直接——只读工具能成功，唯一能落地的写入是计划模式的豁免项（`allowed_file` 目标、`.mycc/longtext`、`.mycc/imgcache` 以及 wiki 工具）。
 
 ### 什么能工作
 
@@ -201,15 +203,16 @@ bash({ command: "ls src/", intent: "READ SOURCE TO explore structure" })
 ```typescript
 // 写入——被阻止
 write_file({ path: "src/math.ts", content: "..." })
-// 错误：计划模式：禁止修改代码
+// 错误：Plan mode is ACTIVE - code changes are temporarily restricted.
 
 // 编辑——被阻止
 edit_file({ path: "src/math.ts", old_text: "...", new_text: "..." })
-// 错误：计划模式：禁止修改代码
+// 错误：Plan mode is ACTIVE - code changes are temporarily restricted.
 
 // 破坏性 bash——被阻止
 bash({ command: "npm install lodash", intent: "INSTALL DEPENDENCY TO add lodash" })
-// 错误：不能在计划模式下 INSTALL。动词 "INSTALL" 会修改状态。
+// 错误：Cannot INSTALL in plan mode. Verb "INSTALL" modifies state.
+//        Switch to normal mode first or use a read-only verb like [READ] or [TEST].
 ```
 
 ### TOOL 状态中的困惑评分
@@ -316,7 +319,7 @@ agent >> 好的，让我来实现斐波那契函数。
 - **文档审查**：阅读现有文档而不编辑
 - **教学场景**：当用户想学习而不让代理做出修改时
 
-通过移除写代码的能力，代理专注于理解、分析和规划。更快的困惑时钟确保代理不会陷入无休止的探索循环。
+通过让项目代码保持只读，代理专注于理解、分析和规划。更快的困惑时钟确保代理不会陷入无休止的探索循环。
 
 ---
 
@@ -349,7 +352,7 @@ agent >> 好的，让我来实现斐波那契函数。
 - **COLLECT**：相同管道，但困惑上升更快
 - **LLM**：使用计划模式系统提示词，`think: true`
 - **HOOK**：授权系统拒绝 WRITE/EDIT/DELETE/BUILD/INSTALL 动词
-- **TOOL**：只有只读工具成功
+- **TOOL**：只读工具成功（外加计划模式的写入豁免项）
 - **STOP**：正常，但提示符保持 `plan >>`
 
 ---

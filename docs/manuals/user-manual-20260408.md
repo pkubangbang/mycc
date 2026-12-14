@@ -1,7 +1,8 @@
 # mycc User Manual
 
 **Version:** 1.0  
-**Last Updated:** April 8, 2026
+**Last Updated:** April 8, 2026  
+**Status:** Superseded — `docs/manuals/user-manual-20260507.md` (Version 2.0) is the current manual. This file is kept as the historical record of the 1.0 command set and feature descriptions.
 
 ---
 

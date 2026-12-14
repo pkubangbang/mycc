@@ -26,8 +26,8 @@ Authorization: Bearer <DEEPSEEK_API_KEY>
 
 | 模型 ID | 说明 |
 |---------|------|
-| `deepseek-v4-pro` | 旗舰模型，最强推理能力 |
-| `deepseek-v4-flash` | 快速模型，低延迟 |
+| `deepseek-v4-pro` | 旗舰模型，最强推理能力；mycc 的 `DEEPSEEK_MODEL` 默认值 |
+| `deepseek-flash` | 快速模型，低延迟，且是 `/chat/completions` 上接受 `image_url` 图像输入的模型；mycc 的 `DEEPSEEK_VISION_MODEL` 默认值 |
 
 ---
 
@@ -38,7 +38,7 @@ Authorization: Bearer <DEEPSEEK_API_KEY>
 | 字段 | 类型 | 必需 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | `messages` | `object[]` | **是** | — | 对话消息列表 |
-| `model` | `string` | **是** | — | 模型 ID，可选 `deepseek-v4-flash` / `deepseek-v4-pro` |
+| `model` | `string` | **是** | — | 模型 ID，可选 `deepseek-v4-pro` / `deepseek-flash` |
 | `thinking` | `object` | 否 | — | 思考模式开关，`{"type": "enabled"/"disabled"}` |
 | `reasoning_effort` | `string` | 否 | `"high"` | 推理强度：`high` / `max`；`low`/`medium` 映射为 `high`，`xhigh` 映射为 `max`；复杂 Agent 请求自动设为 `max` |
 | `max_tokens` | `integer` | 否 | — | 生成 completion 的最大 token 数 |
@@ -261,6 +261,24 @@ JSON 模式要求：
   }
 }
 ```
+
+### 2.11 image_url — 图像输入
+
+图像只能出现在 `user` 消息的 `content` 中，且 `content` 从字符串变为内容块数组：一个 `text` 块加一个或多个 `image_url` 块。
+
+```json
+{
+  "role": "user",
+  "content": [
+    { "type": "text", "text": "描述这张图" },
+    { "type": "image_url", "image_url": { "url": "data:image/png;base64,<BASE64>" } }
+  ]
+}
+```
+
+- `image_url.url` 可以是 base64 `data:` URL（mycc 的 `imgDescribe` 即走这条路，见 `src/engine/openai-compat.ts` 的 `toWireMessages()`）。
+- 接受图像输入的模型 ID 是 `deepseek-flash`（mycc 的 `DEEPSEEK_VISION_MODEL` 默认值）。
+- `thinking: {"type": "enabled"}` 与图像输入可以同时使用。
 
 ---
 

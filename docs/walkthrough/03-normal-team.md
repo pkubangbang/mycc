@@ -59,7 +59,7 @@ The `TeamManager.createTeammate()` method:
 Each teammate runs its own **autonomous agent loop** with:
 - **ChildContext**: A restricted version of AgentContext where write operations go through IPC to the parent
 - **silentLoader**: A Loader instance that suppresses non-critical warnings
-- **Child scope tools**: A subset of tools (no `tm_create`, `tm_remove`, `tm_await`, `broadcast`, `order`, `hand_over`, `plan_on/off`)
+- **Child scope tools**: A subset of tools (no `tm_create`, `tm_remove`, `tm_await`, `broadcast`, `hand_over`, `plan_on/off`)
 
 ---
 
@@ -104,7 +104,6 @@ The teammate has no human user. Its "prompt" comes from the mailbox. In the PROM
 Teammates cannot:
 - Spawn their own teammates (`tm_create`, `tm_remove`, `tm_await`)
 - Broadcast to the team (`broadcast`)
-- Use `order` (combined mail_to + await)
 - Open interactive terminals (`hand_over`)
 - Switch modes (`plan_on`, `plan_off`)
 
@@ -255,33 +254,43 @@ broadcast({
 })
 ```
 
-### order — Synchronous Task Assignment
+### Synchronous Task Assignment
 
-The `order` tool combines `mail_to` + `tm_await` into a single call:
+Dispatching a task and waiting for it is two tools, `mail_to` then `tm_await`:
 
 ```typescript
-order({
+mail_to({
   name: "extractor",
   title: "Fix this specific file",
-  content: "Edit src/math/fib.ts to add error handling..."
+  content: "Edit src/math/fib.ts to add error handling...",
+  eta: 300
 })
-// Blocks until extractor completes
+// …later, when the lead needs it done before proceeding:
+tm_await({ name: "extractor" })
+// Blocks until extractor finishes (or another awaited event fires)
 ```
 
-This is useful when the lead needs a specific task done before proceeding.
+Keeping them separate is deliberate: the lead only blocks at the point where the result is actually needed, and every teammate's `mail_to(eta=…)` declares the budget the later await respects.
 
 ---
 
 ## Act 6: Monitoring and Awaiting
 
-### Two-Phase Await
+### Await Semantics
 
-When the lead calls `tm_await()`, the system enters a **two-phase wait**:
+`tm_await()` is a thin wrapper over `TeamManager.awaitTeammates()`. With no `name` it scopes to **all** teammates and re-checks once per second until one of the accepted reasons arrives:
 
-1. **Phase 1** (working → idle): Wait for all working teammates to finish their current task. Subscribers are notified when a teammate transitions to idle.
-2. **Phase 2** (idle → shutdown): Wait for idle teammates to shut down. This happens when they have no more work to do.
+| Reason | Condition |
+|--------|-----------|
+| `esc` | The user pressed ESC (neglected mode) |
+| `holding` | A teammate has a question waiting for an answer |
+| `failed` | A teammate crashed and none is still working |
+| `all done` | No teammate is in status `working` |
+| `mail` | New mail landed in the lead's mailbox |
+| `steering` | A WebUI steering note is queued |
+| `timeout` | The wait bound elapsed with a teammate still working |
 
-Each phase has a configurable timeout. If a teammate exceeds its ETA, the lead is notified.
+Passing `name` narrows every check to that one teammate. The bound comes from the tool, not the manager: an explicit `timeout` is a hard bound, while an omitted one follows the teammate's declared `mail_to(eta=…)` deadline (5 minutes when none was declared) and re-reads it between slices, so a teammate extending its budget lengthens the wait.
 
 ### Issue Tracking
 
@@ -492,7 +501,7 @@ Three layers of processes:
 - **mail_to**: Async, file-based. The sender appends to a JSONL file; the recipient reads and clears it.
 - **IPC**: Synchronous request-response. Used for write operations, grant requests, and status updates.
 - **broadcast**: Sends the same mail to all teammates' mailboxes.
-- **order**: mail_to + tm_await combined into one blocking call.
+- **tm_await**: blocks on the teammate event stream described in "Await Semantics"; usually preceded by a `mail_to` that carries the task.
 
 ### Separate Mindmaps
 
@@ -505,7 +514,7 @@ This prevents race conditions on knowledge access. If teammates need to share kn
 ### Key Design Decisions
 
 1. **File-based mail over direct IPC**: Decouples agents — they don't need to be synchronized. Mail persists even if the recipient is busy.
-2. **Two-phase await**: Prevents race conditions — the lead waits for work to complete before waiting for shutdown.
+2. **Single await over a reason whitelist**: One poll loop returns the FIRST meaningful event (`all done`, `failed`, `holding`, `mail`, `steering`, `esc`, `timeout`), so the lead reacts to whatever needs it instead of sitting through fixed phases.
 3. **Auto-claim**: Eliminates the need for explicit task assignment — idle teammates pick up work automatically.
 4. **Child scope restrictions**: Teammates can't spawn their own teammates (prevents runaway processes). Write operations go through IPC (the parent enforces plan mode and project-directory containment).
 5. **Confusion index with help request**: Teammates self-detect when they're stuck and escalate to the lead.

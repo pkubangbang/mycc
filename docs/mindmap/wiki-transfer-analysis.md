@@ -72,20 +72,22 @@ The goal: **a corrupted export JSON must never silently pollute the wiki DB, and
 
 Add a top-level `manifest` field to `WikiExportData`:
 ```ts
+interface WikiExportManifest {
+  entry_count: number;
+  content_sha256: string;              // sha256 of canonical JSON of entries+domains
+}
+
 interface WikiExportData {
   version: '1.1';                      // bump from 1.0
   exported_at: string;
   project_dir: string;
   domains: WikiDomain[];
   entries: WALEntry[];
-  manifest: {                          // NEW
-    entry_count: number;
-    content_sha256: string;            // sha256 of canonical JSON of entries+domains
-  };
+  manifest?: WikiExportManifest;       // absent in a v1.0 file
 }
 ```
-- **Export**: compute `content_sha256 = sha256(JSON.stringify({domains, entries}))` and store it.
-- **Import**: recompute and compare. If mismatch → abort import entirely, print the expected vs actual hash, do not touch the DB. This catches truncation, reordering, and any byte-level corruption that changes content.
+- **Export**: compute `content_sha256 = computeManifestHash(domains, entries)` and record `entry_count`.
+- **Import**: recompute and compare both fields. If mismatch → abort import entirely, print the expected vs actual hash, do not touch the DB. This catches truncation, reordering, and any byte-level corruption that changes content.
 
 Backward compat: if `manifest` is absent (importing a v1.0 file), import proceeds but prints a warning that integrity is unverified.
 
@@ -136,8 +138,10 @@ Currently import calls `put` (hash-equality only), bypassing `prepare()`'s embed
 | File | Change | Status |
 |---|---|---|
 | `src/slashes/wiki.ts` | `handleExport`: add `manifest` to `WikiExportData`; `handleImport`: verify manifest (abort on mismatch), verify per-entry hash (`verifyEntryHash()`), read `put()` return value, print honest breakdown | ✅ Implemented |
-| `src/slashes/wiki.ts` | `WikiExportManifest` interface, `computeManifestHash()`, `verifyEntryHash()` functions | ✅ Implemented |
+| `src/slashes/wiki.ts` | `WikiExportManifest` interface (`entry_count`, `content_sha256`), the optional `manifest?` field on `WikiExportData`, `computeManifestHash(domains, entries)`, `verifyEntryHash(entry)` | ✅ Implemented |
 | No change to `src/context/parent/wiki.ts` | `put()` already returns `PutResult` correctly — the bug was purely in the caller | ✅ Confirmed |
+
+Layers A, B and C ship in `src/slashes/wiki.ts`; Layer D (duplicate detection through `prepare()`) does not — see §7.
 
 No changes to the database layer, WAL format, or LanceDB. The fix is localized to the import/export slash command.
 

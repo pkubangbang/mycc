@@ -43,20 +43,14 @@ When a Ctrl+L key event arrives via IPC, `handleKeyEvent()` intercepts it BEFORE
 
 ### Callback registration — agent-repl.ts
 
-The callback is set in `agent-repl.ts` (the main entry point), NOT in `prompt.ts`. This is because `agent-repl.ts` has access to all the objects that need clearing (triologue, sequence, ctx.todo, ctx.issue) at startup time:
+The callback is set in `agent-repl.ts` (the main entry point), NOT in `prompt.ts`. This is because `agent-repl.ts` has access to all the objects that need clearing (triologue, sequence, ctx.todo, ctx.issue) at startup time. It registers the shared `clearConversation()` routine rather than an inline body:
 
 ```typescript
-// In agent-repl.ts main()
-agentIO.setDoubleCtrlLCallback(() => {
-  triologue.clear();
-  sequence.clear();
-  clearWrapUp();
-  ctx.todo.clear();
-  ctx.issue.clearAll();
-});
+// In agent-repl.ts, at startup
+agentIO.setDoubleCtrlLCallback(() => clearConversation());
 ```
 
-This clears more state than the original `/clear` slash command: in addition to triologue and wrap-up, it also clears the hook sequence and all todos/issues.
+`clearConversation()` is the single fresh-session routine: `triologue.clear()`, the browser-side `clearDisplayedHistory()`, `sequence.fullClear()`, `clearWrapUp()`, `ctx.todo.clear()`, `ctx.issue.clearAll()`, then `beginFreshSession(turn)` (which resets the skill-discovery throttle and invalidates the stale `TurnVars` composite sources) and `reconcileServeStateAfterClear()`. `/clear` clears the same state and additionally resets the hook dedup set via `hookExecutor.resetTurn()`; double Ctrl+L is the second entry point into the shared clear.
 
 ### setDoubleCtrlLCallback()
 

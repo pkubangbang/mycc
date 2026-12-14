@@ -2,17 +2,18 @@
 
 **Status:** design, revision 2 — incorporates the two independent design reviews
 (issues #3 store/triologue mechanics, #4 registry/cadence) against current source
-**Supersedes:** the read-time fold (`src/loop/triologue/fold-notes.ts`)
+**Supersedes:** the read-time fold (`src/loop/triologue/fold-notes.ts`, removed —
+the rules below are the only ones in force)
 **Related:** `docs/loop/note-taxonomy.md`, `docs/loop/todo-lineage-ring.md`,
 `docs/loop/pinned-todo-prevent-stop.md`
 
 ## 1. Motivation
 
 **(a) The todo list goes stale.** The lead's todo reminder fires every N COLLECT
-rounds. The note it emits is a `NUDGE`, and `foldStaleNudges` replaces any `NUDGE`
-with `[NUDGE] (earlier nudge — content elided)` as soon as **one** assistant row
-follows (`STALE_ASSISTANT_ROWS = 1`). Between firings the model reads a
-placeholder, not a list — it can be acting on a checklist it last saw several
+rounds. Under the read-time fold this replaced, every `NUDGE` became
+`[NUDGE] (earlier nudge — content elided)` as soon as **one** assistant row
+followed (`STALE_ASSISTANT_ROWS = 1`). Between firings the model read a
+placeholder, not a list — it could be acting on a checklist it last saw several
 rounds ago. Raising the cadence to 5 makes this worse, not better.
 
 **(b) Foldability is decided by category, which conflates unrelated notes.**
@@ -78,7 +79,7 @@ exactly the notes that arrive mid-batch.
 
 **The category is not changing.** `[NUDGE]` stays `[NUDGE]`; the prefix is still
 baked into content at `triologue.ts:486/494`, and two things depend on it:
-`hint-round.ts:418`'s analyzer filter (`^\[(?:NUDGE|REMINDER|WRAP_UP)\]`) and the
+`hint-round.ts`'s analyzer filter (`^\[(?:NUDGE|REMINDER|WRAP_UP)\]`) and the
 fold/anchor semantics. `NoteCategory` remains the closed union, so every derived
 category is still one of the existing literals.
 
@@ -218,7 +219,9 @@ Both retention values act on the TRUE array only. Neither replaces a message
 object with a copy, and neither rebuilds the array.
 
 **`once` — `blankNotesByTopic`, in place.** The sweep assigns
-`m.content = placeholder` on the existing object. The segment archiver snapshots
+`m.content = placeholder` on the existing object (`TriologueStore`, and the
+`keepNewest` argument keeps the newest N rows of that topic while everything
+older is blanked). The segment archiver snapshots
 the boundary message object and later aborts when
 `messageAt(anchorEnd) !== fingerprint.msg` (`segment-archive.ts:107-113`,
 `:182`), so replacing objects turns the next queued archive into "store changed
@@ -238,7 +241,7 @@ When the nearest live neighbours on BOTH sides of the row are `assistant`, the
 row is blanked instead of evicted — eviction is only taken when it is
 structurally invisible.
 
-The placeholder keeps the `[CATEGORY] ` prefix so `hint-round.ts:418`'s analyzer
+The placeholder keeps the `[CATEGORY] ` prefix so `hint-round.ts`'s analyzer
 filter still matches; elided content must not reach the analyzer.
 
 What both forms preserve: role sequence, and no `assistant → assistant`
@@ -262,7 +265,7 @@ ahead of it byte-stable between calls.
 
 After a sweep that blanked at least one row, recompute the count so `tokenCount`
 describes the in-memory snapshot and the reclaimed budget really defers
-compaction. `recomputeTokenCount()` exists (`store.ts:348`) and measures
+compaction. `recomputeTokenCount()` exists (`store.ts`) and measures
 `this.messages` — but **prefer `getRaw()`'s hole-filtered view**: the raw array
 can contain `undefined` entries after a wrap-up rollback (documented at
 `store.ts:120-129`), and `estimateTokens` dereferences `message.content`
@@ -272,7 +275,7 @@ later — `needsCompact()` at the top of the LLM stage (`llm.ts:68` →
 compaction.
 
 Incremental bookkeeping stays correct: `incrementTokenCount` adds per append
-(`store.ts:341`, called at `triologue.ts:1191`), so a post-recompute append is
+(`store.ts`, called from the `Triologue` facade), so a post-recompute append is
 consistent, and a blanked/empty content costs nothing (`utils/token.ts:79`).
 
 ## 5. Cadence — three counters, not one
@@ -335,7 +338,7 @@ skip is read-side only: the backlog file is never rewritten.
 | path | reason |
 |---|---|
 | `src/loop/triologue/fold-notes.ts` + `src/tests/fold-notes.test.ts` + `src/tests/fold-notes-integration.test.ts` | a read-time projection is a second mechanism for a job the sweep does; `STALE_ASSISTANT_ROWS`, `FOLDED_NUDGE_TEXT`, `isNudge`, `isTodoStateNote` all go |
-| the two `foldStaleNudges` call sites in `store.ts` | `getConversationForProvider` (`:425`) and the `getFullMessages` conversation loop (`:478`) |
+| the two `foldStaleNudges` call sites in `store.ts` | `getConversationForProvider()` and the `getFullMessages()` conversation loop |
 | `src/loop/todo-nudge.ts` + `src/tests/loop/todo-nudge.test.ts` | redundant module from the earlier attempt |
 | `TODO_STATE` member of `NoteCategory` (`src/types.ts`) | no longer a category |
 | `leadTodoWriteSeq` / `lastTodoWriteSeq` on `TurnVars`; the TOOL hook in `states/tool.ts` | redundant restart signal |

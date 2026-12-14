@@ -40,7 +40,7 @@ const ctx = new ChildContext(name, workDir);
 await ctx.issue.createIssue('Title', 'Content'); // 通过 IPC 发送到主进程
 ```
 
-子进程的 `skill` 模块使用 `silentLoader`（静默模式的 Loader 单例）。`peer` 模块使用 `NoopPeerModule`（子进程不参与 peer discovery）。
+子进程的 `skill` 模块使用 `silentLoader`（静默模式的 Loader 单例，`src/context/shared/loader.ts`）。`peer` 模块使用 `NoopPeerModule`（子进程不参与 peer discovery）。
 
 ## 模块实现
 
@@ -90,15 +90,15 @@ peer：跨实例 peer discovery 与通信
 
 ## core
 
-核心工具中包含"当前工作目录"、confusion index、agent 模式（plan/normal）、auto 模式等状态（`src/context/parent/core.ts`）。
+核心工具中包含"当前工作目录"、confusion index、agent 模式（plan/normal）、auto 模式等状态：workDir / mindmap / confusion index 由 `src/context/shared/base-core.ts` 的 `BaseCore` 持有（主/子进程共享），模式与 auto 状态由 `src/context/parent/core.ts` 的 `Core` 持有。
 
 ### brief：在终端打印日志信息
 该函数调用时，会通过主线程在终端打印日志信息，从而避免并发带来的日志交错。
 
-调用该函数需要提供日志级别（`'info' | 'warn' | 'error'`）、工具名称、标题、内容四部分信息。
+调用该函数需要提供日志级别（`'info' | 'warn' | 'error'`）、工具名称、标题、内容四部分信息，可选第 5 个参数 `opts?: { synthetic?, crossroad?, echoOf? }`：`synthetic` 把提示标为系统生成、`crossroad` 附带转折卡片、`echoOf` 标注为用户消息的回显（`src/types.ts` 的 `CoreModule.brief`）。
 
-### getWorkDir：获取当前工作目录
-该函数调用时，会得到当前的工作目录，以便拼接文件路径或者执行命令。
+### getWorkDir / setWorkDir：工作目录
+`getWorkDir()` 得到当前的工作目录，以便拼接文件路径或者执行命令；`setWorkDir(dir)` 改写它。两者定义在 `src/context/shared/base-core.ts` 的 `BaseCore`，由主进程与子进程的 Core 共同继承。
 
 ### question：向用户提问并等待回复
 该函数调用时，会在终端显示问题并等待用户输入，返回 `AskResult`（包含 `answer`、`reason`、`source`）。用于工具执行过程中需要用户澄清或补充信息的场景。
@@ -120,11 +120,13 @@ peer：跨实例 peer discovery 与通信
 调用该函数需要提供URL，返回网页标题和内容。
 
 ### imgDescribe / readPictureCached：图像描述
-`imgDescribe(image, prompt?, signal?)` 使用视觉模型描述图像（base64 或文件路径）。
+`imgDescribe(image, prompt?, signal?, secondImage?)` 使用视觉模型描述图像（base64 或文件路径），返回 `VisionDescription`（`description`/`confidence`/`disclaimer`/`annotations`），不是裸字符串；`secondImage` 供 `screen` 传入像素差帧。
 `readPictureCached(imagePath, prompt?, cacheToken?, signal?)` 带多焦点缓存的图像读取，返回 `PictureResult`（累积的 focus/description 对 + 缓存令牌）。缓存持久化到 `.mycc/imgcache/`，仅主进程操作缓存文件，子进程通过 IPC 委托。
 
+IPC 处理器 `core_img_describe` 把结果包成 `{ vision: result }` 回传（`src/context/parent-context.ts`），子进程侧解包的是 `vision` 字段，从而拿到与 lead 相同的可信度元数据。
+
 ### requestGrant：权限请求
-请求敏感操作（`write_file`、`edit_file`、`bash`）的权限。主进程的 Core 内部检查模式和项目目录包含关系；子进程的 Core 通过 IPC 发送到主进程评估。
+请求敏感操作（`write_file`、`edit_file`、`bash`、`wiki_put`、`wiki_prepare`）的权限。主进程的 Core 内部检查模式和项目目录包含关系；子进程的 Core 通过 IPC 发送到主进程评估。
 
 ### requestExternalPathAccess：外部路径访问
 请求访问工作区（cwd）之外的文件/目录。用户可选择授予文件夹访问、递归访问、仅文件访问或拒绝。授权是会话级别的。
@@ -133,10 +135,12 @@ peer：跨实例 peer discovery 与通信
 `getMode()` 返回 `'plan'` 或 `'normal'`。`getAuto()` / `setAuto(value)` 控制自主模式（auto mode 与 plan/normal 正交，仅 lead 使用，teammate 永远返回 false）。
 
 ### escAware：ESC 感知包装
-将慢操作包装为 ESC 可中断。ESC 按下时立即调用 `onCleanUp` 返回 fallback 结果，原 promise 在后台继续。
+将慢操作包装为 ESC 可中断：`escAware<T>(operation: (abortController: AbortController) => Promise<T>, onCleanUp: () => T | Promise<T>)`。`operation` 收到的不是裸 promise，而是派生出的 `AbortController`；ESC 按下时立即调用 `onCleanUp` 返回 fallback 结果，原 promise 在后台继续（`src/types.ts`，主进程实现在 `src/context/parent/core.ts`）。
+
+主进程与子进程都实现了它：`ChildCore` 自己监听进程级 abort token（`src/context/child/core.ts`），并非 IPC 转发。
 
 ### confusion index
-`getConfusionIndex()` / `increaseConfusionIndex(delta)` / `resetConfusionIndex()` — 混乱指数（0-20 范围），用于触发 hint round。工具错误增加（+2），语义重复通过 embedding 相似度检测增加，正常进展减少（-1）。
+`getConfusionIndex()` / `increaseConfusionIndex(delta)` / `resetConfusionIndex()` — 混乱指数（0-20 范围），用于触发 hint round。三个方法定义在 `src/context/shared/base-core.ts` 的 `BaseCore`，主/子进程共享。增减步长不固定在 Core 里，由 `src/loop` 的调用点决定（`src/loop/states/tool.ts`）：工具错误 +2；非探索工具按 `similarityToDelta(maxSim)` 加分（>0.85 → +3，≥0.7 → +1），相似度不够则 -1；探索类工具完全不影响指数。
 
 ### getMindmap / setMindmap
 获取/设置已加载的 mindmap 数据。
@@ -170,7 +174,7 @@ peer：跨实例 peer discovery 与通信
 
 ## team
 
-团队模块维护了一个团队成员列表（`src/context/parent/team.ts`）。列表的元素是 `Teammate`，包括名称、角色、工作状态（`working | idle | holding | shutdown`）、初始prompt。team 基于多进程（fork）而非多线程。
+团队模块维护了一个团队成员列表（`src/context/parent/team.ts`）。列表的元素是 `Teammate`，包括名称、角色、工作状态（`working | idle | holding | shutdown | failed`，其中 `failed` 是崩溃退出，区别于正常 `shutdown`）、初始prompt。team 基于多进程（fork）而非多线程。
 
 ### createTeammate
 创建一个新的 agent（子进程），与已有的团队协作。需要提供成员名称、角色、初始prompt。子进程与 lead 共用同一工作目录，会为新的 agent 赋予独立的 ChildContext。
@@ -181,11 +185,13 @@ peer：跨实例 peer discovery 与通信
 ### listTeammates
 获取成员名单，返回名称、角色、状态。不需要参数。
 
-### awaitTeammate
-等待指定成员完成工作。需要提供成员名称，可选超时时间（默认 300000ms）。
+### awaitTeammates
+等待一个或一群成员，是唯一的等待原语：`awaitTeammates(opts?: { name?, timeoutMs?, reasons? })`。`name` 指定单个成员（等价单成员等待），省略则等待整队；`timeoutMs` 是最大等待的安全阀，默认 10 分钟；`reasons` 限定哪些事件原因能打断等待。
 
-### awaitTeam
-等待所有其他团队成员完成工作。每个 working 的 teammate 通过 `awaitTeammate` 等待（各自尊重 ETA deadline）。返回 `{ result: string }`，result 为 `'all done'`、`'timeout'`、`'got question'` 或 `'no teammates'`。
+返回值是事件原因集合（`'all done' | 'failed' | 'holding' | 'mail' | 'steering' | 'esc' | 'timeout'`，见 `src/types.ts` 与 `src/context/parent/team.ts` 的 `accepts()` 逻辑）：`failed` 是成员崩溃（区别于正常结束），`holding` 表示成员在等用户回答，`esc` 是用户中断，始终生效、不受 `reasons` 限制。`tm_await` 工具与 `stop.ts`/`await.ts` 都调用 `awaitTeammates`。
+
+### getTeammateEtaDeadline
+`getTeammateEtaDeadline(name)` 读取 `mail_to(eta=…)` 声明的绝对截止时间（epoch ms），仅用于展示/等待提示，不会强制终止成员。
 
 ### printTeam
 返回成员列表的 toString 表示，用于组装大模型 prompt。
@@ -218,8 +224,8 @@ peer：跨实例 peer discovery 与通信
 ### hasNewMails
 返回 true/false，表示是否有未读邮件。
 
-### listMails / clearUnread
-`listMails()` 列出所有邮件。`clearUnread()` 清除未读标记（用于子进程 respawn 前清理）。
+### listMails / peekMails / listReadMails / clearUnread
+`listMails()` 列出所有邮件；`peekMails()` 读取而不清空；`listReadMails(limit = 20)` 列出已读邮件。`clearUnread()` 清除未读标记，调用点只有子进程 spawn 前（`src/context/parent/team.ts` 的 `new MailBox(name).clearUnread()`）。全部定义在 `src/context/shared/mail.ts`。
 
 ## skill
 
@@ -251,6 +257,9 @@ Issue 生命周期：`draft` →（`pending` | `in_progress`）→ `completed`/`
 
 ### getIssue
 得到指定待办事项的信息。需要提供任务编号。
+
+### releaseIssuesOwnedBy
+`releaseIssuesOwnedBy(owner, reason)` — 成员被移除或崩溃时，把它持有的 issue 释放回 `pending` 并清空 owner，返回被释放的编号列表（`src/context/parent/issue.ts`、`src/types.ts` 的 `IssueModule`）。
 
 ### listIssues
 得到所有待办事项。
@@ -285,6 +294,9 @@ Issue 生命周期：`draft` →（`pending` | `in_progress`）→ `completed`/`
 
 ### printBgTasks
 返回后台任务的 toString 表示。如果提供 pid，返回该任务的详情（含累积输出）；不提供 pid 则返回所有任务的紧凑列表。
+
+### waitForTasks / reapDeadTasks / killAllRunning
+`waitForTasks(opts?: { pid?, timeoutMs? })` 阻塞等待一个或全部任务结束，返回 `BgWaitResult`，是 `bg_await` 工具的入口。`reapDeadTasks()` 回收已死亡任务的记录。`killAllRunning()` 终止所有运行中的任务。三者定义在 `src/context/shared/bg.ts`。
 
 ### hasRunningBgTasks
 返回 true/false，表示是否有运行中的后台任务。
@@ -328,7 +340,7 @@ Domain 管理：列出所有 domain、获取单个 domain、注册新 domain。
 
 ## peer
 
-Peer 模块用于跨实例发现和通信（`src/peer/peer.ts`）。仅主进程使用（`PeerManager`），子进程使用 `NoopPeerModule`（所有方法 no-op）。
+Peer 模块用于跨实例发现和通信（`src/peer/peer.ts`）。仅主进程使用（`PeerManager`），子进程使用 `NoopPeerModule`（所有方法 no-op）。`PeerManager` 的构造函数需要 5 个参数：`(sessionId, workDir, mailboxPath, role?, daemon?)`。
 
 ### listIdentities
 获取所有已注册的 peer 身份（sessionId, workDir, mailbox, startedAt）。
@@ -363,3 +375,12 @@ Peer 模块用于跨实例发现和通信（`src/peer/peer.ts`）。仅主进程
 
 ### getBriefs / getLatestHeartbeat
 读取远程 session 的最近 brief 和最新心跳时间戳。
+
+### hasChannelWith / getChannelJoinFailures
+`hasChannelWith(sessionId)` 判断本实例与该 session 之间是否已有 channel（`mail_to` 据此提示"无回信通道"）。`getChannelJoinFailures()` 返回按 sessionId 索引的 join 失败记录。
+
+### getPid
+`getPid(sessionId)` 返回该 session 注册的进程 pid，未注册时为 null。
+
+### setVerboseLogger / setOnTombstone
+`setVerboseLogger(fn)` 注入 peer 层的 verbose 打印函数。`setOnTombstone(callback)` 注册身份文件被墓碑标记时的回调。`NoopPeerModule` 同样实现了以上全部方法，均为 no-op。

@@ -41,9 +41,24 @@ window in three named moves (`chunker.ts`):
 | **Append tail** | `growSuffixTo` | `SPAN_GROW_MAX = 672` | extend the right edge past the target so the head can move |
 | **Retract head** | `shrinkPrefixBelow` | `< SPAN_TARGET_MAX = 448` | drop left chunks only until the span is under the target again (minimal drop = maximal overlap) |
 
+Spans are not cut positions. The cut grid comes from the separate
+`createSegmenter`/`segmentsOf` in `segmenter.ts`, which partitions the stream
+into contiguous non-overlapping `Segment`s and takes two options:
+
+| Option | Default | Effect |
+|---|---|---|
+| `segMax` | `224` (= `CLAUSE_TILE_MAX`) | hard cap on one segment |
+| `splitPolicy` | `'trained'` | which punctuation may *open* a boundary: `'trained'` = every `SENT_SPLIT` mark; `'sentence'` = newline / terminator + whitespace only (a subset) |
+
+`splitPolicy` restricts *where* a boundary may fall; it does not change segment
+width, and it cannot produce a sub-`segMax` segment on its own — a segment ends
+only at a permitted boundary or at the cap.
+
 `CLAUSE_TILE_MAX = 224` is the last-resort cap: a single chunk longer than 224
 code points is tiled at exactly 224, which is the only boundary in the system
-that does not follow punctuation.
+that does not follow punctuation. A segment closed at the cap carries
+`cutKind: 'forced'` (the other kinds are `'sentence'` and `'clause'`), and a
+consumer that shows a cut to a user must refuse it.
 
 The window then crawls: append → retract → emit → append → retract → emit,
 until the end of the text, where a final span is emitted that reaches the true

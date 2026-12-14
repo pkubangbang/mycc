@@ -96,11 +96,11 @@ Four reusable steps; full autoCompact and archiving differ only in step 1:
 
 Facts established from source:
 
-- Full compaction runs **awaited at the LLM stage** (`llm.ts:65-74`:
-  `needsCompact()` at `triologue.ts:636` = `store.tokenCount > tokenThreshold`,
-  or hook-set `chat.deferredCompact` in `state-machine.ts:146/270-280`), i.e. at
-a turn boundary, never mid-tool-execution.
-- `runAutoCompact` (`compact.ts:143`) has no internal lock; `Promise.all` over
+- Full compaction runs **awaited at the LLM stage** (`states/llm.ts`:
+  `triologue.needsCompact()` = `store.tokenCount > tokenThreshold`, or the
+  hook-set `chat.deferredCompact` on `PassData`), i.e. at a turn boundary, never
+mid-tool-execution.
+- `runAutoCompact` (`src/loop/triologue/compact.ts`) has no internal lock; `Promise.all` over
   `retryChat` + `forkChat` is the only await window.
 - `store.replaceAll` is a single synchronous array assignment — the swap itself
   is atomic; the risk window is between *reading* the messages for
@@ -139,19 +139,22 @@ Design:
 1. `src/loop/triologue/store.ts` — add `titleAnchorEnds()` (pure live scan,
    batch-aware, hole-skipping). No state, no reset hooks.
 2. `src/loop/triologue/compact.ts` — **unchanged** (no range param).
-3. `src/loop/triologue.ts` —
-   - extract `installCompacted(triple, tailFrom?)` from `compact()` body;
-   - add `compactChain` mutex; route `compact()` through it;
-   - `compactSegment(currentTitleAssistantIndex, signal?): Promise<Message[] | undefined>`:
-     claim the one-at-a-time gate → derive anchor → true skip when the segment
-     is below the token floor (~2k, no LLM call, store untouched) → fingerprint →
-     enqueue on
-     chain → save full transcript → ranged `runAutoCompact` via a sliced
-     `CompactDeps` → re-check fingerprint → `installCompacted(triple,
-     anchorEnd + 1)` (best-effort retry; on final failure the store remains
-     unswapped) → append the bare `kind:'segment-archive'` control record (no
-     payload) to the JSONL.
-4. `src/loop/title-archive-trigger.ts` — `triggerTitleArchive(triologue, idx)`
+3. `src/loop/triologue/segment-archive.ts` — the `SegmentArchiver` owns the whole
+   chain: claim the one-at-a-time gate → derive the true anchor end → true skip
+   when the segment is below the token floor (`MIN_SEGMENT_TOKENS = 2000`, no
+   LLM call, store untouched) → fingerprint → enqueue on `compactChain` →
+   save the full transcript → ranged `runAutoCompact` via a sliced `CompactDeps`
+   → re-check fingerprint/epoch → install → journal the bare
+   `kind:'segment-archive'` control record. It caps itself with
+   `ARCHIVE_WATCHDOG_MS` (default 120s).
+4. `src/loop/triologue.ts` — `compactSegment(currentTitleAssistantIndex, signal?, domains?)`
+   is a delegation entry point into `this.segmentArchiver.run(...)`;
+   `installCompacted(compacted, tailFrom?)` stays on the facade (the archiver
+   receives it as a dependency) because it owns the full post-swap invariant
+   set — swap → recomputeTokenCount → ledger.clear → dropDeferredInputs →
+   `emitControl` (`'segment-archive'` is a supported event) → re-emit summary
+   pieces → abortWrapUpCapsule → wrapUp.reset → rebuildProjectContext.
+5. `src/loop/title-archive-trigger.ts` — `triggerTitleArchive(triologue, idx)`
    fires `void triologue.compactSegment(idx).catch(warn)` (fire-and-forget). It
    has TWO callers: `states/tool.ts` (a real `mycc_title` batch) and
    `states/stop-conclusion.ts` (the synthesized round-trip a `#requestConclusion`
@@ -203,10 +206,14 @@ The same-folder peer reviewed this plan and the extraction commit 48e7f11
    on failure (observable, never silent), retry up to N attempts re-deriving
    from the live store; on final failure the store stays unswapped.
 
-## Execution order (peer-agreed)
+## Execution order
 
 1. installCompacted extraction as standalone behaviour-preserving commit
-   (done: 48e7f11) + wrap-up observable regression test (done).
-2. Parity pre-check with observable `false` return inside installCompacted.
-3. `compactSegment` + `titleAnchorEnds()` live scan + trigger in tool.ts.
+   (done: 48e7f11) + wrap-up observable regression test.
+2. Parity pre-check with observable `false` return inside `installCompacted`.
+3. `compactSegment` + `titleAnchorEnds()` live scan + trigger in `tool.ts`.
+4. The chain moved out of the facade into
+   `src/loop/triologue/segment-archive.ts` (`SegmentArchiver`), which now owns
+   steps 2–3 end to end; the facade keeps `compactSegment` as the delegation
+   entry and `installCompacted` as the swap dependency.
 

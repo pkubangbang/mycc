@@ -37,17 +37,20 @@ PROMPT 状态是唯一与人类交互的状态。其他所有状态都是 LLM �
 如果有来自队友的待处理邮件，它们会被收集并格式化给 LLM。在单人模式下，这通常是空的。
 
 ### 提示轮次检查
-**困惑指数（Confusion Index）** 被检查。这是在 `ctx.core` 中追踪的分数，衡量代理卡住的程度：
+**困惑指数（Confusion Index）** 被检查。分数本身由 `ctx.core` 持有（`getConfusionIndex()` / `increaseConfusionIndex()` / `resetConfusionIndex()`）；决定何时据它行动的**策略**位于进程级单例 `src/loop/hint-round.ts`：
 
 | 事件 | 分数变化 |
 |-------|:-------:|
 | 非重复动作工具 | -1 |
-| 重复动作工具 | +1 |
+| 参数与近期调用重复的动作工具（相似度 > 0.85 / ≥ 0.7） | +3 / +1 |
 | 工具错误 | +2 |
-| 重复 `mail_to` | +2 |
-| 助手回合（计划模式） | +1 |
+| `brief` 置信度低于 8 | `8 - confidence` |
+| 助手回合（仅计划模式） | +1 |
+| 十字路口触发 | +2 |
 
-如果分数达到 **10**，**提示轮次（hint round）** 触发：LLM 被要求分析障碍和下一步，结果作为 HINT 笔记注入。
+探索类工具（`read_file`、`web_search`、`brief`、`issue_list` 等）从不改变分数。
+
+分数达到 **`CONFUSION_THRESHOLD`（10）** 且对话至少已有 **`MIN_MESSAGES_FOR_HINT`（6）** 条消息时，**提示轮次（hint round）** 触发（`hintRound.run(turn)`）：LLM 被要求分析障碍和下一步，结果作为 HINT 笔记注入。只有在提示真正落地后分数才会被重置。
 
 ### Todo 提醒
 每 **3 轮**，如果有开放的 todo，系统会提醒 LLM。
@@ -56,7 +59,15 @@ PROMPT 状态是唯一与人类交互的状态。其他所有状态都是 LLM �
 每 **5 轮**，系统提醒代理使用带置信度参数的 `brief` 工具。
 
 ### 主动技能发现
-系统从用户查询中提取**关键词**并搜索相关技能。对于"添加斐波那契函数"，它可能找到关于 `coding`、`typescript` 或 `math` 的技能。这些技能被加载并供 LLM 使用。
+COLLECT 第 6 步执行**复合**关键词抽取（见 `src/loop/states/collect-skill.ts`）。复合文本由三个来源拼成：
+
+| 来源 | 取值 |
+|------|------|
+| **X** — brief | `turn.lastBriefMessage`（代理自述的当前关注点，在 TOOL 状态写入） |
+| **Y** — query | `firstSteerNote ?? turn.lastUserQuery` |
+| **Z** — hint | `turn.lastHintFocus`（提示轮次的 `focus_on`） |
+
+共享的 LLM 抽取器把复合文本转成按重要度排序的关键词加一条自由语义查询，再由 `scoreSkills` 对全部已加载技能排序，前 3 名作为 HINT 笔记注入。抽取**只由 Y 的变化触发**——X 和 Z 只是丰富复合文本，不会触发——另有 3 轮冷却以抑制连续用户消息造成的重复触发。
 
 ---
 
@@ -71,7 +82,7 @@ PROMPT 状态是唯一与人类交互的状态。其他所有状态都是 LLM �
 - **工具定义**：所有 30+ 个工具及其描述和 JSON Schema
 - **意图语言表**：VERB OBJECT TO PURPOSE 格式用于 bash
 - **项目上下文**：README、mindmap 指令、待处理的 hooks
-- **平台信息**：Windows、PowerShell、路径分隔符
+- **平台信息**：操作系统、shell（bash/zsh 或 PowerShell）、转义规则、路径分隔符、自身与协调器 PID
 
 ### 带 escAware 的 retryChat
 LLM 调用被包裹在 `escAware` 中——如果用户按下 **ESC**，调用立即中止。`retryChat` 函数处理重试，如果 LLM 响应失败则使用指数退避。
@@ -140,8 +151,8 @@ LLM 响应中的工具调用被**逐一**按顺序执行。每个工具：
 
 ### 困惑评分
 每个工具结果后，困惑指数被更新：
-- **探索**：使用 `read_file`、`web_search`、`recall` → 不变
-- **行动**：使用 `write_file`、`edit_file`、`bash` → 新操作 -1，重复 +1
+- **探索**（`read_file`、`web_search`、`brief`、`issue_list` 等）→ 不变
+- **行动**（`write_file`、`edit_file`、`bash` 等）→ 新调用 -1；参数与近期调用重复时 +1（相似度 ≥ 0.7）或 +3（> 0.85）
 - **错误**：工具返回错误 → +2
 
 ### 自动压缩（Auto-Compact）
@@ -166,9 +177,7 @@ LLM 的最终回复显示在**绿色边框的信函框**（80 字符宽，Tailwi
 ```
 
 ### 团队等待（单人：无操作）
-在单人模式下，没有队友需要等待。但系统仍然检查——如果存在队友，它进入**两阶段等待**：
-- **阶段 1**：等待工作中的队友变为空闲
-- **阶段 2**：等待空闲队友关闭
+在单人模式下，没有队友需要等待。存在队友时，领导的等待（`tm_await` → `TeamManager.awaitTeammates()`）会在任一事件发生时返回——`all done`、`failed`、`holding`、`mail`、`steering`、`esc` 或 `timeout`。
 
 ### 返回 PROMPT
 机器转换回 **PROMPT**，`agent >>` 提示符重新出现，循环准备再次开始。

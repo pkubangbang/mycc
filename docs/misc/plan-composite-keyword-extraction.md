@@ -1,7 +1,7 @@
 # Plan: Composite Keyword Extraction (X+Y+Z) in COLLECT
 
 **Date:** 2026-09-16
-**Status:** Reviewed — counterwork peer review completed (see Review Findings below)
+**Status:** Implemented — `TurnVars` carries `lastBriefMessage` / `lastHintFocus` (`src/loop/state-machine.ts`, initialized at both `TurnVars` construction sites); `extractedKeywords` has been removed. `tool.ts` writes `turn.lastBriefMessage`; `src/loop/hint-round.ts`'s `generate()` / `retryLoop()` return `{ status: 'success'; focusOn }`; the COLLECT side consumes it with `turn.lastHintFocus = result.focusOn`. The composite text, the Y-change trigger and the 3-pass cooldown live on the `skillSuggester` singleton in `src/loop/states/collect-skill.ts`, which COLLECT calls.
 
 ## Goal
 
@@ -17,14 +17,14 @@ PROMPT state to the COLLECT state.
 
 ## Background — Current Flow (BEFORE)
 
-1. **PROMPT** (`src/loop/states/prompt.ts`, line ~455): `extractKeywords(userQuery)`
+1. **PROMPT** (`src/loop/states/prompt.ts`): `extractKeywords(userQuery)`
    → `turn.extractedKeywords`. Only the user query text is used.
-2. **TOOL** (`src/loop/states/tool.ts`, lines ~156-182): if
-   `turn.extractedKeywords` is empty and the brief tool was called,
-   `extractKeywords(briefMessage)` → `turn.extractedKeywords` (fallback).
-3. **COLLECT** (`src/loop/states/collect.ts`, step 6, lines ~570-620):
-   consume `turn.extractedKeywords`, match against the skill list, inject a
-   HINT note with suggested skills.
+2. **TOOL** (`src/loop/states/tool.ts`): if `turn.extractedKeywords` is empty
+   and the brief tool was called, `extractKeywords(briefMessage)` →
+   `turn.extractedKeywords` (fallback).
+3. **COLLECT** (`src/loop/states/collect.ts`): consume
+   `turn.extractedKeywords`, match against the skill list, inject a HINT note
+   with suggested skills.
 
 **Problem:** Only the user query (Y) feeds extraction. The brief message (X)
 is a weak fallback that only fires when Y produced nothing. The hint round's
@@ -33,13 +33,11 @@ COLLECT without user input) gets zero skill discovery.
 
 ## New Flow (AFTER)
 
-1. **PROMPT**: no extraction — just sets `turn.lastUserQuery` (already does
-   this at line ~444).
-2. **TOOL**: no extraction — stores `turn.lastBriefMessage` (new field, one
-   line).
-3. **COLLECT** (new step 5.5, before the old step 6): compose X+Y+Z text →
-   if Y changed AND cooldown expired → `extractKeywords(compositeText)` →
-   match against skills → inject HINT.
+1. **PROMPT**: no extraction — only sets `turn.lastUserQuery`.
+2. **TOOL**: no extraction — stores `turn.lastBriefMessage` (one line).
+3. **COLLECT**: `skillSuggester` (`src/loop/states/collect-skill.ts`)
+   composes the X+Y+Z text → if Y changed AND the cooldown expired →
+   `extractKeywords(compositeText)` → match against skills → inject HINT.
 
 ### Why move to COLLECT
 
@@ -73,32 +71,24 @@ messages.
 **Composite text construction:**
 
 ```typescript
-const parts: string[] = [];
 // X — last brief message (agent's self-reported focus)
-if (turn.lastBriefMessage) parts.push(turn.lastBriefMessage);
-// Y — last user query OR steering note (the trigger source)
-//     Steering note takes precedence (freshest mid-task direction)
-if (firstSteerNote) {
-  parts.push(firstSteerNote);
-} else if (turn.lastUserQuery) {
-  parts.push(turn.lastUserQuery);
-}
+// Y — steering note, else last user query (the trigger source; the steering
+//     note has precedence because it is the freshest mid-task direction)
 // Z — last hint round focus_on (recovery guidance)
-if (turn.lastHintFocus) parts.push(turn.lastHintFocus);
-const compositeText = parts.join('\n');
+const query = skillSuggester.computeQuerySource(firstSteerNote, turn.lastUserQuery);
+const compositeText = skillSuggester.buildCompositeText(
+  turn.lastBriefMessage, query, turn.lastHintFocus);
 ```
 
 **Trigger + cooldown check:**
 
 ```typescript
-// Decrement cooldown each pass
-if (turn.skillDiscoveryCooldown > 0) turn.skillDiscoveryCooldown--;
+// Decrement cooldown each pass (state lives on the skillSuggester singleton)
+skillSuggester.decrementCooldown();
 
-// Only extract when Y changed AND cooldown expired
-const yChanged = (firstSteerNote !== null && firstSteerNote !== turn.lastSkillY)
-  || (firstSteerNote === null && turn.lastUserQuery !== '' && turn.lastUserQuery !== turn.lastSkillY);
-
-if (yChanged && turn.skillDiscoveryCooldown === 0 && compositeText.trim().length >= 4) {
+// Only extract when Y changed AND cooldown expired AND the composite is meaningful
+if (skillSuggester.shouldExtract(
+      skillSuggester.queryChanged(query), skillSuggester.getCooldown(), compositeText)) {
   const keywords = await ctx.core.escAware(
     async (ac) => extractKeywords(compositeText, ac.signal),
     () => [] as string[],
@@ -109,11 +99,11 @@ if (yChanged && turn.skillDiscoveryCooldown === 0 && compositeText.trim().length
   // steering note would disappear on the next pass and the unchanged
   // lastUserQuery would re-trigger after cooldown expires.
   // (Review finding BUG 1 — spurious double-trigger.)
-  turn.lastSkillY = firstSteerNote ?? turn.lastUserQuery;
+  skillSuggester.markQuerySeen(firstSteerNote ?? turn.lastUserQuery);
   if (firstSteerNote && turn.lastUserQuery) {
-    turn.lastSkillY = turn.lastUserQuery; // also mark the fallback as seen
+    skillSuggester.markQuerySeen(turn.lastUserQuery); // also mark the fallback as seen
   }
-  turn.skillDiscoveryCooldown = 3;
+  skillSuggester.armCooldown();
   // ... match keywords against skills (current step 6 logic), inject HINT
 }
 ```
@@ -130,13 +120,11 @@ The brief message is only available at tool execution time. Currently it is
 extracted synchronously in `tool.ts` and never persisted. Fix:
 
 - **TOOL state** (`tool.ts`, inside the existing `if (toolName === 'brief')`
-  block, after the `turn.nextBriefNudge = 5` reset): add one line
-  `turn.lastBriefMessage = briefMessage;`. The `briefMessage` variable is
-  already parsed. The extraction block (lines ~156-182) is removed; the
-  storage line replaces it.
-- **TurnVars** (`state-machine.ts`): add `lastBriefMessage: string`,
-  initialized to `''` at both TurnVars construction sites (lines 188 and
-  206).
+  block, after the `turn.nextBriefNudge = 5` reset): `turn.lastBriefMessage =
+  briefMessage;`. The `briefMessage` variable is already parsed; the storage
+  line replaces the old extraction block.
+- **TurnVars** (`state-machine.ts`): `lastBriefMessage: string`, initialized
+  to `''` at both `TurnVars` construction sites.
 - **Scope:** Turn-scoped — resets to `''` at each PROMPT/AWAIT boundary.
 
 ### Z — Hint Round `focus_on` (expose from HintRoundManager)
@@ -157,8 +145,7 @@ discarded after formatting the HINT note. Fix:
    propagates this through the retry loop unchanged (it only checks `!==
    'retry'`).
 
-2. **`collect.ts`** — in the hint round block (line ~310), after a
-   successful result:
+2. **`collect.ts`** — in the hint round block, after a successful result:
    ```typescript
    if (result !== 'aborted' && result !== 'compact') {
      turn.lastHintFocus = result.focusOn;
@@ -166,19 +153,19 @@ discarded after formatting the HINT note. Fix:
    ```
    Add `lastHintFocus: string` to TurnVars, initialized to `''`.
 
-3. **`triologue.ts`** — update `generateHintRound()` return type annotation
-   (pass-through, line ~452). No logic change.
+3. **`triologue.ts`** — update the `generateHintRound()` return type
+   annotation (pass-through). No logic change.
 
 ## Files to Change
 
 | # | File | Action | Details |
 |---|---|---|---|
-| 1 | `src/loop/state-machine.ts` | EDIT | TurnVars: remove `extractedKeywords`, add `lastBriefMessage: string`, `lastHintFocus: string`, `lastSkillY: string`, `skillDiscoveryCooldown: number`. Initialize at both construction sites (lines 188 and 206). |
-| 2 | `src/loop/states/prompt.ts` | EDIT | Remove `extractKeywords` import (line ~31). Remove extraction block (lines ~453-462): the `turn.extractedKeywords = await escAware(...)` call and the `isDebuggingPrompt()` debug print. |
-| 3 | `src/loop/states/tool.ts` | EDIT | Remove `extractKeywords` import (line ~27). In `if (toolName === 'brief')` block: remove the extraction sub-block (lines ~156-182), replace with `turn.lastBriefMessage = briefMessage;`. Keep `turn.nextBriefNudge = 5`. |
-| 4 | `src/loop/triologue/hint-round.ts` | EDIT | Return type: `'aborted' \| 'compact' \| { status: 'success'; focusOn: string }`. Success path returns focusOn. |
+| 1 | `src/loop/state-machine.ts` | EDIT | TurnVars: remove `extractedKeywords`, add `lastBriefMessage: string`, `lastHintFocus: string`. Initialize at both construction sites. (`lastSkillY` / `skillDiscoveryCooldown` never landed on TurnVars — the trigger cursor and cooldown live on the `skillSuggester` singleton.) |
+| 2 | `src/loop/states/prompt.ts` | EDIT | Remove the `extractKeywords` import and the extraction block: the `turn.extractedKeywords = await escAware(...)` call and the `isDebuggingPrompt()` debug print. |
+| 3 | `src/loop/states/tool.ts` | EDIT | Remove the `extractKeywords` import. In the `if (toolName === 'brief')` block: replace the extraction sub-block with `turn.lastBriefMessage = briefMessage;`, keeping `turn.nextBriefNudge = 5`. |
+| 4 | `src/loop/hint-round.ts` | EDIT | Return type: `'aborted' \| 'failed' \| { status: 'success'; focusOn: string }` from `generate()`, `'aborted' \| 'retry' \| { status: 'success'; focusOn: string }` from `retryLoop()`. Success path returns `focusOn`. |
 | 5 | `src/loop/triologue.ts` | EDIT | Update `generateHintRound()` return type annotation (pass-through). |
-| 6 | `src/loop/states/collect.ts` | EDIT | Import `extractKeywords`. Capture `focusOn` from hint round success. Replace step 6 with composite X+Y+Z extraction + cooldown + matching + HINT injection. Remove `turn.extractedKeywords` consumption. |
+| 6 | `src/loop/states/collect-skill.ts` (called from `collect.ts`) | EDIT | Own the composite X+Y+Z extraction, the Y-change cursor and the 3-pass cooldown on the `skillSuggester` singleton; `collect.ts` captures `focusOn` from a successful hint round into `turn.lastHintFocus` and delegates matching + HINT injection. The `turn.extractedKeywords` consumption is gone. |
 
 **No new files in `src/`.** No config changes. `keyword-extractor.ts` is
 unchanged.
@@ -222,9 +209,9 @@ unchanged.
 | # | Test file | What it covers |
 |---|---|---|
 | 1 | `src/tests/loop/states/collect-keyword-discovery.test.ts` (NEW) | Composite text construction, Y-change detection, cooldown decrementation, skip-when-empty, steering-note-priority-over-userQuery, HINT injection on match, no-HINT on no-match, **steering-note-then-no-steering-note multi-pass spurious double-trigger** (Review BUG 1) |
-| 2 | `src/tests/loop/triologue/hint-round-focus.test.ts` (NEW) | `generate()` returns `{ status: 'success', focusOn: '...' }` on success, `'aborted'` on ESC, `'compact'` on should_compact |
-| 3 | `src/tests/state-machine/state-machine.test.ts` (EDIT, lines 253 & 465) | Replace `extractedKeywords` assertions with the 4 new fields |
-| 4 | `src/tests/loop/esc-test-helpers.ts` (EDIT, line 34) | Replace `extractedKeywords: []` with the 4 new field initializers in the TurnVars mock |
+| 2 | `src/tests/loop/hint-round.test.ts` | `generate()` returns `{ status: 'success', focusOn: '...' }` on success, `'aborted'` on ESC, and the compact branch when `should_compact` |
+| 3 | `src/tests/state-machine/state-machine.test.ts` (EDIT) | Replace `extractedKeywords` assertions with the new TurnVars fields |
+| 4 | `src/tests/loop/esc-test-helpers.ts` (EDIT) | Replace `extractedKeywords: []` with the new field initializers in the TurnVars mock |
 
 ## Design Review Notes
 
@@ -233,9 +220,10 @@ unchanged.
 - `extractKeywords()` (keyword-extractor.ts) is unchanged — it already
   handles multi-language input and returns 2-5 English keywords. The change
   is purely *what text* we feed it and *where* we call it.
-- 6 source files, all small targeted edits. The largest change is
-  collect.ts where step 6 is replaced — but the matching/HINT-injection
-  logic is reused verbatim, just moved inside the new conditional.
+- Six source files, all small targeted edits. The largest change is the
+  extraction block itself, which moved into `collect-skill.ts` — the
+  matching/HINT-injection logic is reused verbatim, just gated by the new
+  trigger.
 - No new files in `src/`, no new abstractions.
 
 ### Correlation
@@ -243,7 +231,7 @@ unchanged.
 - The `hint-round.ts` return type change ripples to `triologue.ts` (facade
   type) and `collect.ts` (caller). All three must change together — a
   partial change causes a type error.
-- The TurnVars field changes ripple to `state-machine.ts` (definition + 2
+- The TurnVars field changes ripple to `state-machine.ts` (definition + two
   init sites), `prompt.ts` (removes a write), `tool.ts` (removes a write,
   adds a new write), and `collect.ts` (removes a read, adds new reads).
 - No ordering constraint between the hint-round and TurnVars changes — they
@@ -294,8 +282,8 @@ note is consumed.
   (`generate()` retry loop checks `!== 'retry'`, `collect.ts` string
   comparisons for `'aborted'`/`'compact'` still work, `triologue.ts`
   pass-through).
-- TurnVars reset boundaries are correct at both construction sites
-  (state-machine.ts lines 188 and 206).
+- TurnVars reset boundaries are correct at both construction sites in
+  `state-machine.ts`.
 - No missed downstream consumers of `extractedKeywords`.
 
 ### Test amendment

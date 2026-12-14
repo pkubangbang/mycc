@@ -39,7 +39,7 @@
 |--------|------|------|
 | `--serve` 可自动启动 | ✅ | `config.ts` `shouldServe()` + `index.ts` 启动时检查 |
 | 端口可映射到宿主机 | ✅ | `docker-compose.yml` ports: "3173:3173" |
-| Express 路由可扩展 | ✅ | `serve-hub.ts` 已有 `/`、`/history`、`/config` 路由 |
+| Express 路由可扩展 | ✅ | `src/serve/serve-web-stack.ts` 的 `mountWebStack()` 已注册 `/health`、`/dump`、`/`、`/history`、`/config` 路由（`serve-hub.ts` 只调用 `mountWebStack`） |
 | WS 双向通信可用 | ✅ | `/ws` WebSocket，支持 input/card-response/steer |
 | Vue 前端可扩展组件 | ✅ | `src/web/src/components/` 组件化结构 |
 | 容器可下载文件到 volume | ✅ | 容器内 curl/wget 下载 → 写入挂载目录 |
@@ -62,7 +62,7 @@
 
 | 文件 | 改动内容 |
 |------|---------|
-| `src/serve/serve-hub.ts` | 新增 `/install` GET 路由（返回安装状态）+ `/install/prepare` POST 路由（触发准备安装包）+ `/install/files` GET 路由（列出已准备的文件） |
+| `src/serve/serve-web-stack.ts`（`mountWebStack()`） | 新增 `/install` GET 路由（返回安装状态）+ `/install/prepare` POST 路由（触发准备安装包）+ `/install/files` GET 路由（列出已准备的文件） |
 | `src/web/src/App.vue` | 新增 `<InstallBanner>` 组件引用 |
 | `src/web/src/components/InstallBanner.vue` | 新增组件：安装按钮 + 进度显示 + 步骤指引 |
 
@@ -140,6 +140,8 @@ fi
 export MYCC_DOCKER=1
 
 # 自动 --serve 模式启动
+# `--host 0.0.0.0` 让容器外可访问；`--skip-healthcheck` 跳过启动健康检查
+# （也可用 `MYCC_SKIP_HEALTHCHECK=1`，见 src/utils/arg-canonical.ts）
 cd /workspace
 exec mycc --serve --host 0.0.0.0 --skip-healthcheck
 ```
@@ -178,13 +180,13 @@ cp /opt/mycc/docker/install/install-guide.md "$BUNDLE_DIR/README.md"
 echo '{"step": "done", "status": "complete"}'
 ```
 
-### 步骤 4：修改 `src/serve/serve-hub.ts` — 新增安装路由
+### 步骤 4：修改 `src/serve/serve-web-stack.ts` — 新增安装路由
 
-在 `start()` 方法中、`/config` 路由之后新增三个路由。需要额外 import `spawn`（来自 `child_process`）。
+在 `src/serve/serve-web-stack.ts` 的 `mountWebStack()` 中、`app.get('/config', …)` 之后新增三个路由。需要额外 import `spawn`（来自 `child_process`）。
 
 ```typescript
 // GET /install → 返回安装状态（MYCC_DOCKER 环境变量 + bundle 是否已准备）
-this.expressApp.get('/install', (_req, res) => {
+app.get('/install', (_req, res) => {
   const isDocker = process.env.MYCC_DOCKER === '1';
   const bundleDir = process.env.INSTALL_BUNDLE_DIR || '/install-bundle';
   const prepared = fs.existsSync(bundleDir) &&
@@ -193,7 +195,7 @@ this.expressApp.get('/install', (_req, res) => {
 });
 
 // POST /install/prepare → 触发 prepare-bundle.sh（异步）
-this.expressApp.post('/install/prepare', (_req, res) => {
+app.post('/install/prepare', (_req, res) => {
   if (process.env.MYCC_DOCKER !== '1') {
     res.status(400).json({ error: 'Not running in Docker' });
     return;
@@ -211,7 +213,7 @@ this.expressApp.post('/install/prepare', (_req, res) => {
 });
 
 // GET /install/files → 列出已准备的安装包
-this.expressApp.get('/install/files', (_req, res) => {
+app.get('/install/files', (_req, res) => {
   const bundleDir = process.env.INSTALL_BUNDLE_DIR || '/install-bundle';
   try {
     const files = fs.readdirSync(bundleDir).map(name => ({
@@ -384,8 +386,8 @@ docker compose up → 浏览器打开 localhost:3173 → 立即使用 mycc
 
 | 假设 | 依据 |
 |------|------|
-| `--serve --host 0.0.0.0` 可让容器外访问 | config.ts `getServeHost()` 支持 0.0.0.0 |
-| Express 路由可在现有 server 上扩展 | serve-hub.ts 已有 GET 路由模式 |
+| `--serve --host 0.0.0.0` 可让容器外访问 | config.ts `getServeHost()` 支持 0.0.0.0（不传 `--host` 时返回 null，`mountWebStack` 解析为 127.0.0.1） |
+| Express 路由可在现有 server 上扩展 | `serve-web-stack.ts` 已有 `/health`、`/dump`、`/`、`/history`、`/config` GET 路由模式 |
 | WS broadcast 可推送安装进度 | broadcast() 已用于 log/warn/error 推送 |
 | Volume 映射让安装包直接出现在宿主机 | Docker volume bind mount 标准行为 |
 | 容器内 `npm pack` 可打包 mycc | package.json 有标准 name/version/bin |
@@ -403,7 +405,7 @@ docker compose up → 浏览器打开 localhost:3173 → 立即使用 mycc
 
 | 资源 | 状态 |
 |------|------|
-| `src/serve/serve-hub.ts` — Express+Vite+WS 架构，路由扩展点 | IN USE |
+| `src/serve/serve-web-stack.ts` — Express+Vite+WS 装配（`mountWebStack()`），路由扩展点；`serve-hub.ts` 是调用方 | IN USE |
 | `src/serve/activate.ts` — serve 激活流程 | IN USE |
 | `src/config.ts` — shouldServe/getServeHost/getServePort | IN USE |
 | `src/web/src/App.vue` — Vue 组件结构 | IN USE |

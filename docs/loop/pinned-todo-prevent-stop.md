@@ -295,7 +295,10 @@ export interface TodoModule {
 
 `getPreventStopTodos()` returns pinned todos with a guard and is **not**
 filtered on `done`: the guard describes the state the work must reach, which is
-independent of the todo's own checkbox.
+independent of the todo's own checkbox. Its consumers are
+`src/loop/states/stop-prevent-stop.ts` (the STOP guard) and
+`src/loop/hint-round.ts` (the hold message). `pinTodo()` sets the pin/guard and
+`hasOpenTodo()` answers whether any unpinned work is open.
 
 ### Hash stays `name|done|note`
 

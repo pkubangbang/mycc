@@ -1,5 +1,5 @@
 ---
-updated_at: 2026-08-21
+updated_at: 2026-12-14
 changelog:
   - "2026-08-21: Added /reload (restart lead, reuse coordinator, clear context); command count 20 -> 21"
   - "2026-08-13: Updated command count from 15 to 20, version from v0.7.0 to v0.10.1"
@@ -11,7 +11,9 @@ changelog:
 
 Slash commands are special commands that start with `/` and are handled directly by the agent's REPL interface, bypassing the LLM. They provide quick access to system functions like session management, team coordination, issue tracking, and more.
 
-**Current command count**: 21 commands (as of v0.10.2)
+**Current command count**: 25 commands
+
+The authoritative command set is one `.ts` module per command under `src/slashes/`, registered in `src/slashes/index.ts`: `auto-commit`, `auto`, `channel`, `clear`, `compact`, `config`, `domain`, `fork`, `help`, `issues`, `load`, `mail`, `mindmap`, `mode`, `peer`, `plan`, `reload`, `save`, `serve`, `share`, `skills`, `team`, `todos`, `token`, `wiki`.
 
 ## How Slash Commands Work
 
@@ -28,7 +30,7 @@ No todos.
 
 agent >> /unknown
 Unknown command: /unknown
-Available commands: /team, /todos, /skills, /issues, /save, /load, /clear, /wiki, /compact, /domain, /help, /mode, /mindmap, /plan, /fork, /mail, /serve, /auto, /channel, /peer
+Available commands: /config, /team, /todos, /skills, /issues, /save, /load, /clear, /wiki, /compact, /domain, /help, /mode, /share, /mindmap, /plan, /fork, /reload, /mail, /serve, /auto, /auto-commit, /channel, /peer, /token
 ```
 
 ## Command Aliases
@@ -40,6 +42,9 @@ Many noun-based commands support both singular and plural forms:
 | `/todos` | `/todo` | Yes |
 | `/skills` | `/skill` | Yes |
 | `/issues` | `/issue` | Yes |
+| `/token` | `/tokens` | Yes |
+| `/peer` | `/peers` | Yes |
+| `/channel` | `/channels` | Yes |
 
 ---
 
@@ -198,6 +203,22 @@ agent >> /skills
 - Automatic compaction happens when threshold is reached
 
 ---
+
+### /token
+
+**Aliases**: `/tokens`
+
+**Description**: Show the full context budget the next LLM call will carry, not just the conversation counter.
+
+**Usage**:
+```
+/token
+```
+
+**Output**:
+- Total tokens (system prompt + project context + conversation + tool schema) against the configured threshold
+- Per-part breakdown; the color of the total turns yellow at 50% and red at 80% of the threshold
+- Reports "Token info unavailable" when the triologue exposes no context-budget stats
 
 ---
 
@@ -376,6 +397,63 @@ Restored query: "Read the project structure"
 **Output**:
 - Lists all knowledge base domains
 - Shows domain name, description, and creation date
+
+---
+
+### /config
+
+**Description**: Show the effective configuration with provenance — which merge layer supplied each value.
+
+**Usage**:
+```
+/config                     - Show every known configuration key
+/config KEY1 KEY2           - Show only those keys (case-insensitive)
+```
+
+**Output**:
+- One row per key: value, then its source (`cli`, `default`, or an `.env` layer)
+- The layer order: user `.env` → project `.env` → system env → CLI flags
+- "No known configuration keys matched." when no key matches
+
+---
+
+### /share
+
+**Description**: Bind and inspect filesync shared folders (synced across wired peers).
+
+**Usage**:
+```
+/share                  - List bound shares, partners, and conflicts
+/share <id>             - Bind a share (creates .mycc/filesync/<id>/)
+/share <id> --unbind    - Stop syncing a share (folder and files stay)
+```
+
+**Behavior**:
+- The share id is a capability secret: every wired peer announcing the same id is a sync partner
+- Local operations under `.mycc/filesync/<id>/` (`cp`, `rm`, `edit_file`) sync automatically
+- Ids are 1–64 characters of `[A-Za-z0-9_-]`
+- The command reports that filesync is unavailable when the wire plane is not initialized
+
+---
+
+### /auto-commit
+
+**Description**: Inspect and edit the auto-commit branch allow-list for the live session.
+
+**Usage**:
+```
+/auto-commit                    - Show the live list and whether a commit on the
+                                  current branch would be auto-approved
+/auto-commit on <b1,b2,...>     - Add branches to the allow-list
+/auto-commit off <b1,b2,...>    - Remove branches from the allow-list
+/auto-commit off --all          - Clear the whole allow-list (seed included)
+```
+
+**Behavior**:
+- User-only by construction: no tool in the agent's registry can reach `slashRegistry.execute`
+- The `--allow-auto-commit` launch flag (or `MYCC_ALLOW_AUTO_COMMIT`) seeds the live list; the flag itself is never mutated, so `/reload` restores the original seed
+- A plain `branch` entry authorizes a commit only while auto mode is on; a `branch:autoAdd` entry authorizes regardless of auto mode
+- Plan mode always overrides every grant
 
 ---
 
@@ -599,8 +677,12 @@ Slash commands are implemented in `src/slashes/`:
 | `mail.ts` | `/mail` |
 | `serve.ts` | `/serve` |
 | `auto.ts` | `/auto` |
+| `auto-commit.ts` | `/auto-commit` |
 | `channel.ts` | `/channel` |
 | `peer.ts` | `/peer` |
+| `token.ts` | `/token` |
+| `config.ts` | `/config` |
+| `share.ts` | `/share` |
 
 ### Registry
 

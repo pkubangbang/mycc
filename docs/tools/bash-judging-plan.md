@@ -2,7 +2,7 @@
 
 ## Overview
 
-Improve the bash tool behavior to ensure no unintended changes are made in plan mode. The solution uses a structured intent language and a 5-step judging process.
+Improve the bash tool behavior to ensure no unintended changes are made in plan mode. The solution uses a structured intent language and a multi-step judging process implemented by `judgeBash()` in `src/context/grant/bash-judge.ts`.
 
 ## Intent Language Specification
 
@@ -24,7 +24,9 @@ VERB OBJECT [PARAM PARAM ...] TO PURPOSE
 | `BUILD` | Compile/build artifacts | ❌ Block | `npm run build`, `make` |
 | `TEST` | Run tests | ✅ Allow | `npm test`, `pytest` |
 | `INSTALL` | Add dependencies | ❌ Block | `npm install`, `pip install` |
-| `RUN` | Unknown/generic | ⚠️ Judge | Fallback for ambiguous cases |
+| `RUN` | Execute a command or process | ⚠️ Judge | Fallback for ambiguous cases |
+
+`READ`, `FIND` and `TEST` form `READ_ONLY_VERBS`; `WRITE`, `EDIT`, `DELETE`, `BUILD` and `INSTALL` form `MUTATION_VERBS`. `RUN` belongs to neither — it is the LLM-judged fall-through. Both lists, the `VALID_VERBS` / `VALID_OBJECTS` constants, and the meanings in these two tables live in `src/context/grant/intent-parser.ts`; the system-prompt wording built from them is emitted by `buildIntentLanguageSection()` in `src/loop/prompts/intent-lang.ts`.
 
 ### OBJECT (Target Domain)
 
@@ -59,7 +61,7 @@ DELETE DATA path=build/ dangerous=i_know TO reclaim disk space before rebuild
 DELETE TEMP batch=i_know TO clean build artifacts before rebuild
 ```
 
-## 5-Step Bash Judging Logic
+## Bash Judging Logic
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -69,50 +71,72 @@ DELETE TEMP batch=i_know TO clean build artifacts before rebuild
 Input: command, intent, mode, isChildProcess
 
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 1: DANGEROUS COMMAND CHECK (Pattern Matching)          │
-│ - rm -rf /, sudo rm, mkfs, dd if=, git commit, etc.         │
-│ → BLOCK immediately (no LLM, no IPC)                       │
+│ 1. DANGEROUS COMMAND CHECK (pattern matching)                │
+│ - rm -rf /, sudo rm, mkfs, dd if=, git commit, etc.          │
+│ - category 'system' → BLOCK, no escape hatch                 │
+│ - category destructive/irreversible:                         │
+│     · `dangerous=i_know` in the intent (grammar-validated    │
+│       first) → ask the user [y/N]; skips steps 4-6           │
+│     · no PARAM → BLOCK with a Socratic hint                  │
+│ - child process + escape PARAM → BLOCK (no human to ask)     │
 └─────────────────────────────────────────────────────────────┘
                            │
                            ▼ Not dangerous
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 2: INTENT GRAMMAR CHECK                                │
-│ - Parse intent: VERB OBJECT ... TO PURPOSE           │
-│ - Validate VERB is known                                    │
-│ - Validate OBJECT is known                                  │
-│ - Validate PURPOSE exists                                   │
-│ → INVALID: Return error with hint for LLM to retry         │
+│ 2. MISSING INTENT                                            │
+│ - no intent string → BLOCK with the format example           │
+└─────────────────────────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 3. INTENT GRAMMAR CHECK                                      │
+│ - Parse intent: VERB OBJECT [PARAM ...] TO PURPOSE           │
+│ - Validate VERB / OBJECT are known, PURPOSE exists           │
+│ → INVALID: BLOCK with an error + hint for the LLM to retry   │
 └─────────────────────────────────────────────────────────────┘
                            │
                            ▼ Valid grammar
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 3: MODE + VERB CHECK (Local Decision)                  │
-│ - If NORMAL mode → ALLOW                                    │
-│ - If PLAN mode:                                             │
-│   - VERB ∈ {READ, TEST} → ALLOW (read-only)                 │
-│   - VERB ∈ {WRITE, EDIT, DELETE, BUILD, INSTALL} → BLOCK    │
-│   - VERB = RUN → GOTO Step 4                               │
-│ → No IPC needed for this step                               │
+│ 3.5 OUTPUT-SMELL GUARD                                       │
+│ - `2>&1` / stdin-to-EOF matches → BLOCK with the hint        │
+│   unless the intent declares `output_smell=i_know`           │
+│ - a timeout guard, not a danger guard; applies to children   │
 └─────────────────────────────────────────────────────────────┘
                            │
-                           ▼ VERB = RUN (ambiguous)
+                           ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 4: LLM JUDGING (Parent Process Only)                   │
-│ - If isChildProcess → BLOCK (cannot use LLM judge)         │
-│ - Otherwise, ask LLM: "Is this command a mutation?"         │
-│ - LLM response: READ/WRITE/UNCERTAIN                        │
-│ → WRITE: BLOCK, READ: ALLOW, UNCERTAIN: GOTO Step 5        │
+│ 4. MODE + VERB CHECK (local decision)                        │
+│ NORMAL mode: every verb allows, EXCEPT a batch DELETE        │
+│   (DELETE + isBatchDelete):                                  │
+│   - child → BLOCK (no LLM judge available)                   │
+│   - `batch=i_know` → ask the user [y/N] directly             │
+│   - otherwise → LLM analyses the deletion: allow / block /   │
+│     uncertain → ask the user                                 │
+│ PLAN mode:                                                   │
+│   - VERB ∈ {READ, FIND, TEST}:                               │
+│       · planModeHardBlock() hit → BLOCK                      │
+│       · isComplexCommandShape() → escalate to step 5         │
+│       · else → ALLOW                                         │
+│   - VERB ∈ {WRITE, EDIT, DELETE, BUILD, INSTALL} → BLOCK     │
 └─────────────────────────────────────────────────────────────┘
                            │
-                           ▼ UNCERTAIN
+                           ▼ VERB = RUN, or a complex read-only shape
 ┌─────────────────────────────────────────────────────────────┐
-│ Step 5: USER PROMPT (Parent Process Only)                   │
-│ - If isChildProcess → BLOCK (should have been caught)       │
-│ - Otherwise, use core.question() to prompt user            │
-│ - User can press ESC to skip (returns empty → block)       │
-│ → User decides: ALLOW or BLOCK                              │
+│ 5. LLM JUDGING (parent process only)                         │
+│ - isChildProcess → BLOCK (cannot use the LLM judge)          │
+│ - Ask the LLM whether the command mutates state              │
+│ → read-only: ALLOW, mutating: BLOCK, cannot tell → step 6    │
+└─────────────────────────────────────────────────────────────┘
+                           │
+                           ▼ uncertain / LLM error / ESC
+┌─────────────────────────────────────────────────────────────┐
+│ 6. USER PROMPT (parent process only)                         │
+│ - core.question() with `onEsc: 'n'`                          │
+│ → answered y/yes: ALLOW, anything else (or ESC): BLOCK       │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+Plan mode fails closed: the declared verb is agent-authored, so it is never the only gate — an LLM error, an ESC, or an unanswered prompt all deny.
 
 ## Code Structure
 
@@ -176,12 +200,14 @@ Pattern-based blocking for:
 
 ### Bash Judge (`bash-judge.ts`)
 
-Implements the 5-step process:
-1. Check dangerous commands (pattern matching)
-2. Parse and validate intent grammar
-3. Check mode + verb combination
-4. LLM analysis for RUN verb (parent only, with ESC awareness)
-5. User prompt for uncertain cases (parent only)
+Implements the judging sequence:
+1. Dangerous command check (pattern matching), with the `dangerous=i_know` escape hatch for destructive/irreversible patterns
+2. Missing-intent check
+3. Intent grammar parse/validate
+4. Output-smell guard (stderr merged into stdout / stdin fed to EOF), bypassable with `output_smell=i_know`
+5. Mode + verb decision, including the batch-DELETE path (`batch=i_know` skips the LLM safeguard)
+6. LLM analysis for the RUN verb and for complex read-only shapes (parent only, ESC-aware)
+7. User prompt for uncertain cases (parent only, `onEsc: 'n'`)
 
 **Step 4: LLM Judge**
 - Uses structured chat from `src/engine/chat-provider.ts` for structured LLM responses
@@ -216,7 +242,7 @@ Example: [READ] SOURCE TO check dependencies
 ### LLM Judge Failures
 
 - If LLM call fails, be conservative: return `uncertain`
-- Fall through to Step 5 (ask user)
+- Fall through to the user prompt
 
 ## Implementation Status
 
@@ -227,14 +253,14 @@ This plan has been fully implemented. All files exist in `src/context/grant/`:
 | `src/context/grant/types.ts` | ✅ Implemented | Type interfaces |
 | `src/context/grant/intent-parser.ts` | ✅ Implemented | Parse and validate intent |
 | `src/context/grant/dangerous-commands.ts` | ✅ Implemented | Pattern-based blocking |
-| `src/context/grant/bash-judge.ts` | ✅ Implemented | 5-step judging logic |
+| `src/context/grant/bash-judge.ts` | ✅ Implemented | `judgeBash()` — the judging sequence |
 | `src/context/grant/grant-evaluator.ts` | ✅ Implemented | Main evaluator |
 | `src/context/grant/index.ts` | ✅ Implemented | Barrel export |
 | `src/engine/chat-provider.ts` | ✅ Implemented | Structured chat (replaces `ollama.ts`) |
 | `src/tools/bash.ts` | ✅ Implemented | Uses requestGrant call |
 | `src/context/parent-context.ts` | ✅ Implemented | requestGrant for bash |
 | `src/context/child-context.ts` | ✅ Implemented | Pass intent in requestGrant IPC |
-| `src/loop/agent-prompts.ts` | ✅ Implemented | Intent language section via `buildIntentLanguageSection()` |
+| `src/loop/prompts/intent-lang.ts` | ✅ Implemented | Intent language section via `buildIntentLanguageSection()` |
 
 ## Testing Strategy
 
@@ -248,9 +274,9 @@ This plan has been fully implemented. All files exist in `src/context/grant/`:
    - Variations (flags, paths)
 
 3. **Verb Classification Tests**
-   - Read-only verbs (READ, TEST)
+   - Read-only verbs (READ, FIND, TEST)
    - Mutation verbs (WRITE, EDIT, DELETE, BUILD, INSTALL)
-   - Unknown verb (RUN)
+   - RUN (LLM-judged fall-through)
 
 4. **Mode Tests**
    - Plan mode blocks mutation verbs

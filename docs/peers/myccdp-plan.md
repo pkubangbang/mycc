@@ -10,7 +10,7 @@
 
 ## Overview
 
-Two subsystems: **identity** (registration + heartbeat freshness) and **channel** (topic-based messaging). Implementation creates 3 new files in `src/peer/`, plus small edits to 4 existing files. The design follows the existing module pattern: interface in `types.ts` → manager class → wired into `ParentContext` → started/stopped in `agent-repl.ts`.
+Two subsystems: **identity** (registration + heartbeat freshness) and **channel** (topic-based messaging). Implementation creates 3 new files in `src/peer/` (`identity.ts`, `channel.ts`, `peer.ts`), plus small edits to 4 existing files. This plan's scope is that trio: `src/peer/` also holds `mail-identity.ts`, `wire-client.ts`, `wire-registry.ts` and the `filesync/` host adapter, which belong to `remote-peer-protocol.md` and `filesync.md`. The design follows the existing module pattern: interface in `types.ts` → manager class → wired into `ParentContext` → started/stopped in `agent-repl.ts`.
 
 ## Design Decisions
 

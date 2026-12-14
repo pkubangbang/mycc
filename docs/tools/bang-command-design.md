@@ -1,6 +1,7 @@
 # Bang Command & hand_over Tool Design
 
-> **Note**: This tool was originally planned as `tmux` but shipped as `hand_over`. The tool name, parameters, and implementation differ from the original plan. This document describes the actual implementation.
+
+> **Note**: The tool is named `hand_over` (not `tmux`); `src/tools/hand_over.ts` is its only implementation.
 
 ## Overview
 
@@ -23,10 +24,10 @@ The `hand_over` tool (`src/tools/hand_over.ts`) opens an external terminal popup
 │                                                                 │
 │ [popup opens in cwd, command typed into pane via send-keys]     │
 │                                                                 │
-│ Popup opened.                                                   │
+│ Opened: mycc-1703123456                                         │
 │ Save tmux session? [y/N]                                        │
 │                                                                 │
-│ [user presses Enter (n) or y]                                   │
+│ [user finishes in the popup, returns and answers Enter (n) or y]│
 │                                                                 │
 │ ─────────────────────────────────────                           │
 │ User ran: pnpm build                                            │
@@ -42,13 +43,18 @@ For persistent sessions (npm run dev, ssh):
 
 │ Save tmux session? [y/N] y                                      │
 │                                                                 │
+│ ✓ Session mycc-1703123456 kept. Reattach with:                  │
+│   tmux attach -t mycc-1703123456                                │
+│                                                                 │
 │ ─────────────────────────────────────                           │
 │ User ran: npm run dev                                           │
-│ Status: session still open (kept)                                │
+│ Status: session still open (kept)                               │
 │ Session name: mycc-1703123456                                   │
-│ Next action: continue this interactive session with bash —      │
+│ Next action: REUSE this session for all subsequent related      │
+│   commands via bash —                                           │
 │   tmux send-keys -t mycc-1703123456 '<command>' Enter           │
 │   tmux capture-pane -t mycc-1703123456 -p                       │
+│ Output (N lines): …                                             │
 ```
 
 ## Tool Composition
@@ -58,15 +64,15 @@ The `hand_over` tool is a **workflow lock** combining:
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │  1. todo: track session name (createTodo)                        │
-│  2. bash(spawn): tmux new-session -d -s <name> -c <cwd> <shell> │
-│  3. bash(spawn): tmux send-keys -t <name> " <command>" Enter    │
+│  2. spawn('tmux'): new-session -d -s <name> -c <cwd> <shell>    │
+│  3. spawn('tmux'): send-keys -t <name> '<command>' Enter        │
 │  4. spawn: <terminal> -- tmux attach -t <name>                  │
 │           ↓ (popup opens, detached)                              │
-│  5. question: "Save tmux session? [y/N]"                        │
-│           ↓ (user confirms)                                      │
-│  6. bash: tmux capture-pane -t <name> -p -S -3000 -E -1        │
+│  5. agentIO.ask: "Save tmux session? [y/N]"                     │
+│           ↓ (user finishes, then answers)                        │
+│  6. spawn('tmux'): capture-pane -t <name> -p -S -3000 -E -1     │
 │  7. LLM: summarize if > 100 lines                               │
-│  8. bash: kill-session (if not kept)                             │
+│  8. spawn('tmux'): kill-session (if not kept)                    │
 │           ↓                                                      │
 │  9. Return result string with status + next-action guidance     │
 └─────────────────────────────────────────────────────────────────┘
@@ -90,11 +96,13 @@ export const handOverTool: ToolDefinition = {
     properties: {
       command: {
         type: 'string',
-        description: 'The single foreground command to hand to the user (e.g. sudo apt install X, ssh user@host, vim notes.txt). Do NOT prefix with tmux.',
+        description:
+          'The single foreground command to hand to the user (e.g. `sudo apt install X`, `ssh user@host`, `vim notes.txt`). It is typed into the popup shell verbatim; do NOT prefix it with `tmux`, and do not chain background/detached constructs (`&&`, `&`, `> file`).',
       },
       intent: {
         type: 'string',
-        description: 'REQUIRED: Explain why this command is needed (use intent language). OBJECT must be USER and VERB must be RUN.',
+        description:
+          'REQUIRED: Explain why this command is needed (use intent language). The OBJECT must be USER and the VERB must be RUN: `RUN USER TO <purpose>`.',
       },
     },
     required: ['command', 'intent'],
@@ -104,15 +112,15 @@ export const handOverTool: ToolDefinition = {
 };
 ```
 
-**Key differences from the original `tmux` plan:**
-- Tool name is `hand_over`, not `tmux`
-- Parameters are `command` + `intent` (not `command` + `reason`)
-- Intent must use `RUN USER` verb/object (validated by `parseIntent`)
-- Command is sent to pane via `tmux send-keys` (spawn arg array), not passed as session shell-command
+**Behaviour worth knowing:**
+- Intent must be `RUN USER TO <purpose>` (validated by `parseIntent`); any other verb/object returns a Socratic hint
+- `command` is a JSON string, so a multi-line script arrives as one value with `\n` escapes — prefer one-lining with `&&` / `;` / `||`
+- The command is delivered to the pane via `tmux send-keys` with an argument array (never a shell string), so metacharacters reach the pane byte-for-byte
 - Session is created with the detected shell (`getShellInfo().shell_cmd`)
 - tmux nesting self-check: rejects any command starting with `tmux`
 - Auto mode rejection: hand_over is disabled in auto mode
-- User feedback path: if user types something other than y/n, it's returned as feedback
+- User feedback path: an answer that is neither y/n/Enter keeps the session and is returned as feedback
+- Output over 100 lines is summarized before it enters the conversation
 
 ## Bang Command UI
 
@@ -120,7 +128,7 @@ The bang command (`!`) is a UI shortcut that calls the `hand_over` tool directly
 
 ### Bang Detection
 
-When user input starts with `!`, the command is extracted and `hand_over` is invoked with `command` set to the text after `!` and an appropriate intent.
+When user input starts with `!`, PROMPT strips the `!` and calls `loader.execute('hand_over', ctx, { command, intent: 'RUN USER TO execute interactive command from user' })` before the LLM turn runs. An empty command (`!` alone) is passed as the empty string, which opens a plain shell. The captured result is written into the conversation as a `REMINDER` note, so the model reads it on the next LLM call.
 
 ## Use Cases
 

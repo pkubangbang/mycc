@@ -138,6 +138,5 @@ registry.
    the client keeps its own copy of the registry for echo matching, and
    `src/tests/web/end-keyword-registry-parity.test.ts` fails until the two
    lists agree.
--> 两处已核对一致：`END_KEYWORDS` 在 `src/utils/end-keyword.ts:43`（`requestContinuation` / `requestConclusion`），客户端副本 `REGISTERED_KEYWORDS` 在 `src/web/src/submitted-text.ts:27`，两个名字相同。
 4. Cover it in `src/tests/utils/end-keyword.test.ts`; display behaviour in
    `src/tests/loop/stop-display-strip.test.ts`.

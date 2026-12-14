@@ -1,6 +1,8 @@
 # Plan — split `@pkubangbang/filesync-manager` into its own repo, GitHub, npm
 
-Status: **PLAN** (nothing executed yet). Target: `~/proj/filesync` → `github.com/pkubangbang/filesync-manager` → `@pkubangbang/filesync-manager@0.1.0` on npm; mycc consumes the published package.
+Status: **EXECUTED**. `~/proj/filesync` → `github.com/pkubangbang/filesync-manager`
+→ `@pkubangbang/filesync-manager@0.1.0` on npm; mycc consumes `^0.1.0` from
+the registry. §1–§4 record the split procedure, §5 what the mycc side changed.
 
 **Decisions taken by the user (settled — not open for re-litigation):**
 
@@ -16,33 +18,34 @@ Consequence of (3): the agent does **not** run `npm publish`. The agent stops at
 | Fact | Value |
 |---|---|
 | Package | `@pkubangbang/filesync-manager` v0.1.0, `type: module`, ESM-only |
-| Source (tracked, 17 files) | `src/{index,protocol,chunker,engine,store,share-index,audit-log}.ts`, `src/tests/*.test.ts` (6), `package.json`, `README.md`, `tsconfig.json`, `tsconfig.build.json` |
+| Source (tracked) | `src/{index,protocol,chunker,engine,store,share-index,audit-log}.ts`, `tests/*.test.ts`, `package.json`, `README.md`, `tsconfig.json`, `tsconfig.build.json` |
 | Runtime deps | `chokidar@^6.0.0` only (+ node builtins `crypto/fs/path`) |
 | Test deps | `vitest`, node builtins only |
 | Build | `tsc -p tsconfig.build.json` → `dist/` (+ `.d.ts`, `declarationMap`, `sourceMap`), `prepack` runs it |
-| `files` | `dist/`, `src/`, `!src/tests/`, `README.md` (LICENSE auto-included by npm) |
+| `files` | `dist/`, `src/`, `README.md` (tests live in a root `tests/` dir the field never lists; LICENSE auto-included by npm) |
 | Outward imports | **none** — no `../..` escapes; the package is already self-contained |
-| npm registry | `@pkubangbang/filesync-manager` → **404, name free** |
-| npm auth | `~/.npmrc` has a 40-char `//registry.npmjs.org/:_authToken`, but `npm whoami` → **E401** ⇒ the token is stale or non-publishing. **User's step**, not the agent's (§4). |
+| npm registry | name was free at recon (**404**); now publishes `@pkubangbang/filesync-manager@0.1.0` |
+| npm auth | `npm whoami` → **E401** with the `//registry.npmjs.org/:_authToken` in `~/.npmrc`, so the publish is the **user's step** (§4); re-authenticate before any later version bump |
 | gh auth | logged in as `pkubangbang`, scopes include `repo` ✓ |
 | mycc remote | `https://github.com/pkubangbang/mycc.git` (branch `main`) |
 | Sibling precedent | `@pkubangbang/crossroad-detector@^0.1.3` — already a published, externally-consumed package (optional `await import()` in `src/loop/crossroad.ts:50`) |
 | Toolchain | node 22.22.2, pnpm 11.27.0, npm 10.9.7 |
 
-**Every mycc touch-point that must change** (complete list):
+**The mycc touch-points this split moved** (complete list, and where each one
+stands now):
 
-- `package.json:42` — `"@pkubangbang/filesync-manager": "file:packages/filesync-manager"`
-- `pnpm-workspace.yaml:1-4,6` — the `packages/*` member + its "workspace link not file: copy" comment
-- `pnpm-lock.yaml:18,19,130` — regenerated, not hand-edited
-- `vitest.config.ts:7` — `'packages/*/src/tests/**/*.test.ts'` in `include`
-- `tsconfig.json:16,17` — `include`/`exclude` `packages/*/src/**/*`
-- `tsconfig.test.json:9` — `include` `packages/*/src/**/*`
-- `eslint.config.mjs:114-134` — two project-binding blocks keyed on `packages/*/src/**/*.ts`
-- `src/peer/filesync/wire-codec.ts:88` — comment "(packages/filesync-manager)"
-- `docs/peers/filesync.md:71, 231` — "(packages/filesync-manager/ in this repo while it is pre-publish)"
-- `packages/filesync-manager/**` — removed (moved, not copied-and-kept)
+| Touch-point | Now |
+|---|---|
+| `package.json` | `"@pkubangbang/filesync-manager": "^0.1.0"` (registry range) |
+| `pnpm-workspace.yaml` | no `packages/*` member; the version carries a `minimumReleaseAgeExclude` entry (`@pkubangbang/filesync-manager@0.1.0`) so a cooldown policy cannot reject the fresh release |
+| `pnpm-lock.yaml` | resolves `@pkubangbang/filesync-manager@0.1.0` to a registry tarball with an `integrity` hash |
+| `vite.config.ts` (test + lint config) | `test.include` is exactly `['src/tests/**/*.test.ts']`; the lint/type project blocks cover `src/**` only, with no `packages/*` glob |
+| `tsconfig.json` | `include: ["src/**/*"]`, `exclude: ["node_modules", "src/web/**/*"]` — no `packages/*` entries |
+| `src/peer/filesync/wire-codec.ts` | imports from the package name; the comment names `@pkubangbang/filesync-manager` |
+| `packages/filesync-manager/**` | **absent** — the tree moved to `~/proj/filesync` |
 
-Everything else (`src/peer/filesync/manager.ts:15-17`, `src/tests/peer/filesync-wire.test.ts:13`) imports by package **name** and needs no change.
+Untouched because they already import by package **name**:
+`src/peer/filesync/manager.ts` and `src/tests/peer/filesync-wire.test.ts`.
 
 ---
 
@@ -64,12 +67,12 @@ The seam is the injected port: `PeerPort { sendMessage, sendData, partners }` le
 ```
 ~/proj/filesync/
   src/{index,protocol,chunker,engine,store,share-index,audit-log}.ts   # verbatim
-  src/tests/*.test.ts                                                  # verbatim (6 files)
+  tests/*.test.ts                                                      # verbatim
   tsconfig.json          tsconfig.build.json                           # verbatim
   package.json           README.md   LICENSE   .gitignore   (new/edited)
 ```
 
-- `cp -r` from `packages/filesync-manager` then delete any `dist/` and `node_modules/` that ride along. `cp` the file list, not the directory wholesale, to avoid carrying `dist/`.
+- `cp -r` the engine's `src/` and `tests/` from `packages/filesync-manager` then delete any `dist/` and `node_modules/` that ride along. `cp` the file list, not the directory wholesale, to avoid carrying `dist/`.
 - `LICENSE` — copy mycc's `LICENSE` (MIT, "Copyright (c) 2026 pkubangbang"); a published package must ship it in its own repo.
 - `.gitignore` (new, this repo has none of its own today):
   ```
@@ -85,23 +88,23 @@ The seam is the injected port: `PeerPort { sendMessage, sendData, partners }` le
 - add `"repository": { "type": "git", "url": "git+https://github.com/pkubangbang/filesync-manager.git" }`
 - add `"homepage": "https://github.com/pkubangbang/filesync-manager#readme"`, `"bugs": { "url": "https://github.com/pkubangbang/filesync-manager/issues" }`
 - add `"sideEffects": false`
-- `scripts`: keep `build`, `prepack`, `typecheck`; **add** `"test": "vitest run"` and `"check": "npm run typecheck && npm test"`
+- `scripts`: keep `build`, `prepack`, `typecheck`; **add** `"test": "vitest run"` and `"check": "npm run typecheck && npm run typecheck:test && npm test"`
 - `devDependencies` (new — currently inherited from mycc's hoisted root): `typescript@^5.9.3`, `vitest@^4.1.10`, `@types/node@^24.13.5`
 - `dependencies`: `chokidar@^6.0.0` (unchanged)
 - version stays **0.1.0** (name is unclaimed; nothing to reconcile)
 - README: adjust the "Why a separate package" paragraph — drop the "in the mycc repo" hedge, link the repo.
 
-No vitest config file is needed: vitest's default `include` (`**/*.{test,spec}.?(c|m)[jt]s?(x)`) matches `src/tests/*.test.ts`, and it already excludes `node_modules`/`dist`.
+No vitest config file is needed: vitest's default `include` (`**/*.{test,spec}.?(c|m)[jt]s?(x)`) matches `tests/*.test.ts`, and it already excludes `node_modules`/`dist`.
 
 **Verify locally before any git/npm step:**
 ```
 cd ~/proj/filesync && npm install && npm run build && npm run typecheck && npm test
 ```
-`src/tests/public-api.test.ts` is the contract test (imports only `../index.js`) — it must pass unchanged; it is the guard that the published surface still works for an outside consumer.
+`tests/public-api.test.ts` is the contract test (imports only `../index.js`) — it must pass unchanged; it is the guard that the published surface still works for an outside consumer.
 
 ## 1b. Hardening gate — rigid tests before the tag
 
-Runs in `~/proj/filesync` after §1, **before** §2's pack-inspect, §3's tag, and the user's publish. The existing suite is decent (41 `it`s across 6 files, including security cases R1/G1/G2/G5/G9), but it has real gaps that a published, version-frozen package cannot afford — the engine is about to become expensive to fix.
+Runs in `~/proj/filesync` after §1, **before** §2's pack-inspect, §3's tag, and the user's publish. The pre-split suite is decent (it covered security cases R1/G1/G2/G5/G9), but it had real gaps that a published, version-frozen package cannot afford — the engine is about to become expensive to fix.
 
 **Gaps found by recon (each is a test to add, not a code change unless the test fails):**
 
@@ -131,12 +134,12 @@ If a gap test fails, that is a **stop sign**: fix it in `~/proj/filesync` and re
 
 `npm pack` writes `pkubangbang-filesync-manager-0.1.0.tgz`; then `tar -tzf` and assert:
 
-- `package/dist/index.js` + `package/dist/index.d.ts` present, **`package/src/*.ts` present but no `src/tests/`**
+- `package/dist/index.js` + `package/dist/index.d.ts` present, **`package/src/*.ts` present but no test files**
 - no `node_modules/`, no `*.tgz`, no `.ts` source as the entry (`main` must point at `dist/`)
 
 This is the exact regression mycc already burned once (`b0f28cc`); it is cheap and reversible, unlike the publish.
 
-**Why this step is load-bearing, not ceremonial:** `b0f28cc` added the `dist/`-not-raw-TS fix and the contract test, but the package was *never actually published* (`npm view` → 404), so the `"files": ["dist/", "src/", "!src/tests/", …]` manifest — negation patterns included — has never been checked against a real tarball. `.gitignore` also hides `dist/` from mycc, so no reviewer has ever seen the artifact. Step 2 is the first real verification of the publish manifest, and it is the last cheap moment before the name/version become permanent.
+**Why this step is load-bearing, not ceremonial:** `b0f28cc` added the `dist/`-not-raw-TS fix and the contract test in the mycc repo, where the package had never been packed as a publishable artifact. `.gitignore` hides `dist/` from mycc, so no reviewer had seen one. Step 2 is the first real verification of the publish manifest, and it is the last cheap moment before the name/version become permanent.
 
 ## 3. Git + GitHub
 
@@ -157,7 +160,7 @@ git tag v0.1.0 && git push --tags
 
 Hand off to the user:
 
-1. **Precondition (user):** `npm whoami` currently returns **E401** even though `~/.npmrc` holds a 40-char token — that token is stale or lacks publish rights. Re-authenticate (`npm login`, or replace the token in `~/.npmrc`) until `npm whoami` prints `pkubangbang`.
+1. **Precondition (user):** `npm whoami` must print `pkubangbang`. At recon it returned **E401** even though `~/.npmrc` held a 40-char token — that token was stale or lacked publish rights, so re-authenticate (`npm login`, or replace the token in `~/.npmrc`) before any publish.
 2. **Publish (user):**
    ```
    cd ~/proj/filesync && npm publish --access public
@@ -171,14 +174,14 @@ Hand off to the user:
 One commit, in this order:
 
 1. `git rm -r packages/filesync-manager` (move, not a twin copy — the workspace-link rule exists so no stale copy survives).
-2. `package.json:42` → `"@pkubangbang/filesync-manager": "^0.1.0"`.
-3. `pnpm-workspace.yaml` — delete the `packages:` member and the 4-line comment explaining `packages/*`; **keep** `nodeLinker: hoisted`, `allowBuilds`, `minimumReleaseAgeExclude` untouched.
-4. `vitest.config.ts:7` → `include: ['src/tests/**/*.test.ts']`.
-5. `tsconfig.json:16,17` → drop `packages/*/src/**/*` from `include` and `packages/*/src/tests/**/*` from `exclude`.
-6. `tsconfig.test.json:9` → drop `packages/*/src/**/*`.
-7. `eslint.config.mjs` — delete both `packages/*/src/**/*.ts` blocks (114-134); the `src/**` blocks already cover everything left.
+2. `package.json` → `"@pkubangbang/filesync-manager": "^0.1.0"`.
+3. `pnpm-workspace.yaml` — delete the `packages:` member and the comment explaining `packages/*`; **keep** `nodeLinker: hoisted`, `allowBuilds`, `minimumReleaseAgeExclude` untouched, and add `@pkubangbang/filesync-manager@0.1.0` to `minimumReleaseAgeExclude` so a release-age cooldown cannot reject the fresh version.
+4. `vite.config.ts` (`test.include`) → `['src/tests/**/*.test.ts']`.
+5. `tsconfig.json` → drop `packages/*/src/**/*` from `include` and `packages/*/src/tests/**/*` from `exclude`, leaving `include: ["src/**/*"]`.
+6. `tsconfig.test.json` → drop `packages/*/src/**/*` (if that file exists; `tsconfig.json` covers the tests).
+7. `vite.config.ts` lint blocks — delete both `packages/*/src/**/*.ts` project-binding blocks; the `src/**` blocks already cover everything left.
 8. `pnpm install` (regenerates `pnpm-lock.yaml`: `link:packages/filesync-manager` → resolved registry tarball with an integrity hash).
-9. Comment/doc refresh: `src/peer/filesync/wire-codec.ts:88` "(packages/filesync-manager)" → "(the `@pkubangbang/filesync-manager` package)"; `docs/peers/filesync.md:71` drop "in this repo while it is pre-publish" and link `github.com/pkubangbang/filesync-manager`; `docs/peers/filesync.md:231` phase-2 row → "the `@pkubangbang/filesync-manager` package (github.com/pkubangbang/filesync-manager)".
+9. Comment/doc refresh: the `wire-codec.ts` comment names "(the `@pkubangbang/filesync-manager` package)", and `docs/peers/filesync.md` links `github.com/pkubangbang/filesync-manager` and describes the engine as a standalone package rather than an in-repo tree.
 10. Changelog: add the entry to `changelog-202611.md` (new file for this month) or `changelog-todo.md` per repo convention.
 
 **Deliberate consequence:** mycc loses in-checkout editing of the engine — an engine fix becomes `version bump → user publishes → bump the range in mycc`. This is accepted because the engine (watcher included) is expected to be as stable as `@pkubangbang/crossroad-detector`, which mycc already consumes the same way. For occasional local co-development the escape hatch is `pnpm add @pkubangbang/filesync-manager@link:../filesync` (a symlink, never `file:`, which is the copy that goes stale silently). It is documented in `docs/peers/filesync.md` but **not** baked into `package.json` — a `../filesync` path resolves for nobody else and in no other checkout.
@@ -186,13 +189,13 @@ One commit, in this order:
 ## 6. Verification
 
 In `~/proj/filesync` — the agent's own gate, run before the handoff:
-- `npm install && npm run build && npm run typecheck && npm test` — the 6 original test files plus the §1b additions (H1–H10) all green
+- `npm install && npm run build && npm run typecheck && npm test` — the original test files plus the §1b additions (H1–H10) all green
 - the §1b rigid-test pass criteria hold: fake timers where the clock matters, no test sleeping > ~100 ms, each new test verified to fail against a deliberately broken engine
 - `npm pack` contents asserted exactly as in §2 (then delete the `.tgz`)
 
 In `~/proj/mycc`, **after the user has published** and `npm view @pkubangbang/filesync-manager version` answers `0.1.0`:
 - `pnpm install` clean, `pnpm-lock.yaml` resolves the package to a registry tarball with an `integrity` (no `link:`/`file:` specifier left)
-- `pnpm test` (= typecheck:all + vitest run) green — the engine's 6 tests now run **only** in the new repo; mycc keeps `src/tests/peer/filesync-wire.test.ts` (codec/wire) and the peer-wire/filesync integration tests
+- `pnpm test` (= typecheck:all + vitest run) green — the engine's tests now run **only** in the new repo; mycc keeps `src/tests/peer/filesync-wire.test.ts`, `filesync-handshake-order.test.ts` and `filesync-share-tag.test.ts` (codec/wire/handshake)
 - `pnpm lint` green
 - `node -e "import('@pkubangbang/filesync-manager').then(m=>console.log(Object.keys(m).join(',')))"` prints the barrel exports from the installed copy
 - smoke: start mycc with `--share test`, confirm the share binds and the watcher is armed (the engine loads over the real registry dep, not a workspace link)
@@ -217,14 +220,14 @@ Nothing irreversible happens before the user's `npm publish`. If the package tur
 
 | Failure | Where it bites | Mitigation already in the plan |
 |---|---|---|
-| Published tarball ships raw TS or a `src/tests/` tree | Consumer gets an unbuildable package; unfixable without a republish | §2 pack-inspect, the one gate before the irreversible step |
+| Published tarball ships raw TS or a test tree | Consumer gets an unbuildable package; unfixable without a republish | §2 pack-inspect, the one gate before the irreversible step |
 | `npm whoami` E401 → publish aborts | User's §4 precondition; nothing corrupted, but the flow stalls after the repo is already public | Auth is a precondition the user checks *before* publishing; the agent never runs `npm publish` |
 | mycc installed with the dep removed but the registry copy not yet resolvable | `pnpm install` prunes the link; typecheck fails on `manager.ts` imports | Strict ordering: the user's publish + `npm view` check precede any mycc edit |
-| `pnpm install` needs a release-age/cooldown exception | `pnpm-workspace.yaml` keeps a `minimumReleaseAgeExclude` list, so a cooldown policy could exist — a brand-new version would then be rejected | Already checked: `pnpm config get minimumReleaseAge` → **undefined**, so no cooldown is active today. If one is enabled later, add `@pkubangbang/filesync-manager@0.1.0` to `minimumReleaseAgeExclude` (precedent: the `crossroad-detector` entry) |
-| Six engine tests silently stop running in mycc | `pnpm test` still passes, so nobody notices the coverage left the repo | Expected and stated: the tests move with the package and run in `~/proj/filesync`. The wire/codec side stays in `src/tests/peer/` |
+| `pnpm install` needs a release-age/cooldown exception | `pnpm-workspace.yaml` keeps a `minimumReleaseAgeExclude` list, so a cooldown policy could exist — a brand-new version would then be rejected | Already checked: `pnpm config get minimumReleaseAge` → **undefined**, so no cooldown is active today. If one is enabled later, add `@pkubangbang/filesync-manager@0.1.0` to `minimumReleaseAgeExclude` (precedent: the `crossroad-detector` entry) — `pnpm-workspace.yaml` now carries exactly that entry |
+| The engine tests silently stop running in mycc | `pnpm test` still passes, so nobody notices the coverage left the repo | Expected and stated: the tests move with the package and run in `~/proj/filesync`. The wire/codec side stays in `src/tests/peer/` |
 | A stale duplicate survives | The old rationale in `pnpm-workspace.yaml` exists precisely because a `file:` copy went stale | `git rm -r` the directory (a move, not a copy); the only allowed re-resolution is `link:`, never `file:` |
 | Engine fix needed during mycc work | Inner loop crosses a publish boundary | Accepted: the engine is expected to be as stable as `crossroad-detector`. Emergency: `link:../filesync` in one line (§5) |
-| Watcher instability (chokidar, debounce, race on scan→baseline) | Would force republish cycles — the one thing the split makes expensive | The engine already has watcher coverage (`src/tests/watcher.test.ts`) and a closed scan→baseline race (mycc `99af546`). §1 runs that suite in the new repo *before* publishing; if it is flaky, the publish is stopped, not shipped |
+| Watcher instability (chokidar, debounce, race on scan→baseline) | Would force republish cycles — the one thing the split makes expensive | The engine already has watcher coverage (`tests/watcher.test.ts`) and a closed scan→baseline race (mycc `99af546`). §1 runs that suite in the new repo *before* publishing; if it is flaky, the publish is stopped, not shipped |
 
 ## 9. Settled decisions (previously open questions)
 

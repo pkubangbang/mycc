@@ -5,6 +5,8 @@
 `570d6593-388a-4494-a6f8-782701df76a9`. Status: **EXECUTED — all 6 stages
 PASS on 2026-10-14** (see "Execution record" at the end).*
 
+Peer identity comes from the launcher-injected `--name <group>:<peer>`, not from the spec: `peers[].sessionId` in a topology spec is rejected at validation (see `docs/pr/compose-name-identity.md`), so Stage 1's spec below carries no session id. Running the course on another machine requires replacing the workdir `C:/Proj/mycc` and the model id `glm-5.2:cloud` used during the original execution.
+
 A runnable, verifiable exercise of the `mycc-compose` lifecycle on this machine:
 2 peers, 1 directed channel, a full **up → workload → down → re-up → down**
 cycle. Every stage lists the **exact command(s)**, the **expected observable**

@@ -1,5 +1,7 @@
 # Plan — Jargon keywords in skill files (`backlog*`) + mycc jargon skill set
 
+> **Status:** Implemented — `loader.getSkillJargons()` (`src/context/shared/loader.ts`) and `buildSkillJargonMessages()` (`src/loop/prompt-populators.ts`) publish the merged jargon list to the lead and every teammate at each projectContext rebuild. The five built-in jargon skills ship as flat files `skills/mycc-jargon-{loop,triologue,team,runtime,knowledge}.md`, not as `skills/<name>/SKILL.md` directories.
+
 ## 1. What is being added
 
 **(a) Jargon keywords.** A skill's frontmatter `keywords:` list may contain a **jargon**: a
@@ -121,10 +123,10 @@ Two notes on the stem spellings, honoured as given:
 - `brief()*` renders literally as `brief()*` in the list (the regex `/.+\*$/` accepts the
   parentheses).
 
-All five files live in `skills/<name>/SKILL.md` (built-in layer). Each is a **reference**
-skill: short body, a definition table, no procedures.
+All five files are flat reference skills in the built-in layer, `skills/mycc-jargon-<slice>.md`
+(not `skills/<name>/SKILL.md` directories). Each is short: a definition table, no procedures.
 
-### 4.1 `skills/mycc-jargon-loop/SKILL.md`
+### 4.1 `skills/mycc-jargon-loop.md`
 
 - **Jargons (5):** `crossroad*` `autofly*` `hint-round*` `slash-cmd*` `hook*`
 - **Plain keywords:** `[loop, state, prompt, collect, llm, hook, tool, stop, await, slash, command, turn, autofly, streak, crossroad, hint, round]`
@@ -138,10 +140,10 @@ skill: short body, a definition table, no procedures.
   that yields a `focus_on` captured as `lastHintFocus`; `slash-cmd` = a `/`-prefixed command
   that bypasses the LLM (PROMPT routes `/` to SLASH).
 
-### 4.2 `skills/mycc-jargon-triologue/SKILL.md`
+### 4.2 `skills/mycc-jargon-triologue.md`
 
 - **Jargons (6):** `triologue*` `livelog*` `backlog*` `letterbox*` `ctx-populator*` `brief()*`
-- **Plain keywords:** `[triologue, livelog, backlog, letterbox, whisper, transcript, compact, summary, neglected, esc, wrap-up, recap, brief, populator, projectContext, system prompt, tool result]`
+- **Plain keywords:** `[triologue, livelog, backlog, letterbox, whisper, prompt line, transcript, compact, summary, neglected, esc, wrap-up, recap, brief, populator, projectContext, system prompt, tool result]`
 - **Body:** `triologue` = the conversation state manager, a thin facade over `store.ts` /
   `pending-tools.ts` / `compact.ts` / `wrap-up.ts` / `brief.ts` / `recap-note.ts` /
   `truncate.ts`; `livelog` = the in-memory message array (the real context window) versus
@@ -151,10 +153,10 @@ skill: short body, a definition table, no procedures.
   "Understood…" ack, rebuilt only at compact/clear — unlike the system prompt, which is
   recomposed on every LLM call; `brief()` = the status tool whose result carries a `[hash] OK`
   line and acts as a durable checkpoint. Also: compact / microCompact / autoCompact, ESC /
-  neglected mode / wrap-up, recap as a rewind to a brief anchor (cross-reference §4.5 for its
-  mindmap-patch side effect).
+  neglected mode, wrap-up, and the brief-result line shared through `recap-note.ts`
+  (cross-reference §4.5 for the mindmap-patch side of the knowledge line).
 
-### 4.3 `skills/mycc-jargon-team/SKILL.md`
+### 4.3 `skills/mycc-jargon-team.md`
 
 - **Jargons (6):** `teammate*` `lead*` `goal*` `peer*` `filesync*` `hand-over*`
 - **Plain keywords:** `[teammate, lead, team, child, ipc, mail, broadcast, issue, todo, pinned, steering, question, peer, wire, remote, filesync, share, hand_over]`
@@ -168,7 +170,7 @@ skill: short body, a definition table, no procedures.
   (passwords, sudo, TUIs). Also `AgentContext` / `ParentContext` / `ChildContext`, IPC,
   mail vs broadcast, issue vs todo, steering notes.
 
-### 4.4 `skills/mycc-jargon-runtime/SKILL.md`
+### 4.4 `skills/mycc-jargon-runtime.md`
 
 - **Jargons (2):** `daemon*` `dsml*`
 - **Plain keywords:** `[daemon, service, cron, headless, auto, provider, ollama, deepseek, dsml, markup, letterbox, embedding, grant, intent, judge, mode, plan, threshold]`
@@ -180,7 +182,7 @@ skill: short body, a definition table, no procedures.
   `Ollama` local vs local-routed vs cloud, `DeepSeek`, embedding always via Ollama, prompt
   cache and what breaks its prefix.
 
-### 4.5 `skills/mycc-jargon-knowledge/SKILL.md`
+### 4.5 `skills/mycc-jargon-knowledge.md`
 
 - **Jargons (1):** `pitfall*`
 - **Plain keywords:** `[pitfall, wiki, rag, domain, mindmap, recall, longtext, knowledge, lesson, trigger, learn-from-past]`

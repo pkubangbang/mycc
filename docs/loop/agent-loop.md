@@ -49,8 +49,8 @@ agent loop 已从早期的 `while(true)` 命令式循环重构为**显式状态�
 状态机使用三层数据生命周期（`src/loop/state-machine.ts`）：
 
 - **MachineEnv**（机器生命周期）：构造一次，不重置。包含 `triologue`、`ctx`、`scope`、`conditions`、`sequence`、`hookExecutor`、`inputProvider`、`sessionFilePath`、`pendingSlashQuery`、`crossroadOccurred`、`requestEmbeddingTracker`、`nextWtNudge`。
-- **TurnVars**（轮生命周期）：从 STOP/startup 进入 PROMPT 时刷新，跨 COLLECT→LLM→HOOK 迭代保持。包含 `isFirstRound`、`nextTodoNudge`(初始 3)、`lastTodoState`、`nextBriefNudge`(初始 5)、`lastUserQuery`、`extractedKeywords`。
-- **PassData**（pass 生命周期）：每次进入 COLLECT 时刷新，流经 LLM→HOOK→{TOOL|STOP}。包含 `abortController`、`rawToolCalls`、`assistantContent`、`assistantReasoningContent`、`augmentedCalls`、`hookResult`、`crossroadContinuation`、`deferredCompact`。
+- **TurnVars**（轮生命周期）：进入 PROMPT **或 AWAIT** 时刷新（两者都是轮边界，SLASH 返回除外），跨 COLLECT→LLM→HOOK 迭代保持。包含 `isFirstRound`、`nextTodoNudge`（初值 3）、`lastTodoState`、`nextBriefNudge`（初值 5）、`lastUserQuery`、`lastBriefMessage`、`lastHintFocus`、`lastReadFiles`、`collectTransientRetries`。初值字面量写在 `src/loop/state-machine.ts` 的 TurnVars 构造处；之后的节奏由 `REMINDER_POLICY` 注册表（`src/loop/states/collect.ts`）决定——`nudgeEvery('todo')` / `nudgeEvery('brief')` 读注册表后重新装填计数器，而 `brief` 工具调用与 PROMPT 入口各自把 `nextBriefNudge` 重置为 5（`src/loop/states/tool.ts`、`src/loop/states/prompt.ts`）。
+- **ChatData**（pass 生命周期，代码中的类型名）：每次进入 COLLECT 时刷新，流经 LLM→HOOK→{TOOL|STOP}。包含 `abortController`、`rawToolCalls`、`assistantContent`、`assistantReasoningContent`、`augmentedCalls`、`hookResult`、`crossroadContinuation`、`deferredCompact`。
 
 ### 转移规则
 
@@ -141,7 +141,10 @@ COLLECT（`src/loop/states/collect.ts`）在每次 LLM 调用前执行预收集�
 
 ## System Prompt
 
-系统提示根据模式动态构建（`src/loop/agent-prompts.ts`）：
+系统提示根据模式动态构建（`src/loop/prompts/lead.ts` 导出
+`buildPlanModePrompt` / `buildNormalModePrompt` / `isInPlanMode`），调用点在
+`src/loop/states/llm.ts`。共享段落来自 `src/loop/prompts/common.ts`，teammate 版在
+`src/loop/prompts/teammate.ts`，由 `buildNormalModePrompt` 在传入 `identity` 时选中。
 
 - **Plan 模式** — `buildPlanModePrompt(workDir, hasTeam)`：Solo plan / Team plan
 - **Normal 模式** — `buildNormalModePrompt(workDir, identity?, hasTeam)`：

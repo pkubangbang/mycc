@@ -40,7 +40,7 @@ When the LLM is called in plan mode, it receives a different system prompt.
 |--------|-------------|-----------|
 | **Prompt prefix** | `agent >>` (yellow bg, black text) | `plan >>` (blue bg, white text) |
 | **Mission** | "Use tools to finish tasks" | "Produce a single, clear, actionable plan" |
-| **Code changes** | Allowed | **Prohibited** |
+| **Code changes** | Allowed | **Prohibited** (except `allowed_file`, tool-output dirs, wiki tools) |
 | **Tool access** | All 30+ tools | Read-only subset |
 | **Bash commands** | Full execution | READ/TEST verbs only |
 | **Confusion scoring** | Standard | +1 per assistant turn |
@@ -93,7 +93,7 @@ if (ctx.core.getMode() === 'plan') {
 }
 ```
 
-In plan mode, the agent can't take productive action (write files, run builds). It can only read and explore. The system accelerates the confusion clock, so **hint rounds fire sooner** — the agent gets guidance more frequently.
+In plan mode, the agent cannot take productive action on project source (write files, run builds). It can only read and explore. The system accelerates the confusion clock, so **hint rounds fire sooner** — the agent gets guidance more frequently.
 
 ---
 
@@ -122,6 +122,8 @@ The following operations are **blocked** in plan mode:
 | Edit files | `edit_file` | Grant system rejects: "Plan mode is ACTIVE" |
 | Destructive bash | `bash` with WRITE/EDIT/DELETE/BUILD/INSTALL | Bash judge rejects: "Cannot WRITE in plan mode" |
 | Interactive terminal | `hand_over` | Blocked |
+
+Three carve-outs stay writable (`isPlanModeWritablePath` in `src/context/grant/grant-evaluator.ts`): the single file named by `getAllowedFile()` (`plan_on(allowed_file=…)` / `/plan on <file>`), the tool-output directories from `getPlanModeWritableDirs()` (`.mycc/longtext`, `.mycc/imgcache` — transient analysis artifacts, not project source), and the wiki tools `wiki_prepare`/`wiki_put`.
 
 ### Crossroad Still Works
 
@@ -173,7 +175,7 @@ if (mode === 'plan') {
 
 ## Act 5: TOOL — Read-Only Execution
 
-Tool execution in plan mode is straightforward — only read-only tools succeed.
+Tool execution in plan mode is straightforward — read-only tools succeed, and the only writes that get through are the plan-mode carve-outs (the `allowed_file` target, `.mycc/longtext`, `.mycc/imgcache`, and the wiki tools).
 
 ### What Works
 
@@ -201,15 +203,16 @@ bash({ command: "ls src/", intent: "READ SOURCE TO explore structure" })
 ```typescript
 // Writing — blocked
 write_file({ path: "src/math.ts", content: "..." })
-// Error: Plan mode: code changes are prohibited
+// Error: Plan mode is ACTIVE - code changes are temporarily restricted.
 
 // Editing — blocked
 edit_file({ path: "src/math.ts", old_text: "...", new_text: "..." })
-// Error: Plan mode: code changes are prohibited
+// Error: Plan mode is ACTIVE - code changes are temporarily restricted.
 
 // Destructive bash — blocked
 bash({ command: "npm install lodash", intent: "INSTALL DEPENDENCY TO add lodash" })
 // Error: Cannot INSTALL in plan mode. Verb "INSTALL" modifies state.
+//        Switch to normal mode first or use a read-only verb like [READ] or [TEST].
 ```
 
 ### Confusion Scoring in TOOL State
@@ -316,7 +319,7 @@ Plan mode is ideal for:
 - **Documentation review**: Reading existing docs without editing
 - **Teaching scenarios**: When the user wants to learn without the agent making changes
 
-By removing the ability to write code, the agent concentrates on understanding, analyzing, and planning. The faster confusion clock ensures the agent doesn't get stuck in an endless exploration loop.
+By keeping project code read-only, the agent concentrates on understanding, analyzing, and planning. The faster confusion clock ensures the agent doesn't get stuck in an endless exploration loop.
 
 ---
 
@@ -349,7 +352,7 @@ In plan mode:
 - **COLLECT**: Same pipeline, but confusion climbs faster
 - **LLM**: Uses plan mode system prompt with `think: true`
 - **HOOK**: Grant system rejects WRITE/EDIT/DELETE/BUILD/INSTALL verbs
-- **TOOL**: Only read-only tools succeed
+- **TOOL**: Read-only tools succeed (plus the plan-mode write carve-outs)
 - **STOP**: Normal, but prompt stays `plan >>`
 
 ---

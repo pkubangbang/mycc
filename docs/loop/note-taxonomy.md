@@ -1,10 +1,13 @@
 # Note Taxonomy & Stale Folding
 
-**Status:** SUPERSEDED. See **`docs/loop/reminder-retention.md`** for the current
-rule: retention is decided per TOPIC by the COLLECT registry and applied by an
-in-place sweep. The design reasoning that led here (why token savings are not
-the point, why a merge/delete projection was rejected, why the lead and
-teammate paths differ) is recorded in the `pitfall` wiki domain under
+**Status:** **SUPERSEDED** — the read-time projection this document designed
+(`foldStaleNudges` / `STALE_ASSISTANT_ROWS` / `src/loop/triologue/fold-notes.ts`)
+no longer exists. Current rules live in **`docs/loop/reminder-retention.md`**:
+retention is decided per TOPIC by the `REMINDER_POLICY` registry in
+`src/loop/states/collect.ts` and applied by an in-place sweep at COLLECT time
+(`TriologueStore.blankNotesByTopic` / `evictNotesByTopic`). Read the sections
+below as the reasoning behind the note CATEGORIES, which did survive — not as an
+implementation checklist. Deeper rationale is in the `pitfall` wiki domain under
 `rationale: …` titles.
 
 ## 1. Purpose
@@ -15,9 +18,11 @@ if a note is dropped, the next `COLLECT` can reproduce an equivalent one with
 no loss of information. Left in place, they replay every turn and compete with
 the live task for model attention.
 
-This document specifies how such notes are **folded out of the model's view**
-once they are stale, and how note categories changed to make that decision
-possible from `category + staleness` alone.
+This document recorded a design in which such notes were **folded out of the
+model's view** once they were stale, and how note categories changed to make
+that decision possible from `category + staleness` alone. The categories
+survived; the folding projection did not — retention is now per topic and
+applied to the stored rows at COLLECT time.
 
 ### Non-goals
 
@@ -27,16 +32,20 @@ possible from `category + staleness` alone.
 | **Teammates** | Intended, but **not achieved structurally** — `TriologueLite` does own a `MessageStore`, so it runs the fold too. It is inert only because teammate producers emit `REMINDER`, never `NUDGE`. See §7 and §11. |
 | **Folding event-like notes** | Mail, steering, uploads, hints, interrupts, and serve-state transitions cannot be recomputed. Dropping one loses information permanently. See §4. |
 
-## 2. The single invariant
+## 2. The single invariant (historical)
 
 > **Write by appending only; supersede older copies at COLLECT time by `topic + retention`.** (Superseded rule, kept for its reasoning: *write by appending only; fold at read time by `category + staleness`*. The category no longer decides lifetime — `[NUDGE]` alone carries five different topics with five different lifetimes; see `reminder-retention.md` §2–§3.)
 
-Folding is an **outbound projection**, not a mutation of history. The message
-array, its length, its role sequence, the journal, and `tokenCount` are all
-untouched.
+The folded design was an **outbound projection**, not a mutation of history: the
+message array, its length, its role sequence, the journal, and `tokenCount` were
+all untouched, and the projection was recomputed on every call. The current
+implementation mutates the STORED row instead (`blankNotesByTopic` blanks
+`content` in place, `evictNotesByTopic` deletes the row), and its safety
+argument is index stability + a neighbour guard, not prefix purity — see
+`reminder-retention.md` §4.1–§4.2.
 
-This invariant is what makes the design safe, and it rules out two tempting
-alternatives:
+Two alternatives the projection ruled out remain ruled out, for the same
+reasons:
 
 - **Deleting messages retroactively** breaks the prompt cache (the rewrite
   lands deep inside the already-sent prefix; a recap-time
@@ -58,12 +67,12 @@ The decision axis is: **can a later `COLLECT` reproduce this note's content?**
 
 | category | meaning | lead-path producers | foldable |
 |---|---|---|:---:|
-| `NUDGE` **(new)** | periodically re-emitted, content recomputable | `collect.ts:167` team snapshot<br>`collect.ts:319` todo nudge<br>`collect.ts:337` brief nudge<br>`collect.ts:354` worktree nudge | **yes** |
-| `REMINDER` (narrowed) | one-shot user-facing reminder | `collect.ts:195` steering<br>`collect.ts:250` uploaded files<br>`prompt.ts:362` hand-over output<br>`prompt.ts:456` uploads from an interrupted run | no |
-| `SYSTEM` | one-shot system state notice | `collect.ts:104` Web UI start/stop (edge-triggered)<br>`src/loop/states/stop.ts:188` stop-guard block | no |
-| `MAIL` | child/peer mail (drain semantics) | `collect.ts:150`, `collect.ts:152` | no |
-| `HINT` | confusion hint / skill suggestion | `src/loop/hint-round.ts:580`, `src/loop/states/collect-skill.ts:411` | no |
-| `URGENT` | ESC interrupt | `collect.ts:145` | no |
+| `NUDGE` | periodically re-emitted, content recomputable | `collect.ts` `runTodoNudge` (team snapshot, todo nudge) and `runBriefAndWorktreeNudges` (brief nudge, worktree cleanup) | **yes** |
+| `REMINDER` (narrowed) | one-shot user-facing reminder | `collect.ts` steering drain and uploaded files; `prompt.ts` hand-over output and uploads from an interrupted run | no |
+| `SYSTEM` | one-shot system state notice | `collect.ts` Web UI start/stop (edge-triggered), `states/stop.ts` stop-guard block, `preventstop` hold notes | no |
+| `MAIL` | child/peer mail (drain semantics) | `collect.ts` mail collection | no |
+| `HINT` | confusion hint / skill suggestion | `hint-round.ts`, `states/collect-skill.ts` | no |
+| `URGENT` | ESC interrupt | `collect.ts` ESC drain | no |
 
 ### Why split `REMINDER`
 
@@ -82,7 +91,13 @@ property — *recomputable* — and that property is orthogonal to whether the n
 nags or merely reports. Extra members would add regex sites, documentation, and
 a gap for future misuse, without making any decision finer.
 
-## 4. The fold rule
+## 4. The fold rule (historical — not implemented)
+
+> The projection below was removed along with `src/loop/triologue/fold-notes.ts`.
+> Read it as the reasoning that produced the categories and the
+> `category + staleness` question; the shipped rule is per-topic retention in
+> `REMINDER_POLICY` (`src/loop/states/collect.ts`) applied by
+> `TriologueStore.blankNotesByTopic` / `evictNotesByTopic`.
 
 ```
 fold(note) ⇔  lead
@@ -92,9 +107,10 @@ fold(note) ⇔  lead
 
 ### `lead` is structural, not a runtime check
 
-The fold lives in `MessageStore` (§6). Only the lead's `Triologue` uses
-`MessageStore`; `TriologueLite` does not. There is no `isLead` flag to get
-wrong.
+The fold was meant to live in `MessageStore`, which only the lead's `Triologue`
+uses; `TriologueLite` was assumed not to. There is no `isLead` flag. That
+assumption was wrong — `TriologueLite` owns a `MessageStore` too, so the
+projection would have run on teammate and explorer paths as well (§7).
 
 ### `staleness` — derived, never stored
 
@@ -113,21 +129,25 @@ per tool round), and it is the assistant rows between the note and the present
 that define staleness.
 
 `STALE_ASSISTANT_ROWS = 1`, i.e. **"everything injected before the previous
-`assistant` row is folded"**.
+`assistant` row is folded"** — the constant lived in `fold-notes.ts` and is gone
+with it.
 
-**The unit is an `assistant` row (one LLM call), not a turn.** A single turn can
+**The unit was an `assistant` row (one LLM call), not a turn.** A single turn can
 contain many assistant rows — one per tool round — so a nudge emitted at
-COLLECT is folded on the *second* LLM call of that same turn. Because the
-throttled producers fire every 3 or 5 passes, a brief or worktree nudge is
-therefore visible for roughly one LLM call. That is intentional (the nudge is
-read at the moment it fires, which is the moment it is actionable) but it means
-"staleness" here is a per-call counter, not a per-turn one.
+COLLECT was folded on the *second* LLM call of that same turn. Because the
+throttled producers fire every 3 or 5 passes, a brief or worktree nudge was
+therefore visible for roughly one LLM call — readable at the moment it fired,
+which is the moment it was actionable — but "staleness" here was a per-call
+counter, not a per-turn one. That short visible life is exactly what the
+per-topic retention in `reminder-retention.md` replaces.
 
 **Why 1 and not 2.** A larger threshold folds an older position, moving the
 first divergent message further back in the prefix and costing more prompt-cache
 re-prefill on every call. 1 keeps the stable prefix as long as possible while
 still eliding everything older than the previous LLM call — without claiming,
 as "superseded" would, that a replacement note is guaranteed to exist (§5).
+The shipped retention rule makes the same choice by cadence instead
+(`every` clamped to `MAX_NUDGE_EVERY = 5` and a per-topic `once`/`zero`).
 
 ### Why an `assistant` row is a clean boundary
 
@@ -135,19 +155,24 @@ as "superseded" would, that a replacement note is guaranteed to exist (§5).
 a `user`-role note can **never** be interposed between an assistant's
 `tool_calls` and its results. An `assistant` row is therefore an unambiguous
 LLM-call boundary (one exception: synthetic TpAutoFixer bridge rows, which are
-not real calls — see `isBoundary` in fold-notes.ts), and staleness never has to
-reason about tool batch structure.
+not real calls), and staleness never had to reason about tool batch structure.
 
 VOCABULARY: "pass" is the right word exactly where the claim is that a boundary
 fell *inside* a COLLECT cycle; "LLM call" everywhere else. Six sites originally
 used the wrong one — that was a single conceptual slip, not six typos.
 
-## 5. What a folded note looks like
+## 5. What a retired note looks like (historical)
 
-The message row is kept; only its `content` is replaced:
+The row was kept and only its `content` replaced:
 
 ```
 [NUDGE] (earlier nudge — content elided)
+```
+
+The shipped placeholder is per topic and names the policy instead:
+
+```
+[CATEGORY] (earlier note — retained copy dropped by the <topic> retention policy)
 ```
 
 - one line, fixed text — no original content, no imperative, no unearned
@@ -161,16 +186,22 @@ The message row is kept; only its `content` is replaced:
 - notes are **not merged**: each stale note becomes its own single line, so the
   "one note = one message" invariant (`triologue.ts:479-485`) holds
 
-## 6. Insertion point
+## 6. Insertion point (historical)
+
+The removed projection sat on the outbound read path:
 
 ```
-triologue.getMessages()                    src/loop/triologue.ts:1006
-  └→ store.getFullMessages()               src/loop/triologue/store.ts:457   ← the projection the model sees
+triologue.getMessages()
+  └→ store.getFullMessages()               ← the array the model sees
        ├─ sysPrompt
        ├─ projectContext                   ← never folded (not conversation)
        └─ conversation                     ← store.getConversationForProvider()
-                                              = foldStaleNudges(getRaw()) — pure, returns a projection copy
+                                              = foldStaleNudges(getRaw()) — a projection copy
 ```
+
+`getFullMessages()` / `getConversationForProvider()` still exist and are still
+the outbound path, but they no longer project anything: retention happens earlier,
+on the stored rows, at COLLECT time.
 
 `getFullMessages()` is documented in-tree as "the OUTBOUND path (`retryChat`,
 explorer-agent, esc-wrap-up)" and "a single chokepoint for ALL message access",
@@ -193,32 +224,26 @@ NOT change `tokenCount`/`needsCompact()`: compaction must keep firing on the
 stored array (§2 "Non-goals: saving tokens" still holds — the fold removes no
 message, so the budget the compaction threshold guards is unchanged).
 
-## 7. Teammates — the original claim was wrong
+## 7. Teammates — not structurally excluded
 
-**The first version of this section was false, and the correction matters.**
+The tempting claim is that the fold lived in `MessageStore`, which "only the
+lead's `Triologue` instantiates", so teammate workers "structurally cannot
+acquire this behaviour". That claim is false: `TriologueLite` imports
+`MessageStore`, owns one, delegates its `note()` into it, and returns
+`store.getFullMessages()` from `getMessages()`. A teammate worker — and the
+mindmap explorer — therefore ran the same projection. There was never an
+`isLead` guard.
 
-It claimed the fold lives in `MessageStore`, which "only the lead's
-`Triologue` instantiates", so teammate workers "structurally cannot acquire
-this behaviour". Reviewers found that `TriologueLite` imports `MessageStore`
-(`triologue-lite.ts:41`), owns one (`:61`), delegates its `note()` into it
-(`:297`), and returns `store.getFullMessages()` from `getMessages()` (`:520`).
-A teammate worker — and the mindmap explorer (`explorer-agent.ts:771`) —
-therefore **does** run this projection. There was never an `isLead` guard.
+What actually kept the fold inert for teammates was narrower and weaker:
+teammate producers emit `'REMINDER'`, never `'NUDGE'` (`teammate-worker.ts`).
+That is a *category assignment*, not a structural exclusion — migrating a
+teammate nudge to `NUDGE` would have turned folding on there with nothing to
+stop it. The shipped design has no such asymmetry to reason about: retention is
+keyed on the topic, and a topic absent from `REMINDER_POLICY` is not swept at
+all.
 
-What actually keeps the fold inert for teammates is narrower and weaker:
-teammate producers still emit `'REMINDER'`, never `'NUDGE'`
-(`teammate-worker.ts:399/411/432/581/595/611/794`). That is a *category
-assignment*, not a structural exclusion. Migrating a teammate nudge to `NUDGE`
-turns folding on there with nothing to stop it.
-
-Two ways to restore a real guarantee, neither taken yet:
-
-1. a `foldNotes: boolean` constructor flag on `MessageStore` (the lite facade
-   passes `false`), or
-2. keep the fold in the `Triologue` facade rather than in the store.
-
-Until one lands, this section is a statement of intent, and the header comment
-of `src/loop/triologue/fold-notes.ts` says so explicitly.
+Neither fix was needed in the end: the folding projection itself was removed, so
+no consumer of `MessageStore` projects anything today.
 
 ## 8. Risks and verification
 
@@ -226,17 +251,17 @@ of `src/loop/triologue/fold-notes.ts` says so explicitly.
 |---|---|
 | **Triologue parity (TP)** | Cannot break. The array, row count and role sequence are unchanged. `parityViolations` / `headViolations` see identical input. |
 | **Journal / restore divergence** | Cannot occur. Folding writes nothing to the journal. |
-| **`src/loop/hint-round.ts:412` prefix filter** | **Confirmed, must fix.** `/^\[(?:REMINDER\|WRAP_UP)\]/` — after migration, nudges no longer match, so stale nudges would be treated as ordinary conversation by the hint analyzer. Extend to `(?:NUDGE\|REMINDER\|WRAP_UP)`. Note it is a *pre*-filter, so a `[NUDGE]` line is only ever dropped from the analyzer's context — never from the model's. |
+| **`src/loop/hint-round.ts` prefix filter** | **Confirmed, must fix.** `/^\[(?:REMINDER\|WRAP_UP)\]/` — after migration, nudges no longer match, so stale nudges would be treated as ordinary conversation by the hint analyzer. The filter now reads `/^\[(?:NUDGE\|REMINDER\|WRAP_UP)\]/` and runs on `getMessagesRaw()` (the unfolded array), so the reason a `[NUDGE]` line is excluded is "not diagnostic", not "already elided". It is a *pre*-filter: a `[NUDGE]` line is only ever dropped from the analyzer's context, never from the model's. The retention placeholder keeps the original `[CATEGORY] ` prefix precisely so this filter keeps matching. |
 | **Web UI rendering** | **Confirmed safe — no change needed.** User bubbles are admitted by a **`user_origin` marker**, not by content prefix or journal kind: `serve-history.ts:352` is `if (role === 'user' && record.user_origin !== true) return null; // injected note`. Notes reach the journal through `addMessage()` (`triologue.ts:1173`), which is called *without* `isUserOrigin`, so `NUDGE` is suppressed exactly like every other note. |
-| **Compaction cache prefix** | **Confirmed safe, and slightly improved.** `compact.ts:183` takes its focus `forkChat` prefix from `getFullMessages()`, i.e. through the same fold. The prefix is therefore byte-identical before and after a fold, where a retroactive deletion would have invalidated it. |
-| **Session reload** | **Better than the earlier draft.** The category is baked into the journaled content prefix (`[NUDGE] …`), so a reloaded session still folds correctly — no in-memory provenance field is needed. |
-| **Prompt cache** | The fold position is fixed relative to the current LLM call, so re-prefill is bounded by about one call, not the whole history. |
+| **Compaction cache prefix** | **Confirmed safe for the fold, and a real cost for the sweep.** `compact.ts` takes its focus `forkChat` prefix from `getFullMessages()`, so the fold left it byte-identical. The in-place sweep mutates a stored row, so it invalidates the cached prefix once per sweep — which is why the sweeps are cadence-bounded (`every` clamped to `MAX_NUDGE_EVERY`) rather than run every round. |
+| **Session reload** | **Better than the earlier draft.** The category is baked into the journaled content prefix (`[NUDGE] …`), so a reloaded session is classified correctly — no in-memory provenance field is needed. The sweep keys on `meta.topic`, so rows restored from an older journal (which carry no topic) match no sweep key and are never blanked. |
+| **Prompt cache** | The fold position was fixed relative to the current LLM call, so re-prefill was bounded by about one call, not the whole history. |
 | **Half-irreversible** | Code revert is a two-way edit (drop the member). But sessions written in the interim permanently carry a `[NUDGE]` prefix, and after a revert any prefix parser (e.g. the hint filter) mis-classifies them. Accepted explicitly. |
 
-### 8.1 Resolved before implementation
+### 8.1 Resolved while drafting
 
-Two questions were open when this document was first drafted. Both are now
-closed by reading the source:
+Two questions were open when this document was first drafted. Both were closed
+by reading the source:
 
 1. **How does the Web UI hide injected notes — by content prefix or by journal
    kind?** Neither. It is the **`user_origin` marker**:
@@ -251,31 +276,38 @@ closed by reading the source:
    `getFullMessages()`, so the prefix is byte-identical on both sides of a
    fold. A retroactive deletion would have made them differ.
 
-### 8.2 One comment was false (now fixed)
+### 8.2 One comment was false
 
-`src/loop/states/collect.ts:178` used to read *"REMINDER NoteCategory — no new
-category needed."* That statement is what this design overturns. It was
-rewritten in the same commit as step 2, as required.
+`src/loop/states/collect.ts` carried the comment *"REMINDER NoteCategory — no new
+category needed."* That statement is what this design overturns, and the
+migration rewrote it together with the category change.
 
-## 9. Implementation order
+## 9. Implementation order (as executed, historical)
 
 | # | file | change |
 |---|---|---|
 | 0 | `docs/loop/note-taxonomy.md` | this document |
-| 1 | `src/types.ts:45` | add `'NUDGE'` to `NoteCategory`, with a comment stating it is the only foldable member |
-| 2 | `src/loop/states/collect.ts` | migrate 4 sites: `:166` `SYSTEM`→`NUDGE`; `:317` `:335` `:352` `REMINDER`→`NUDGE`; rewrite the now-false comment at `:178` (§8.2) |
-| 3 | `src/loop/triologue/fold-notes.ts` (new) | pure `foldStaleNudges(messages)` + `STALE_ASSISTANT_ROWS`; header comment carries §2 and §7 |
-| 4 | `src/loop/triologue/store.ts:439` | call the fold on the conversation segment |
-| 5 | `src/loop/hint-round.ts:412` | extend the prefix filter to `(?:NUDGE\|REMINDER\|WRAP_UP)` |
+| 1 | `src/types.ts` | add `'NUDGE'` to `NoteCategory` |
+| 2 | `src/loop/states/collect.ts` | migrate the four producers to `NUDGE` (team snapshot, todo, brief, worktree) and rewrite the stale comment (§8.2) |
+| 3 | `src/loop/triologue/fold-notes.ts` (new, since removed) | pure `foldStaleNudges(messages)` + `STALE_ASSISTANT_ROWS` |
+| 4 | `src/loop/triologue/store.ts` | call the fold on the conversation segment |
+| 5 | `src/hint-round.ts` | extend the prefix filter to `(?:NUDGE\|REMINDER\|WRAP_UP)` |
 | 6 | `src/tests/fold-notes.test.ts` | table-driven: staleness 0/1/2/3; `NUDGE` folds, the other five never do; folded output preserves length and role sequence |
 
-## 10. Verification
+Steps 3, 4 and 6 were later deleted when the per-topic sweep replaced the
+projection; steps 1, 2 and 5 are still in force.
+
+## 10. Verification (as executed, historical)
 
 1. Unit: the four staleness buckets; each of the six categories; folded output
    has identical `length` and identical `role` sequence.
 2. Integration: after three consecutive LLM calls, the outbound projection
-   contains complete content only for the newest nudge (src/tests/fold-notes-integration.test.ts).
+   contains complete content only for the newest nudge (`src/tests/fold-notes-integration.test.ts`).
 3. `vp check` and `vp test`, run against the exact bytes being committed.
+
+The suites of steps 1–2 above died with `fold-notes.ts`; what pins the current
+rule is `src/tests/context/shared/todo.test.ts` plus the retention tests around
+`blankNotesByTopic` / `evictNotesByTopic`.
 
 ## 11. Review record
 
@@ -290,13 +322,13 @@ What the review changed, and why:
 
 | # | finding | resolution |
 |---|---|---|
-| 1 | §7 / §2 / `types.ts` claimed teammates were *structurally* excluded. **False**: `TriologueLite` owns a `MessageStore`. | §7 rewritten as a statement of intent; the real (weak) guarantee named; two structural fixes listed as not yet taken. |
+| 1 | §7 / §2 / `types.ts` claimed teammates were *structurally* excluded. **False**: `TriologueLite` owns a `MessageStore`. | §7 states the (weak) guarantee that actually applied; two structural fixes are named. The shipped sweep has no such asymmetry — a topic absent from `REMINDER_POLICY` is not swept at all. |
 | 2 | Placeholder asserted "superseded by a later nudge" — false for throttled producers. | Neutral wording `[NUDGE] (earlier nudge — content elided)`. A *successor check* was proposed and **rejected**: it would retain the last nudge of each kind verbatim, and the team snapshot (`collect.ts:165`) and worktree nudge (`:350-358`) stop firing when their state clears — so those rows would be not merely stale but FALSE, violating §5's "no original content". |
 | 3 | `[NUDGE] (stale — omit)` proposed as the fix. | Rejected: "omit" is an imperative, violating §5. A false descriptive claim would have been traded for an unearned directive. |
 | 4 | `isNudge()` could elide a genuine user message starting with `[NUDGE]`. | Now requires the trailing space **and** `user_origin !== true`. |
 | 5 | `compact.ts` summarised `getRawMessages()` (true text) while the focus fork used `getFullMessages()` (folded) — the fold leaked through compaction. | Summary now reads `getFullMessages()`, so it describes what the model actually saw. `saveTranscript` still persists true text. |
 | 6 | The staleness model implied one assistant row per **pass**; a pass spans many LLM calls. | §4 states the unit is one LLM call. Residual per-pass phrasing was tracked and rewritten across §4/§8/§10 and two comment blocks; per-call granularity is retained deliberately — pass granularity would need the cursor §2 rejects. |
-| 7 | Stale line references across §3/§6/§9; a wrong test path; a false status line. | Corrected, and re-verified line by line on the final tree rather than assumed. |
+| 7 | Stale line references across §3/§6/§9; a wrong test path; a false status line. | Line references replaced by symbols where they would keep drifting; the affected statements re-checked against the tree. |
 | 9 | The channel block inside `runTodoNudge` is the only foldable content that is an **address** (`mail_to(name="<session-id>/lead")`) rather than a status. | Recovery is `peer_list`; a pointer is now appended to that one nudge. Rejected alternative: appending it to the shared todo message, which would pay tokens on every todo nudge even with no channels and cannot be aged independently of the todo list. |
 | 8 | No test pinned the *negative* direction — that non-recomputable producers stay `REMINDER`. | Added; that direction is the dangerous one (silent, permanent loss of a user instruction, and both union members type-check). |
 

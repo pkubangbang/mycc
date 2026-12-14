@@ -33,11 +33,17 @@ Skills are loaded in order: user → project → built-in. Built-in skills win o
 
 ## What the LLM Sees
 
-### In the System Prompt (`src/loop/agent-prompts.ts`)
+### In the System Prompt (`src/loop/prompts/`)
 
-The LLM is told about skills in the **Knowledge Boundary** section:
+The system prompt is assembled in `src/loop/prompts/`: `lead.ts` exports
+`buildPlanModePrompt`/`buildNormalModePrompt` (called from `states/llm.ts`),
+`teammate.ts` holds the child-process prompt, `common.ts` the shared sections,
+and `intent-lang.ts` the intent-language section.
 
-> *"**Skills**: Specialized knowledge for specific tasks. Use `skill_search(search="...")` to discover relevant skills."*
+The LLM is told about skills by the knowledge axis of the **Agent Memory**
+section (`commonAxes` in `src/loop/prompts/common.ts`):
+
+> *"Knowledge is layered by priority — check local sources FIRST, web LAST: … skill_search discovers on-demand specialist skills; wiki_get queries the persistent RAG store; web_search/web_fetch are the last resort, not the first."*
 
 This tells the LLM:
 - ✅ Skills exist
@@ -126,7 +132,8 @@ LLM knows about skills
 | `src/tools/skill_load.ts` | Tool for loading full skill content |
 | `src/utils/skill-path-resolver.ts` | Path resolution for 3 skill layers |
 | `src/slashes/skills.ts` | `/skills` and `/skills build` slash commands |
-| `src/loop/agent-prompts.ts` | System prompt — tells LLM about skill_search/skill_load |
+| `src/loop/prompts/common.ts` | System prompt sections — tells LLM about skill_search/skill_load |
+| `src/loop/prompts/lead.ts` | Assembles plan/normal lead prompts from the shared sections (`buildPlanModePrompt`, `buildNormalModePrompt`) |
 | `src/context/parent-context.ts` | Wiring: `ctx.skill = loader` (the SkillModule interface) |
 
 ## The Hook System: Proactive Skills That Intercept LLM Output

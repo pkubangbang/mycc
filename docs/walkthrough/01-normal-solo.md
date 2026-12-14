@@ -37,17 +37,20 @@ Before the LLM sees the query, the system prepares context. The **COLLECT** stat
 If there are pending mails from teammates, they're collected and formatted for the LLM. In solo mode, this is usually empty.
 
 ### Hint Round Check
-The **Confusion Index** is checked. This is a score tracked in `ctx.core` that measures how stuck the agent is:
+The **Confusion Index** is checked. The score itself is a counter owned by `ctx.core` (`getConfusionIndex()` / `increaseConfusionIndex()` / `resetConfusionIndex()`); the *policy* that decides when to act on it lives in the process-wide singleton `src/loop/hint-round.ts`:
 
 | Event | Score Change |
 |-------|:-----------:|
-| Non-repeated action tool | -1 |
-| Repeated action tool | +1 |
+| Action tool that is NOT a semantic duplicate of recent calls | -1 |
+| Action tool whose arguments repeat a recent call (similarity > 0.85 / ≥ 0.7) | +3 / +1 |
 | Tool error | +2 |
-| Repeated `mail_to` | +2 |
-| Assistant turn (plan mode) | +1 |
+| `brief` with confidence below 8 | `8 - confidence` |
+| Assistant turn (plan mode only) | +1 |
+| Crossroad fires | +2 |
 
-If the score reaches **10**, a **hint round** fires: the LLM is asked to analyze blockers and next steps, and the result is injected as a HINT note.
+Exploration tools (`read_file`, `web_search`, `brief`, `issue_list`, …) never move the score.
+
+If the score reaches **`CONFUSION_THRESHOLD` (10)** and the conversation holds at least **`MIN_MESSAGES_FOR_HINT` (6)** messages, a **hint round** fires (`hintRound.run(turn)`): the LLM is asked to analyze blockers and next steps, and the result is injected as a HINT note. The score is reset only after a hint actually lands.
 
 ### Todo Nudge
 Every **3 turns**, if there are open todos, the system reminds the LLM about them.
@@ -56,7 +59,15 @@ Every **3 turns**, if there are open todos, the system reminds the LLM about the
 Every **5 turns**, the system reminds the agent to use the `brief` tool with a confidence parameter.
 
 ### Proactive Skill Discovery
-The system extracts **keywords** from the user query and searches for relevant skills. For "add a fibonacci function", it might find skills about `coding`, `typescript`, or `math`. These are loaded and made available to the LLM.
+COLLECT step 6 runs a **composite** keyword extraction (see `src/loop/states/collect-skill.ts`). The composite text is built from three sources:
+
+| Source | Value |
+|--------|-------|
+| **X** — brief | `turn.lastBriefMessage` (the agent's self-reported focus, set in TOOL) |
+| **Y** — query | `firstSteerNote ?? turn.lastUserQuery` |
+| **Z** — hint | `turn.lastHintFocus` (the hint round's `focus_on`) |
+
+The shared LLM extractor turns the composite into significance-ordered keywords plus a free-form semantic query; `scoreSkills` then ranks every loaded skill and the top 3 are injected as a HINT note. Extraction is triggered **only by a change in Y** — X and Z enrich the composite but never trigger it — and a 3-pass cooldown suppresses re-triggering from consecutive user messages.
 
 ---
 
@@ -71,7 +82,7 @@ A system prompt is built dynamically, containing:
 - **Tool definitions**: All 30+ tools with descriptions and JSON schemas
 - **Intent language table**: The VERB OBJECT TO PURPOSE format for bash
 - **Project context**: README, mindmap instructions, pending hooks
-- **Platform info**: Windows, PowerShell, path separators
+- **Platform info**: OS, shell (bash/zsh or PowerShell), escaping rules, path separators, own/coordinator PIDs
 
 ### retryChat with escAware
 The LLM call is wrapped in `escAware` — if the user presses **ESC**, the call is aborted immediately. The `retryChat` function handles retries with exponential backoff if the LLM fails to respond.
@@ -140,8 +151,8 @@ Each tool execution is wrapped in `escAware` — if the user presses ESC, remain
 
 ### Confusion Scoring
 After each tool result, the confusion index is updated:
-- **Exploration**: Using `read_file`, `web_search`, `recall` → no change
-- **Action**: Using `write_file`, `edit_file`, `bash` → -1 if new, +1 if repeated
+- **Exploration** (`read_file`, `web_search`, `brief`, `issue_list`, …) → no change
+- **Action** (`write_file`, `edit_file`, `bash`, …) → -1 when the call is new, +1 (similarity ≥ 0.7) or +3 (> 0.85) when its arguments repeat recent calls
 - **Error**: Tool returns error → +2
 
 ### Auto-Compact
@@ -166,9 +177,7 @@ I've added a fibonacci function to src/math.ts.
 ```
 
 ### Team Await (Solo: No-op)
-In solo mode, there are no teammates to wait for. But the system still checks — if teammates exist, it enters a **two-phase await**:
-- **Phase 1**: Wait for working teammates to become idle
-- **Phase 2**: Wait for idle teammates to shut down
+In solo mode, there are no teammates to wait for. With teammates present, the lead's wait (`tm_await` → `TeamManager.awaitTeammates()`) returns as soon as one event fires — `all done`, `failed`, `holding`, `mail`, `steering`, `esc`, or `timeout`.
 
 ### Return to PROMPT
 The machine transitions back to **PROMPT**, the `agent >>` prompt reappears, and the cycle is ready to begin again.

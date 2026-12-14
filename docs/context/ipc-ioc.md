@@ -32,36 +32,31 @@ private handleChildMessage(sender: string, msg: ChildMessage): void {
 
 ## 架构
 
+```text
+┌─────────────────────────── 子进程（Teammate）───────────────────────────┐
+│  ChildIssue / ChildWiki / ChildCore / ChildTeam                        │
+│      │  ipc.sendRequest(type, payload)   ── 需要响应                    │
+│      │  ipc.sendNotification(type, payload) ── 不需要响应               │
+└──────┼─────────────────────────────────────────────────────────────────┘
+       │  IPC
+       ▼
+┌────────────────────────── 主进程（Lead）───────────────────────────────┐
+│  TeamManager.handleChildMessage(sender, msg)                           │
+│      │                                                                 │
+│      ├── 直接处理（不进 IpcRegistry）                                   │
+│      │     status / teammate_ready / eta_update / log / error /        │
+│      │     verbose / condition_replace / question / mail_forward       │
+│      │                                                                 │
+│      └── IpcRegistry.dispatch(sender, payload) ──► 已注册 handler       │
+│            issue : db_issue_* / db_block_*                             │
+│            team  : team_print                                          │
+│            wiki  : wiki_*                                              │
+│            core  : core_img_describe / core_read_picture_cached        │
+│            grant : grant_request / external_path_access                │
+└────────────────────────────────────────────────────────────────────────┘
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        主进程（Lead）                            │
-│                                                                 │
-│  ┌─────────────┐         ┌───────────────┐                      │
-│  │ TeamManager │         │  IpcRegistry  │                      │
-│  │             │         │               │                      │
-│  │ handleChild │────────►│  dispatch()   │                      │
-│  │  Message()  │         │               │                      │
-│  └─────────────┘         └───────┬───────┘                      │
-│                                  │                               │
-│                    ┌─────────────┼─────────────┐                │
-│                    ▼             ▼             ▼                │
-│            ┌───────────┐  ┌───────────┐  ┌───────────┐          │
-│            │  status   │  │   log     │  │ db_issue  │          │
-│            │  handler  │  │  handler  │  │  handler  │          │
-│            │ (team.ts) │  │ (team.ts) │  │(issue.ts) │          │
-│            └───────────┘  └───────────┘  └───────────┘          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-                                   ▲
-                                   │ IPC
-                                   │
-┌─────────────────────────────────────────────────────────────────┐
-│                       子进程（Teammate）                          │
-│                                                                 │
-│  process.send({ type: 'db_issue_create', reqId: 1, ... })       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+
+请求-响应消息的载荷形状由子进程侧包装类决定，例如 `ChildIssue.createIssue()` 走 `ipc.sendRequest('db_issue_create', { title, content, blockedBy })`，响应的 `reqId` 由 `IpcClient` 生成并与回调配对。
 
 ## 核心类型
 
@@ -273,13 +268,14 @@ process.send({
 
 | 消息类型 | 说明 | 响应 |
 |---------|------|------|
-| `status` | 更新队友状态（working/idle/holding/shutdown） | 无 |
+| `status` | 更新队友状态（working/idle/holding/shutdown/failed） | 无 |
 | `teammate_ready` | spawn 完成就绪通知 | 无 |
 | `eta_update` | 时间预算通知（更新截止时间） | 无 |
 | `log` | 记录日志（带 @sender/tool 标签路由到 teammate timeline） | 无 |
 | `error` | 记录错误 | 无 |
 | `verbose` | 详细日志（仅 -v 模式） | 无 |
 | `condition_replace` | skill_compile 后通知重载 hook 条件 | 无 |
+| `mail_forward` | 子进程发起的收件人转发：由 `forwardChildMail` 按权威 roster 写邮箱，无法路由时退回发送者（fire-and-forget） | 无 |
 | `question` | 用户提问（加入 pendingQuestions 队列，稍后在 COLLECT 状态处理） | `question_result` |
 
 ### IpcRegistry 注册的处理器
@@ -328,7 +324,7 @@ process.send({
 
 | 消息类型 | 说明 | 响应数据 |
 |---------|------|------|
-| `core_img_describe` | 图片描述 | `{ description: string }` |
+| `core_img_describe` | 图片描述 | `{ vision: VisionDescription }`（description/confidence/disclaimer/annotations） |
 | `core_read_picture_cached` | 图片缓存读取 | `PictureResult` |
 
 **grant 模块**（响应类型 `grant_result`）：
@@ -362,5 +358,5 @@ process.send({
 | `src/types.ts` | 类型定义（IpcHandlerRegistration、SendResponseCallback 等） |
 | `src/context/ipc-registry.ts` | IpcRegistry 注册表实现 |
 | `src/context/parent/team.ts` | TeamManager — IPC 消息接收、直接处理通知、dispatch 到 IpcRegistry |
-| `src/context/parent-context.ts` | ParentContext — `initializeIpcHandlers()` 注册所有 handler |
+| `src/context/parent-context.ts` | `buildIpcHandlers()` — 独立导出全部 handler 注册列表（测试可脱离 peer/filesync/wire 直接绑定 fake context）；`initializeIpcHandlers()` 注册这份列表 |
 | `src/context/child/ipc-helpers.ts` | IpcClient — 子进程 IPC 通信原语、RESPONSE_TYPES 定义 |

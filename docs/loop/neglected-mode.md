@@ -2,7 +2,7 @@
 
 **Neglected Mode** (also called "neglection" in the codebase) is an interrupt mechanism that allows users to press **ESC** at any time to stop the agent's current operation and force it to wrap up quickly.
 
-> **Note:** The agent loop has been refactored from `src/loop/agent-loop.ts` (removed) into a state machine (`src/loop/state-machine.ts`) with handlers in `src/loop/states/*.ts`. The Ollama client (`src/ollama.ts`, removed) was refactored into `src/engine/chat-provider.ts` + `src/engine/chat-helpers.ts`. Wrap-up is now managed by `src/loop/esc-wrap-up.ts` (`startWrapUp`, `evaluateWrapUp`, `commitWrapUp`/`rollbackWrapUp`). The sections below reflect the current codebase.
+> **Note:** The agent loop has been refactored from `src/loop/agent-loop.ts` (removed) into a state machine (`src/loop/state-machine.ts`) with handlers in `src/loop/states/*.ts`. The Ollama client (`src/ollama.ts`, removed) was refactored into `src/engine/chat-provider.ts` + `src/engine/chat-helpers.ts`. Wrap-up orchestration is `src/loop/esc-wrap-up.ts` (`startWrapUp`), its lifecycle state and commit/rollback policy live in `src/loop/wrap-up-state.ts` (`evaluateWrapUp`, `WRAP_UP_GRACE_PERIOD_MS`, `beginWrapUpState`/`settleWrapUp`/`getWrapUpState`/`hasPendingWrapUp`/`markWrapUpShown`), and `commitWrapUp`/`rollbackWrapUp` are Triologue methods (`src/loop/triologue.ts`) that `states/prompt.ts` invokes after reading `evaluateWrapUp()`.
 
 ## Why It Exists
 
@@ -24,17 +24,20 @@ Coordinator (index.ts) intercepts key
        ↓
 Sends { type: 'neglection' } IPC to Lead
        ↓
-agent-io.ts sets neglectedModeFlag
+agent-io.ts triggerNeglection(): sets neglectedModeFlag, aborts the LLM call
+(the WebUI 'interrupt' message enters the same helper)
        ↓
-If LLM call in progress: abort it
-If tool executing: skip remaining tools
+The active state handler notices: LLM returns STOP / TOOL returns STOP
        ↓
-Inject wrap-up message
+STOP (the single wrap-up owner): exitAutoMode(), then
+  · last role 'assistant' → presentResult(), no wrap-up
+  · otherwise            → startWrapUp() (background letter-box summary)
        ↓
-LLM responds (no tools available in neglected mode)
-       ↓
-Clear neglected mode flag
+Clear neglected mode flag, return PROMPT
 ```
+
+In neglected mode the LLM stage is called with an EMPTY tools array, so a
+response produced before the abort is text-only and usable as the final answer.
 
 ### Key Components
 
@@ -104,12 +107,10 @@ The state machine handles neglected mode at key points across state handlers:
 // In neglected mode, provide no tools so LLM can only respond with text
 const tools = agentIO.isNeglectedMode() ? [] : loader.getToolsForScope(scope);
 
-// Pre-check: if ESC was already pressed before the LLM call
+// Pre-check: if ESC was already pressed before the LLM call, hand off to STOP
 if (agentIO.isNeglectedMode()) {
-  stopSpinner();
-  startWrapUp(triologue, tools);
-  agentIO.setNeglectedMode(false);
-  return AgentState.PROMPT;
+  loopEvents.emit('esc_interrupt', { state: 'llm' });
+  return AgentState.STOP;   // STOP owns startWrapUp + auto-off + flag clear
 }
 ```
 
@@ -119,15 +120,11 @@ const response = await ctx.core.escAware(
   async (abortController) => {
     return await retryChat({ model: MODEL, messages, tools, ... }, { signal: abortController.signal, ... });
   },
-  () => {
-    startWrapUp(triologue, tools);  // ESC cleanup starts wrap-up
-    return null;                      // returns null → response is null
-  }
+  () => null            // ESC cleanup returns null → response is null
 );
 if (!response) {
-  stopSpinner();
-  agentIO.setNeglectedMode(false);
-  return AgentState.PROMPT;
+  loopEvents.emit('esc_interrupt', { state: 'llm' });
+  return AgentState.STOP;   // neglected mode stays set for STOP to consume
 }
 ```
 
@@ -135,39 +132,56 @@ if (!response) {
 ```typescript
 for (const toolCall of hookResult.calls) {
   if (agentIO.isNeglectedMode()) {
-    agentIO.setNeglectedMode(false);
+    loopEvents.emit('esc_interrupt', { state: 'tool' });
     triologue.skipPendingTools(
       'Tool use interrupted - user pressed ESC.',
       'Tool use skipped due to ESC interruption.'
     );
-    return AgentState.PROMPT;
+    return AgentState.STOP;
   }
   // ... execute tool via escAware
 }
 ```
 
-**d) STOP state (`states/stop.ts`) - wrap-up completion:**
+**d) STOP state (`states/stop.ts`) - the single wrap-up owner:**
+
+STOP branches on the last triologue role. A text-only neglected reply
+(`'assistant'`) is already the final response, so it is displayed via
+`presentResult` with no wrap-up. Any other role means ESC landed mid-execution,
+so STOP starts a background wrap-up for the letter box:
 ```typescript
-if (agentIO.isNeglectedMode()) {
-  agentIO.setNeglectedMode(false); // Clear FIRST
-  if (autoState.getAuto()) {
-    autoState.setAuto(false); // ESC exits auto mode too
-  }
-  const teammates = ctx.team.listTeammates();
-  if (teammates.some((t) => t.status === 'working')) {
-    agentIO.log(chalk.yellow('teammates still working (use /team to check status)'));
-  }
+if (triologue.getLastRole() === 'assistant') {
+  agentIO.setNeglectedMode(false);       // Clear FIRST for isInteractionMode()
   agentIO.flushOutput();
   presentResult(triologue);
+  markTurnBoundary();
   return AgentState.PROMPT;
 }
+
+stopSpinner();
+const tools = loader.getToolsForScope(env.scope);
+setWrapUpReporter((level, tool, message) => env.ctx.core.brief(level, tool, message));
+setWrapUpStateReporter((level, tool, message) => env.ctx.core.brief(level, tool, message));
+startWrapUp(triologue, tools);
+agentIO.setNeglectedMode(false);
+markTurnBoundary();
+return AgentState.PROMPT;
 ```
 
-#### 4. Chat Engine (`src/engine/chat-helpers.ts`)
+#### 4. Wrap-up state (`src/loop/wrap-up-state.ts`)
+
+The framework-free lifecycle/capsule module: `WRAP_UP_GRACE_PERIOD_MS`, the
+pure `evaluateWrapUp()` policy (→ `'commit'` or `'rollback'`), and the capsule
+accessors (`beginWrapUpState`, `settleWrapUp`, `getWrapUpState`,
+`hasPendingWrapUp`, `markWrapUpShown`, `clearWrapUp`).
+`esc-wrap-up.ts` orchestrates the LLM call; `states/prompt.ts` applies the
+verdict through `triologue.commitWrapUp()` / `triologue.rollbackWrapUp()`.
+
+#### 5. Chat Engine (`src/engine/chat-helpers.ts`)
 
 The chat engine passes a `neglected` flag in the retry config, which can be used to adjust spinner behavior during neglected mode. The spinner is managed via `startSpinner()` / `stopSpinner()` from `src/engine/chat-helpers.ts`.
 
-#### 5. Triologue (`src/loop/triologue.ts`)
+#### 6. Triologue (`src/loop/triologue.ts`)
 
 The Triologue class provides a method to skip pending tool calls:
 

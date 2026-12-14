@@ -1,7 +1,8 @@
 # mycc User Manual
 
 **Version:** 2.0  
-**Last Updated:** May 7, 2026
+**Last Updated:** May 7, 2026  
+**Status:** Current. `docs/manuals/user-manual-20260408.md` (Version 1.0) is superseded and kept only as a historical record.
 
 ---
 
@@ -288,7 +289,7 @@ Configure `.env` file with:
 | `DEEPSEEK_HOST` | No | `https://api.deepseek.com` | DeepSeek API endpoint (DeepSeek provider) |
 | `DEEPSEEK_API_KEY` | No | (empty) | DeepSeek API key (sensitive; DeepSeek provider) |
 | `DEEPSEEK_MODEL` | No | `deepseek-chat` | DeepSeek model name (DeepSeek provider) |
-| `TOKEN_THRESHOLD` | No | `50000` | Context limit threshold |
+| `TOKEN_THRESHOLD` | No | `100000` | Context limit threshold |
 | `EDITOR` | No | Platform default | Text editor for file editing |
 
 > **Note**: When `API_PROVIDER=deepseek`, `web_search`, `web_fetch`, `screen`, and `read_picture` tools are not available. Embeddings (wiki/RAG) always use Ollama regardless of the chat provider.
@@ -368,7 +369,7 @@ Ollama model name (general/chat) [default: glm-5:cloud]:
 Ollama vision model (for screen/image tools) [default: none]: 
 Ollama embedding model (for semantic search/RAG): 
 Ollama API key (optional, for cloud features): 
-Token threshold for context management [default: 50000]: 
+Token threshold for context management [default: 100000]: 
 Text editor (for file editing) [default: nano]: 
 ```
 
@@ -463,7 +464,7 @@ cat > ~/.mycc-store/.env << 'EOF'
 OLLAMA_HOST=http://127.0.0.1:11434
 OLLAMA_MODEL=glm-5:cloud
 OLLAMA_VISION_MODEL=none
-TOKEN_THRESHOLD=50000
+TOKEN_THRESHOLD=100000
 EDITOR=nano
 EOF
 
@@ -561,7 +562,7 @@ mycc --setup
 | `DEEPSEEK_API_KEY` | Yes (DeepSeek) | None (sensitive) | (empty) |
 | `DEEPSEEK_MODEL` | Yes (DeepSeek) | None | `deepseek-chat` |
 | `API_PROVIDER` | Yes (auto) | None | Set based on provider choice |
-| `TOKEN_THRESHOLD` | Yes | Positive number | `50000` |
+| `TOKEN_THRESHOLD` | Yes | Positive number | `100000` |
 | `EDITOR` | Yes | None | Platform default |
 
 **Sensitive Values**:
@@ -614,7 +615,7 @@ Ollama model name (general/chat) [default: glm-5:cloud]: codellama:7b
 Ollama vision model (for screen/image tools) [default: none]: 
 Ollama embedding model (for semantic search/RAG): nomic-embed-text
 Ollama API key (optional, for cloud features): 
-Token threshold for context management [default: 50000]: 
+Token threshold for context management [default: 100000]: 
 Text editor (for file editing) [default: nano]: 
 
 ✓ Pulling model: codellama:7b
@@ -631,7 +632,7 @@ You can now run mycc normally.
 
 ## Slash Commands Reference
 
-Slash commands provide direct access to system functions without LLM intervention. **Current command count**: 15 commands (as of v2.0).
+Slash commands provide direct access to system functions without LLM intervention. **Current command count**: 25 commands, one per module registered in `src/slashes/index.ts`.
 
 ### How Slash Commands Work
 
@@ -650,26 +651,35 @@ When you type a command starting with `/` at the `agent >>` prompt:
 | `/team` | Print team status (teammates and their status) |
 | `/todos` | Print current todo list |
 | `/skills` | List all available skills |
-| `/save` | Save current session to `~/.mycc/sessions` |
-| `/clear` | Clear conversation history |
-| `/compact` | Manually trigger conversation compaction |
-| `/domain` | List wiki domains (shortcut for `/wiki domains`) |
-| `/plan` | Quick switch to plan mode |
+| `/issues` | List all issues |
+| `/save` | Save current session to `~/.mycc-store/sessions` |
+| `/clear` | Clear conversation history, todos and issues, start fresh |
+| `/domain` | List wiki domains |
+| `/config` | Show the effective configuration and which layer supplied each value |
+| `/token` | Show the full context budget (system + context + tools + chat vs allowed) |
+| `/mail` | Show unread and recent read mails |
+| `/mode` | Show the current agent mode |
+| `/peer` | List online peers by heartbeat |
+| `/auto` | Enter autonomous mode (auto-reply, press esc to exit) |
+| `/reload` | Restart mycc with fresh code (reuses the coordinator, clears context) |
 | `/mindmap` | Show mindmap status |
 
 ### Commands with Arguments
 
 #### `/mindmap`
 
-Manage mindmap knowledge tree.
+Manage the mindmap knowledge tree.
 
 ```
-/mindmap              - Show mindmap status
-/mindmap compile      - Compile mindmap from MYCC.md
-/mindmap validate     - Validate mindmap structure
+/mindmap                    - Show mindmap status
+/mindmap compile [file]     - Compile mindmap from MYCC.md and rebuild patches
+/mindmap get <path>         - Show a node by path
+/mindmap patch <path> <text> - Update a node's text
+/mindmap validate           - Validate mindmap structure
+/mindmap rebuild-patches    - Rebuild patch jsonl from the in-memory tree
 ```
 
-#### `/mode`
+#### `/mode` and `/plan`
 
 Switch between agent modes.
 
@@ -677,15 +687,104 @@ Switch between agent modes.
 /mode                 - Show current mode
 /mode plan            - Switch to plan mode (no code changes)
 /mode normal          - Switch to normal mode
+/plan                 - Show the current plan-mode state
+/plan on [file]       - Turn on plan mode (optionally allowing one file)
+/plan off             - Turn off plan mode
 ```
 
-#### `/index`
-
-Manage wiki domain indices.
+#### `/compact`
 
 ```
-/index                - Show all domain indices
-/index rebuild        - Rebuild all domain indices
+/compact              - Trigger manual compaction
+/compact <focus>      - Compact with a focus topic
+```
+
+#### `/todos`
+
+```
+/todos                        - Print the todo list
+/todos add <name> [-n <note>] - Add a todo
+/todos clear                  - Clear all todos
+/todos done <id> [note]       - Mark a todo as done
+/todos undone <id> [note]     - Mark a todo as not done
+```
+
+#### `/skills`
+
+```
+/skills         - List available skills
+/skills build   - Reload skills from disk and rebuild the wiki skill index
+```
+
+#### `/domain`
+
+```
+/domain             - List all wiki domains
+/domain add <name>  - Add a domain (prompts for its description)
+```
+
+#### `/token`
+
+```
+/token    - Print the estimated context budget against the configured threshold
+```
+
+#### `/mail`
+
+```
+/mail     - Show unread mails and recent read mails
+```
+
+#### `/share`
+
+Bind and inspect filesync shared folders.
+
+```
+/share                 - List bound shares, partners and conflicts
+/share <id>            - Bind a share (creates .mycc/filesync/<id>/)
+/share <id> --unbind   - Stop syncing a share (folder and files stay)
+```
+
+#### `/channel`
+
+```
+/channel list                    - List channels owned by this instance
+/channel disconnect <channelId>  - Leave a channel
+```
+
+#### `/peer`
+
+```
+/peer            - List online (fresh-heartbeat) peers
+/peer --all      - Include peers whose heartbeat is stale
+/peer --self     - Include the local instance
+```
+
+#### `/auto-commit`
+
+View or edit the auto-commit branch allow-list.
+
+```
+/auto-commit            - Show the current allow-list
+/auto-commit on <branch> - Allow auto-commit on a branch
+/auto-commit off <branch> - Disallow auto-commit on a branch
+/auto-commit off --all  - Clear the whole allow-list
+```
+
+#### `/fork`
+
+```
+/fork                             - Start a new mycc instance from this session
+/fork --env KEY=VALUE             - Forward an environment variable
+/fork --env K1=V1 --env K2=V2     - Forward several environment variables
+```
+
+#### `/serve`
+
+```
+/serve             - Start the web UI on the default port (3173), loopback-only
+/serve [port]      - Start the web UI on the given port, loopback-only
+/serve [port] --host - Bind the given port to this process's launch --host value
 ```
 
 #### `/issues`
@@ -718,6 +817,8 @@ Manage knowledge base WAL files and domains.
 /wiki domains              - List all domains
 /wiki domains add <name> <description>    - Add domain
 /wiki domains remove <name>               - Remove domain
+/wiki export [--domain d] [file]          - Export entries (v1.1 carries a manifest)
+/wiki import <file>                       - Import entries (verifies the manifest)
 ```
 
 ### Bang Command (!)
@@ -1345,7 +1446,7 @@ For issues, questions, or contributions:
 - Added `order` tool for synchronous teammate tasks
 - Added `read_read` tool for summarizing long content
 - Added `OLLAMA_VISION_MODEL` and `OLLAMA_EMBEDDING_MODEL` env vars
-- Updated slash commands (now 15 commands)
+- Slash commands: one module per command in `src/slashes/` (25 commands)
 - Enhanced Ollama client with resilience patterns
 - Improved startup health check sequence
 - Added comprehensive knowledge management section

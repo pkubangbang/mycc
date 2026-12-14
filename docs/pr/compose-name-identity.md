@@ -65,8 +65,10 @@ resolved BY NAME. The runtime sid is never part of the comparison.
 
 ## 3. Removal inventory
 
-- **`--session-id` — removed.** `src/config.ts` now hard-exits on it; a peer
-  gets its identity from `--name` (`getPeerName()`).
+- **`--session-id` — removed.** It is no longer a specified flag: nothing reads
+  it, and it is deliberately left inert in argv rather than made fatal (a stale
+  invocation from a leftover script must not crash the boot). A peer gets its
+  identity from `--name` (`getPeerName()`).
 - **Spec-authored sid — removed.** `validateSpec` REJECTS a `peers[].sessionId`
   key (even `null`).
 - **Launcher minting + spec write-back — removed.** `cmd-up` no longer calls
@@ -123,19 +125,21 @@ instance under a **fresh** sid and **orphan its channel files**. Both layers of
 
 ## 7. Test matrix + gates
 
-- **New / repointed suites:** `mycc-compose-peers` (name-resolution + launch
-  differ-gate), `mycc-compose-up-pipeline` (no spec write-back; name-only
-  launch resolves), `mycc-compose-channels` (ownerName/peerName on disk;
-  `ownedChannelFiles` R1+R2 + `attributeChannelFile` verdict tree + `normName`
-  folding), `mycc-compose-down` (name-keyed cleanup; stale by-name file removed
-  by name; live foreign same-label survives), `mycc-compose-status` (3-way
-  attribution by-name/legacy/absent + byte-determinism), `mycc-compose-shim-parse`
-  (argv `--name`, not `--session-id`), `slashes/reload-name-guard`
-  (`hasNameFlag` over a pre-sliced list + the double-slice regression), plus
-  session/peer/lease suites de-`sessionId`'d (incl. never-beat and
-  fresh-beat-but-dead-pid twin cases).
-- **Gates:** `npm run typecheck:all` → exit 0; full `vitest run` → 203 files,
-  3005 passed / 22 skipped / 0 failed.
+- **Suites covering the guards:** `src/tests/slashes/reload-name-guard`
+  (`hasNameFlag` over a pre-sliced list + the double-slice regression),
+  `src/tests/slashes/reload-argv-forward` (the replayed argv reaches
+  `buildReloadArgs` intact), `src/tests/arg-canonical.test.ts` (the
+  positional/`--from`/serve filtering in `buildReloadArgs`), plus
+  `src/tests/peer/` (freshness, guard paths, mail identity) and
+  `src/tests/tools/peer_list.test.ts` for the `name=` rendering.
+- **What is NOT covered:** the compose CLI's own channel-file attribution
+  (`ownerName`/`peerName` R1+R2, `attributeChannelFile` verdicts) and the
+  `cmd-up`/`cmd-down`/`cmd-status` pipelines no longer have in-process suites —
+  the consolidated `mycc-compose-core` / `mycc-compose-runtime` files were
+  removed to keep the default run fast. Verification for those paths is the
+  agent-driven live course in `docs/testing/mycc-compose-live-test-course.md`.
+- **Gates:** `pnpm lint` (`vp check` — formatting, lint rules and TypeScript
+  type-check in one pass) → exit 0; `pnpm test` (`vp test run`) → green.
 
 ## 8. Migration note for existing specs
 

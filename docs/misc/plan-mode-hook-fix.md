@@ -1,15 +1,15 @@
 # Plan Mode Hook Fix - Implementation Status
 
-> **Status**: Implemented. `seq.isPlanMode()` is available in the hook condition system. See `src/hook/sequence.ts`, `src/hook/condition-validator.ts`, and `src/hook/evaluator.ts`.
+> **Status**: Implemented. `seq.isPlanMode()` is available in the hook condition system. See `src/hook/sequence.ts` (the `getMode` getter, `isPlanMode()`, and the `evaluate()` context injection), `src/hook/condition-validator.ts`, and `src/hook/evaluator.ts` (`EvalContext.isPlanMode`).
 
 ## Problem Statement
 
-The `lint-typecheck-after-edit` hook triggers during plan mode (false positive) because hook conditions cannot check if the agent is in plan mode.
+A post-edit lint/typecheck hook fires during plan mode (false positive) when the only reason no edit happened is that plan mode blocked it. Hook conditions had no way to ask whether the agent is in plan mode.
 
 **Root Cause:**
-- `Core` stores `modeState: 'plan' | 'normal'` but it's not exposed in the `CoreModule` interface
-- `Sequence` (used by hook conditions) has no access to mode information
-- The hook condition `seq.hasAny(['edit_file', 'write_file']) && seq.lastIndexOf('bash#lint') == -1 && seq.lastIndexOf('bash#typecheck') == -1` cannot check plan mode
+- `Core` stores `modeState: 'plan' | 'normal'` but it was not exposed in the `CoreModule` interface
+- `Sequence` (used by hook conditions) had no access to mode information
+- A condition of the shape "an edit was attempted and no lint/typecheck has run" cannot distinguish a real edit from one plan mode refused
 
 **Why It Happens:**
 1. HOOK state evaluates conditions BEFORE tools execute
@@ -23,33 +23,33 @@ Added a `seq.isPlanMode()` predicate to the hook condition system so conditions 
 
 ### What Was Implemented
 
-1. **`src/types.ts`** — `getMode(): 'plan' | 'normal'` added to the `CoreModule` interface.
+1. **`src/types.ts`** — `getMode(): 'plan' | 'normal'` on the `CoreModule` interface.
 
-2. **`src/hook/sequence.ts`** — `Sequence` class has a `getMode` getter (defaults to `() => 'normal'`) and an `isPlanMode()` method. The `evaluate()` method includes `isPlanMode` in the evaluation context.
+2. **`src/hook/sequence.ts`** — `Sequence` takes a `getMode` callable in its constructor (defaulting to `() => 'normal'`) and exposes `isPlanMode()` (`this.getMode() === 'plan'`). `evaluate()` / `evaluateWithCall()` put `isPlanMode: () => this.isPlanMode()` into the evaluation context.
 
-3. **`src/hook/evaluator.ts`** — `EvalContext` interface includes `isPlanMode: () => boolean`. The `evaluateExpression` function preprocesses `seq.isPlanMode(` → `isPlanMode(`.
+3. **`src/hook/evaluator.ts`** — `EvalContext` declares `isPlanMode: () => boolean`; the expression preprocessor normalizes the `seq.` prefix away, so `seq.isPlanMode()` and a bare `isPlanMode()` both resolve to the same predicate.
 
-4. **`src/hook/condition-validator.ts`** — `isPlanMode` added to the `ConditionContext` interface and `SEQ_FUNCTIONS` list. Validation, evaluation, and the no-op fallback all handle `isPlanMode`.
+4. **`src/hook/condition-validator.ts`** — `isPlanMode` is in the `ConditionContext` interface and in `FUNCTION_ONLY_NAMES`, so it is legal only as a call (`isPlanMode()`), never as a bare reference. Validation, the evaluation context and the no-op fallback (which reports `false`) all handle it.
 
-5. **`src/hook/conditions.ts`** — Documents `seq.isPlanMode()` in the condition function reference.
+5. **`src/hook/conditions.ts`** — Documents `isPlanMode()` in the condition function reference.
 
 6. **`src/loop/agent-repl.ts`** — Passes the mode getter to the `Sequence` constructor.
 
-7. **`skills/lint-typecheck-after-edit.md`** — The compiled condition includes `&& !seq.isPlanMode()`.
+7. **Skills** — `plan-quality` gates on `isPlanMode()` (fires only while planning) and `learn-from-past` gates on `!isPlanMode()` (never fires while planning).
 
 ## Implementation Plan
 
 ### Implementation Details
 
-The implementation differs slightly from the original plan in file organization. The plan called for changes in `src/hook/evaluator.ts` and `src/hook/sequence.ts`; the shipped code also updated `src/hook/condition-validator.ts` (which handles condition validation and the no-op fallback context). The `SEQ_FUNCTIONS` array in `condition-validator.ts` includes `'isPlanMode'`, ensuring the validator recognizes the function in conditions.
+The original plan touched `src/hook/evaluator.ts` and `src/hook/sequence.ts`; the shipped code also updated `src/hook/condition-validator.ts`, which owns condition validation and the no-op fallback context. `FUNCTION_ONLY_NAMES` includes `'isPlanMode'`, so the validator accepts it as a call and rejects a bare reference.
 
-### Skill Condition
+### Skill Conditions
 
-The `lint-typecheck-after-edit` skill's compiled condition includes `&& !seq.isPlanMode()` to prevent triggering during planning.
+A skill keeps its own trigger narrow by ANDing `isPlanMode()` (or its negation) into its `condition:` frontmatter — `plan-quality` uses the positive form, `learn-from-past` the negated form.
 
 ## Testing Strategy
 
-1. **Unit tests:** Test `Sequence.isPlanMode()` with different mode getters
+1. **Unit tests:** `Sequence.isPlanMode()` with different mode getters
 2. **Integration test:** Test that the hook doesn't trigger in plan mode
 3. **Manual test:** 
    - Enter plan mode with `plan_on`

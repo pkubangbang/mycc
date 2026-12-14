@@ -1,9 +1,9 @@
 # Peer Topology — declarative peer groups (`mycc-compose`)
 
-> Status: **implemented** (§1–§5). The `mycc-compose` CLI, the `--session-id`
-> pinning + args-publishing enabling changes, and the `mycc-compose` /
-> `mediator` skills are landed. This document remains the single source of
-> truth for the design. §9 (GUI) is deferred.
+> Status: **implemented** (§1–§5). The `mycc-compose` CLI, the `--name
+> <group>:<peer>` durable-identity + args-publishing enabling changes, and the
+> `mycc-compose` / `mediator` skills are landed. This document remains the
+> single source of truth for the design. §9 (GUI) is deferred.
 
 ## 1. Problem
 
@@ -31,8 +31,9 @@ Consequences:
 
 A **declarative spec** (JSON) describes a peer group — members, how to launch
 them, and which channels connect them — and a **deterministic CLI**
-(`mycc-compose`) materializes it: launch/renew members, mint or reuse their
-session ids, write both channel files per link, and report status. Re-running
+(`mycc-compose`) materializes it: launch/renew members (each minting its own
+fresh session id), resolve which live sid each durable name currently holds,
+write both channel files per link, and report status. Re-running
 the tool is the resume path (cron / `--daemon <skill>` + `service_cron`). No
 LLM is in the loop; the script is the entire mechanism.
 
@@ -44,10 +45,10 @@ LLM is in the loop; the script is the entire mechanism.
   "peers": [
     { "name": "leader",   "workdir": "C:/Proj/mycc",
       "args": "--auto --skip-healthcheck --ollama-model glm-5:cloud",
-      "sessionId": null, "renew": "onMismatch" },
+      "renew": "onMismatch" },
     { "name": "reviewer", "workdir": "C:/Proj/mycc",
       "args": "--auto --skip-healthcheck --ollama-model deepseek-v4.1-flash:cloud",
-      "sessionId": null, "renew": "onMismatch" }
+      "renew": "onMismatch" }
   ],
   "channels": [
     { "from": "leader", "to": "reviewer", "label": "review",
@@ -60,11 +61,11 @@ LLM is in the loop; the script is the entire mechanism.
 
 | Field | Type | Notes |
 |---|---|---|
-| `group` | string | Label only. Used as the channel-title prefix. **Never** part of a session id. |
-| `peers[].name` | string | Label only; the key referenced by `channels[].from` / `.to`. Never part of a session id. |
+| `group` | string | Channel-title prefix, and the first half of each peer's durable identity (`<group>:<peer>`). **Never** part of a session id. |
+| `peers[].name` | string | **The durable identity.** The launcher injects it as `--name <group>:<peer>`; it is the key `channels[].from` / `.to` reference and what `identity.json` and the channel files record (`ownerName` / `peerName`). Never part of a session id. |
 | `peers[].workdir` | string | Absolute path; the peer is launched with this as cwd. |
 | `peers[].args` | string | **Single whitespace-split string** of CLI flags (model rides here; there is no `model` field). Must include `--auto` or `--daemon` (see §6.3). |
-| `peers[].sessionId` | string \| null | `null` on first `up` → the tool mints a UUID and **writes it back in place**. No sidecar file. |
+| `peers[].sessionId` | — | **Not a field.** Identity is `--name <group>:<peer>` (launcher-injected from `name`); any authored `sessionId`, even `null`, is a hard validation error in `scripts/mycc-compose/lib/spec.ts`. |
 | `peers[].renew` | `"always"` \| `"onMismatch"` | Default `onMismatch`. See §6.2. |
 | `channels[].from` / `.to` | string | `peers[].name` values. Directed; the tool completes the mirror pair. |
 | `channels[].label` | string | Becomes the channel **`channelId`** and the filename suffix. Must be safe as a filename *component*: the tool rejects `/`, `\`, `..`, control characters, and the Windows-reserved set `: * ? " < > |` (a label like `x/../../identity` would otherwise escape the channels directory and overwrite `identity.json`). |
@@ -73,16 +74,19 @@ LLM is in the loop; the script is the entire mechanism.
 ### Derived naming
 
 - channel **title** = `<group>-<label>`
-- channel **filename** = `<uuid>-<label>.json` (conforms to today's
-  `<sessionId>-<channelId>` convention in `getChannelFile()`)
+- channel **filename** = `<ownerSid>-<label>.json` — the live session id of
+  the channel's owner side, resolved from `identity.json` by its durable name at
+  `up` time (the `<sessionId>-<channelId>` shape `channel.ts` reads)
 - `channelId` = `label` alone
 
 ### Invariants
 
 - Session ids are **pure UUIDs** (`mail_to`'s `UUID_RE` is untouched — no
   protocol change). Labels never enter a sid.
-- `match` (§6.2) = same `sessionId` **and** same `workdir` **and** canonical
-  `args` equal **and** the process is alive.
+- The spec file is **byte-identical after every `up`**: no minted ids, no
+  rewritten fields.
+- `match` (§6.2) = the durable name resolves to a live entry with the same
+  `workdir` **and** canonical `args` equal **and** the process alive.
 
 ## 4. `mycc-compose` CLI
 
@@ -104,18 +108,20 @@ next to `mycc`, `mdcalc`, `mycc-mail`, `mycc-pretty-print`.
 | `up <file>` | Full pipeline (§5). |
 | `sync <file>` | Idempotent reconcile — `up` minus destructive stops. **This is the cron target.** |
 | `down <file> [--stop]` | Remove the channel pairs; with `--stop`, terminate the peers (verify the heartbeat `pid` is alive *and* is a mycc process before killing). |
-| `status <file> [--json]` | Deterministic report: per peer `{name, sessionId, live, matching, lastBrief}`, per channel `{label, bothFilesPresent}`. Note `live` and `matching` are **distinct**: `live` = alive pid; `matching` = spec and instance agree on `sessionId` + `workdir` + canonical `args`. CLI, GUI and cron all read the same JSON. |
+| `status <file> [--json]` | Deterministic report: per peer `{name, sessionId, live, matching, lastBrief}`, per channel `{label, bothFilesPresent}`. Note `live` and `matching` are **distinct**: `live` = alive pid; `matching` = the name resolved to an instance agreeing on `workdir` + canonical `args`; `sessionId` is the live instance's current sid (`null` when the name resolves to nothing). CLI, GUI and cron all read the same JSON. |
 
-### Live-peer resolution in `check`/`status` — sid is the discovery key
+### Live-peer resolution in `check`/`status` — the durable name is the discovery key
 
-`check` and `status` resolve a live peer ONLY through the peer's pinned
-session id, which `up` minted and persisted into the identity map.
-`workDir` + canonical `args` equality is ADDITIONAL CONFIRMATION applied
-after the sid matches — it is not an independent discovery channel. A
-spec peer with `sessionId: null` therefore reports no matching live
-process even when an identical instance runs, until `up` has minted and
-persisted its id. A legacy peer whose recorded pid comes from a pre-sid
-launcher build carries no `--session-id` in its argv: `down --stop`
+`check` and `status` resolve a live peer ONLY through its durable NAME:
+`resolveLivePeer` scans `identity.json` for the entry whose `name` is
+`<group>:<peer>` and whose `workdir` matches, and the sid it returns is that
+live instance's CURRENT sid (minted by the peer itself at boot, never authored
+by the spec). `workDir` + canonical `args` equality is ADDITIONAL CONFIRMATION
+applied after the name resolves — it is not an independent discovery channel.
+A name that resolves to nothing reports `live: false` with `sid=(none)`, even
+when a similarly-argued instance runs under a different name. A peer whose
+recorded pid comes from a pre-name launcher build carries no `--name` in its
+argv: `down --stop`
 REFUSES it (`refused-cmdline-unidentified` when the argv carries no `--name`,
 `refused-unnamed-identity` when the identity entry records no durable name)
 instead of killing on suspicion — the peer keeps running (and its channels
@@ -130,18 +136,23 @@ intended. Every refusal names its own cause — see the verdict table in
 0. Validate the spec; validate that each peer's `args` contain `--auto` or
    `--daemon`; reject duplicate `name`s; reject `channels[]` endpoints that do
    not name a declared peer. **Abort before any mutation.**
-1. Assign a UUID to every `sessionId: null` peer; write it back **in place**
-   into the spec file.
+1. Resolve each peer's current live sid **by name** (`resolveLivePeer` scans
+   `identity.json` for the entry whose `name` is `<group>:<peer>` and whose
+   `workdir` matches). Nothing is written back into the spec: the file is
+   byte-identical after `up` (§6.3).
 2. Walk `peers[]` **in array order**. Per `renew` (§6.2) decide
    *skip* / *stop→start* / *start*. Start = detached
-   `mycc --session-id <sid> <args…>` with cwd = `workdir`; poll
-   `identity.json` **and** the heartbeat file until fresh — and the recorded
-   `pid` is alive. A fresh heartbeat alone is not liveness evidence: the
-   heartbeat file can outlive its process, so both conditions are required.
+   `mycc --name <group>:<peer> <args…>` with cwd = `workdir`; the peer mints
+   its own session id on boot. Then poll `identity.json` **and** the heartbeat
+   file until fresh — and the recorded `pid` is alive. A fresh heartbeat alone
+   is not liveness evidence: the heartbeat file can outlive its process, so
+   both conditions are required. Launch happens in staged waves
+   (`WAVE_SIZE` peers, then `WAVE_DELAY_MS`).
    Stop = heartbeat `pid`, verified alive **and** a mycc process first.
 3. **Repair pass** (see §6.4): if a fresh heartbeat exists but the identity
    entry is missing, read-merge-write the entry.
-4. Materialize channels: write `<sidA>-<label>.json` + `<sidB>-<label>.json`
+4. Materialize channels: write `<ownerSid>-<label>.json` + `<peerSid>-<label>.json`
+   (each side's live sid, resolved by name)
    with `channelId: label`, `title: <group>-<label>`, cross-filled
    `peerSessionId`, `joined: false` / `firstQuerySent: false`, templates
    substituted, the reciprocal reply contract appended, atomic write +
@@ -195,22 +206,23 @@ trap (`--token-threshold 80000`) cannot occur. A parity unit test asserts
 | `always` | Always stop (if running) and start fresh. |
 | `onMismatch` *(default)* | Start only when no live peer matches the record; otherwise leave it running. |
 
-`match` = same `sessionId` **and** same `workdir` **and** canonical `args`
-equal **and** the process is alive (fresh heartbeat).
+`match` = the durable name resolves to a live entry whose `workdir` is the
+same **and** whose canonical `args` are equal **and** whose process is alive
+(fresh heartbeat). The sid plays no part: it changes on every restart.
 
 ### 6.3 Identity is the durable NAME, not the session id
 
-> **Superseded.** An earlier revision of this document made `--session-id` the
-> sole `src/` prerequisite for resuming. That model was **removed**: it
-> conflated a peer's *durable identity* with its *per-run session id* and
-> produced silent re-join / mis-attribution / flag-loss paths. What follows is
-> the current model. (`--session-id` still exists as a boot flag on `mycc` but
-> is now a **silent no-op**; `mycc-stop` has its own `--session-id` TARGET
-> selector — a different binary, a different meaning.)
+> **Why not a pinned session id.** Pinning a peer's sid conflates its *durable
+> identity* with its *per-run session id* and produces silent re-join /
+> mis-attribution / flag-loss paths. `mycc` therefore does not accept a
+> session-id pin: the flag was removed entirely and a stale occurrence in argv
+> is inert (nothing reads it). `mycc-stop` is a different binary and does have
+> its own `--session-id` TARGET selector — a different meaning.
 
 - A peer is launched with `--name <group>:<peer>` (launcher-injected from
   `peers[].name`). **That name is the durable identity**, written into
   `identity.json` and into the channel files' `ownerName`/`peerName`.
+  `match`, live-peer resolution and channel re-materialization all key on it.
 - Each peer mints its **own** fresh session id on every boot
   (`writeFreshSessionFiles()` → `randomUUID()`). The spec **never** authors a
   sid (`peers[].sessionId` is rejected at validation); the spec file is
@@ -319,8 +331,8 @@ Freshness is currently derived three ways (`IdentityManager.isFresh`,
 ### 6.6 Launch peers via the `mycc` command — never the Lead entry
 
 `node bin/mycc.js` and `node --import tsx src/lead.ts` both fail: the guard in
-`src/loop/agent-repl.ts` requires Coordinator IPC. Always
-`mycc [--session-id <sid>] <args…>`.
+`src/loop/agent-repl.ts` requires Coordinator IPC. Always `mycc <args…>`, with
+the launcher adding `--name <group>:<peer>` itself.
 
 ## 7. Files
 
@@ -328,10 +340,10 @@ Freshness is currently derived three ways (`IdentityManager.isFresh`,
 |---|---|
 | `src/utils/arg-canonical.ts` | **new** — shared flag table + formatters/parsers (consumed by both `src/` via tsx and the `mycc-compose` bin via `register()`) |
 | `src/utils/id-guard.ts` | **new** — `isSafeId` / `sanitizeId`, shared by `config.ts` and `spec.ts` |
-| `src/config.ts` | spread shared tables into `minimist()`; `getLaunchArgs()` delegates; add `session-id` to `string`; `getPinnedSessionId()` |
+| `src/config.ts` | spread shared tables into `minimist()`; `getLaunchArgs()` delegates; `--session-id` is not a declared flag (a stale occurrence in argv is inert) |
 | `src/types.ts` | `IdentityEntry.args?: string` |
 | `src/peer/identity.ts` | `register()` publishes `args`; export `isSessionLive()`; **heartbeat gains a `tombstone?` field** — `beat()` self-terminates when set (dispatching the reaction once a handler is registered; `setOnTombstone` dispatches a pending marker immediately), `writeHeartbeats()`/`writeBrief()` **preserve** it across rewrites, and `readTombstone()`/`writeTombstone()` are the stopper's read/write half (§6.7); `pruneStaleEntries()` keeps an old entry unless the holder is provably dead (§6.7) |
-| `src/session/index.ts` | pinned id in `writeFreshSessionFiles()`; live-holder guard in `initializeSession()` |
+| `src/session/index.ts` | every launch mints a fresh id in `writeFreshSessionFiles()`; live-holder guard in `initializeSession()` |
 | `scripts/mycc-compose/mycc-compose.js` | **new** — the CLI entry (registers tsx, imports the `.ts` umbrella, dispatches) |
 | `scripts/mycc-compose/lib/{discovery,spec,channels,peers,cli}.ts` | **new** — the `.ts` lib modules |
 | `scripts/mycc-compose/lib/peers-stop.ts` | **new** — the stop primitive (address→sid→pid→signal→CONFIRM), shared by `up`/`down` + `mycc-stop`; writes the tombstone (§6.7) |
@@ -341,7 +353,7 @@ Freshness is currently derived three ways (`IdentityManager.isFresh`,
 | `package.json` | `bin` gains `mycc-compose` |
 | `skills/mycc-compose/{SKILL.md,schema.md,script.md}` | **new** — progressive-disclosure skill |
 | `docs/peers/peer-topology.md` | this document |
-| tests | arg parity (`src/tests/arg-canonical.test.ts`), spec validation + `updateSpecFile` (`src/tests/mycc-compose-spec.test.ts`) |
+| tests | arg parity (`src/tests/arg-canonical.test.ts`); compose has no committed suite of its own — its behaviour is exercised by the manual course in `docs/testing/mycc-compose-live-test-course.md` |
 
 ## 8. Verification
 
@@ -349,11 +361,11 @@ Freshness is currently derived three ways (`IdentityManager.isFresh`,
   `mycc-compose.js` entry is a `.js` shim under `scripts/` (not `src/`), so
   `eslint.config.mjs`'s `parserOptions.project` block (scoped to `**/*.ts`)
   does not type-lint it; the `.ts` lib it imports is type-checked normally.
-- `vitest run` — the full suite, plus the two new unit-test files above.
+- `vitest run` — the full suite, including the arg-parity cases above.
 - **Manual smoke (not an automated test):** `mycc-compose check` → `up` →
   `status --json` shows both peers live+matching and both channel files present
-  → kill one peer → `sync` restarts it under the **same** session id with the
-  channel still joined → `down --stop`. This sequence was exercised by hand
+  → kill one peer → `sync` restarts it (a fresh sid, same durable name, channel
+  still joined by name) → `down --stop`. This sequence was exercised by hand
   during development; it is *not* committed as an automated test, so it does not
   run in CI. Treat it as a documented manual procedure, not a guaranteed gate.
 

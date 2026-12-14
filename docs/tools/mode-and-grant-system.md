@@ -17,9 +17,9 @@ Implement a **mode system** (`plan` / `normal`) combined with a **grant-based pe
 
 ## Part 1: Mode System
 
-### Design Principle: Implementation-Only Methods
+### Design Principle: Reading vs Writing the Mode
 
-**Key insight:** `getMode()`/`setMode()` are **NOT declared in `CoreModule` interface**. They exist only inside `Core` (The main process's context). Add a `requestGrant` method to the CoreModule, and let the modifying tools call it before performing code changes.
+`CoreModule` (src/types.ts) exposes `getMode(): 'plan' | 'normal'` so any consumer holding only the interface — the hook evaluator's `seq.isPlanMode()` among them — can read the mode. **Writing** the mode is `Core`-only: `setMode(mode, allowedFile?)` and `getAllowedFile()` live on the parent `Core` class and are deliberately absent from `CoreModule`. Grant requests go through `requestGrant` on the interface, so modifying tools call it before performing code changes.
 
 ### CoreModule Interface
 
@@ -28,15 +28,21 @@ Implement a **mode system** (`plan` / `normal`) combined with a **grant-based pe
 export interface CoreModule {
   // ... existing methods ...
 
+  /** Current agent mode ('plan' or 'normal'). Used by hooks to skip work during planning. */
+  getMode(): 'plan' | 'normal';
+
   /**
    * Request grant from parent (child process only)
    * Parent's Core returns { approved: true } immediately (trusted)
    */
-  requestGrant(tool: 'write_file' | 'edit_file' | 'bash', args: {
-    path?: string;
-    command?: string;
-    intent?: string;
-  }): Promise<{ approved: boolean; reason?: string }>;
+  requestGrant(
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    args: {
+      path?: string;
+      command?: string;
+      intent?: string;
+    }
+  ): Promise<{ approved: boolean; reason?: string }>;
 }
 ```
 
@@ -46,29 +52,36 @@ export interface CoreModule {
 // src/context/parent/core.ts
 export class Core implements CoreModule {
   private modeState: 'plan' | 'normal' = 'normal';
+  private allowedFile?: string;
 
-  // NOT in CoreModule interface - implementation-only
+  // In CoreModule interface - readable by hooks and any interface-only consumer
   getMode(): 'plan' | 'normal' {
     return this.modeState;
   }
 
-  // NOT in CoreModule interface - implementation-only
-  setMode(mode: 'plan' | 'normal'): void {
-    this.modeState = mode;
+  // Implementation-only (NOT in CoreModule interface) - the parent owns the mode
+  getAllowedFile(): string | undefined {
+    return this.allowedFile;
   }
 
-  async requestGrant(tool: 'write_file' | 'edit_file' | 'bash', args: {
-    path?: string;
-    command?: string;
-  }): Promise<{ approved: boolean; reason?: string }> {
-    // Parent is trusted but still respects mode
-    if (this.modeState === 'plan') {
-      return {
-        approved: false,
-        reason: 'Code changes are prohibited in plan mode. Use /mode normal to enable modifications.',
-      };
-    }
-    return { approved: true };
+  // Implementation-only (NOT in CoreModule interface)
+  setMode(mode: 'plan' | 'normal', allowedFile?: string): void {
+    this.modeState = mode;
+    this.allowedFile = allowedFile;
+    this.onModeChange?.(mode, allowedFile); // WebUI mode broadcast
+  }
+
+  async requestGrant(
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    args: { path?: string; command?: string; intent?: string }
+  ): Promise<{ approved: boolean; reason?: string }> {
+    // The lead's verdict comes from the same evaluator the IPC path uses, so
+    // parent and child get identical decisions. Every refusal is recorded at
+    // this chokepoint (recordDenial) for the hint round's permission-block
+    // section — a block must not be invisible to the agent it stopped.
+    const verdict = await this.evaluateGrantForLead(tool, args);
+    if (!verdict.approved) this.recordDenial(tool, args, verdict.reason);
+    return verdict;
   }
 }
 ```
@@ -84,10 +97,10 @@ export class ChildCore implements CoreModule {
    */
 
   // In CoreModule interface - sends IPC to parent for evaluation
-  async requestGrant(tool: 'write_file' | 'edit_file' | 'bash', args: {
-    path?: string;
-    command?: string;
-  }): Promise<{ approved: boolean; reason?: string }> {
+  async requestGrant(
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    args: { path?: string; command?: string; intent?: string }
+  ): Promise<{ approved: boolean; reason?: string }> {
     // Always ask parent via IPC - parent knows the mode
     const response = await ipc.sendRequest<{ approved: boolean; reason?: string }>(
       'grant_request',

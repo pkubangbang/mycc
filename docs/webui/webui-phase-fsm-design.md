@@ -9,56 +9,57 @@
 
 ## 1. Problem Statement
 
-### 1.1 The Clear-Before-Review Race
+### 1.1 ESC with Steering Notes Queued
 
-When the user presses ESC (or clicks 停止) during a hint round with steering
-notes buffered, the notes are silently lost — neither consumed by the agent
-nor surfaced as review cards.
+When the user presses ESC (or clicks 停止) while steering notes are still
+queued, the notes must survive: neither silently consumed by the agent nor
+dropped on the floor. They are surfaced as review cards at the next PROMPT.
 
-**Root cause:** `stop.ts` (inside the neglection block) calls `getServeHub().drainSteering()` which:
-1. Clears the backend `steeringQueue`
-2. Broadcasts `steer-flush` → frontend clears `steeringBuffer`
+**How that is guaranteed today:** `stop.ts`, inside the neglection block, does
+NOT touch the steering queue. The notes stay in the server-owned queue
+(`src/loop/steering-manager.ts`) and in the frontend replica. When `stop.ts`
+returns `PROMPT`, `web-input-provider.ts` broadcasts `prompt`, whose frontend
+handler in `src/web/src/message-dispatch.ts` calls `populateSteeringReview()`
+BEFORE anything can clear the notes: every still-queued note moves into
+`pendingSteeringReview` (id-deduped), so a "继续…" review card surfaces and the
+user chooses to send or discard.
 
-Then `stop.ts` returns `PROMPT` → `web-input-provider.ts:43` broadcasts
-`prompt` → frontend `message-dispatch.ts:81-86` checks `steeringBuffer` →
-**already empty** (cleared by the preceding `steer-flush`) → no review card
-surfaced.
+Ordering is the whole invariant: a clear (`steer-flush`) arriving before the
+`prompt` broadcast would empty the client buffer first, leaving the review-card
+path an empty list and the notes gone. The queue therefore exposes no
+`drainSteering()` facade — `serve-hub.ts` states it explicitly — and loop-side
+readers go through `steering-manager.ts` (`peekTexts`/`peekNotes`/`drainNotes`).
+In auto mode the review is abandoned by design: the agent consumes steering
+itself, so the notes stay chips in the input bar.
 
-The `drainSteering()` return value (the note texts) is **ignored** in
-`stop.ts` — the notes are discarded, not consumed.
+### 1.2 Why Interaction State Cannot Be Loose Flags
 
-### 1.2 The Loose-Flag Problem
+A frontend that tracks interaction state with independent booleans —
+`isWaiting`, `isRunning`, `isAutoMode`, `hasPendingCard` — admits **16
+combinations** while only 6 are meaningful. Race conditions between server
+messages make the invalid ones reachable, and every consumer then has to
+*infer* the real state from a hand-rolled priority cascade.
 
-The frontend manages interaction state via 4 independent boolean flags:
+The shipped store (`src/web/src/stores/chat-store.ts`) removes the ambiguity at
+the source: `phase` is the single source of truth with exactly 6 values
+(`WebuiPhase` in `src/web/src/types.ts`), and the booleans are read-only
+projections of it:
 
-| Flag | Meaning |
-|------|---------|
-| `isWaiting` | PROMPT pending user input (also true during card — see §2.2) |
-| `isRunning` | Agent actively processing |
-| `isAutoMode` | Auto mode (AWAIT instead of PROMPT) |
-| `hasPendingCard` | Interactive card pending response |
+| Projection | Definition |
+|------------|------------|
+| `isWaiting` | `phase === 'prompt' \|\| phase === 'card'` |
+| `isRunning` | `phase === 'working' \|\| phase === 'submitted'` |
+| `hasPendingCard` | `phase === 'card'` |
+| `hasReview` | `pendingSteeringReview.length > 0` (orthogonal data, not a phase) |
 
-4 booleans = **16 possible combinations**, but only **6 are valid**:
+`isAutoMode` stays an orthogonal flag rather than a phase value: auto and manual
+`working` are the same UI phase, and the diagnostic chip row must show the auto
+flag while running.
 
-| Valid combination | Phase |
-|-------------------|-------|
-| F, F, F, F | `idle` (transient vacuum) |
-| F, F, F, F + justSubmitted | `submitted` (send→running gap) |
-| F, T, *, F | `working` |
-| T, F, F, F | `prompt` |
-| T, F, F, T | `card` (isWaiting=true AND hasPendingCard=true today) |
-| F, F, T, F | `await` |
-
-The remaining 10 combinations are **invalid but reachable** due to race
-conditions between server messages. `ChatInput.vue:424-427` already has a
-hand-rolled priority cascade to *infer* the current phase from these flags,
-proving the implicit state machine exists but is not enforced.
-
-> **Peer finding (glm-5.3-flash `51b87cc7`):** The current `card` handler
-> sets `isWaiting=true` AND `hasPendingCard=true` simultaneously. The
-> `isWaiting` getter must therefore be `phase === 'prompt' || phase === 'card'`
-> to preserve this semantics. All `isWaiting` consumers (especially
-> `showSteeringReview` in ChatInput.vue) must be audited.
+> **Peer finding (glm-5.3-flash `51b87cc7`):** The `card` phase also means
+> "waiting for the user", so the `isWaiting` getter must be
+> `phase === 'prompt' || phase === 'card'`. All `isWaiting` consumers
+> (especially `showSteeringReview` in ChatInput.vue) must respect that.
 
 ---
 
@@ -311,38 +312,38 @@ export const useChatStore = defineStore('chat', () => {
 
 ## 3. The Steering Race Fix
 
-### 3.1 Change
+### 3.1 The Rule
 
-Remove the `drainSteering()` call AND its justification comment from
-`stop.ts`. The drain call is inside the neglection block (verify exact line
-range when implementing — the comment block above it documents the
-now-removed behavior and should also go).
+`stop.ts` keeps its hands off the steering queue. Inside the neglection block it
+switches auto off and returns `PROMPT`; the notes stay in the server-owned queue
+(`src/loop/steering-manager.ts`) for the `prompt` broadcast to surface. The
+comment at that site states the rule for the next reader: draining here would
+broadcast the clear before `prompt`, and the review-card path would read an
+empty list.
 
-> **Peer finding (DeepSeek):** In the current `stop.ts`, the
-> `drainSteering` try/catch is at approximately lines 62-70 inside the
-> neglection block, with a comment block above it (approximately lines
-> 55-61). Both the call and the comment should be removed — the comment is
-> the only remaining justification for the bug.
-
-> **Peer finding (glm-5.3-flash):** The bug bites only for notes queued
+> **Peer finding (glm-5.3-flash):** The race is bounded to notes queued
 > AFTER the last COLLECT drain (COLLECT step 2c runs before the hint round,
-> so notes queued before it were already consumed as REMINDER). The
-> realistic window is the final LLM call / hint generation / TOOL execution
-> — exactly the long stretches where users steer.
+> so notes queued before it were already consumed as REMINDER). The live
+> window is the final LLM call / hint generation / TOOL execution — exactly
+> the long stretches where users steer.
 
-### 3.2 Why It Works
+### 3.2 The Shipped Sequence
 
-After the fix, when ESC fires during a hint round with notes buffered:
+When ESC fires while notes are buffered:
 
-1. `stop.ts` turns auto OFF (line 78-82) and returns `PROMPT`
-2. `stop.ts` does NOT call `drainSteering()` → notes stay in backend queue + frontend buffer
-3. `web-input-provider.ts:43` broadcasts `prompt`
-4. Frontend `message-dispatch.ts:81-86` finds `steeringBuffer` non-empty → moves notes to `pendingSteeringReview` → review card surfaces
-5. User can send/discard via the card, or type a fresh query (triggers `prompt.ts:~380` `synthesizeWithSteering` since `hub.getSteeringNotes()` is still non-empty)
+1. `stop.ts` turns auto OFF and returns `PROMPT`
+2. The queue is untouched → the notes survive in the backend queue and its
+   frontend replica
+3. `web-input-provider.ts` broadcasts `prompt`
+4. The `prompt` handler in `src/web/src/message-dispatch.ts` calls
+   `populateSteeringReview()` → every still-queued note moves into
+   `pendingSteeringReview` → the review card surfaces
+5. The user sends or discards via the card, or types a fresh query (which
+   routes through `synthesizeWithSteering` because the notes are still queued)
 
-The existing code at `message-dispatch.ts:81-86` and `prompt.ts:~380` already
-handles "notes still in queue at PROMPT time" correctly. The bug was that
-`stop.ts` drained them *before* PROMPT could see them.
+The `prompt` handler and `synthesizeWithSteering` already treat "notes still in
+queue at PROMPT time" as normal input; the only thing that ever broke the pair
+was clearing the queue first.
 
 ### 3.3 Tight-Loop Safety
 
@@ -443,9 +444,9 @@ Test suites:
          — COLLECT drains as REMINDER (in-flight semantics)
          — assert steer-flush AFTER prompt does NOT clear review card
      P5. [steer-echo, disconnect, reconnect]
-         — history restores buffer from getSteeringNotes peek
+         — history restores the bar from the `steer-state` snapshot
          — re-sent prompt → card re-populated
-         — stale-resurface: resolveSteering on empty queue = silent no-op
+         — a stale snapshot (older revision) is ignored, not re-inserted
      P6. [prompt, prompt] (double prompt from reconnect re-send)
          — first moves buffer→review; second sees empty buffer → no dup card
      P7. [card, steer-echo, card-response]
@@ -485,7 +486,7 @@ Assertions (after each event in every sequence):
 
 | File | Change |
 |------|--------|
-| `src/loop/states/stop.ts` | Delete the `drainSteering()` try/catch block AND its justification comment inside the neglection block (verify exact lines during implementation — approx 55-70) |
+| `src/loop/states/stop.ts` | The neglection block leaves the steering queue untouched and returns `PROMPT`, with the comment stating why |
 | `src/tests/loop/states/stop-steering-surface.test.ts` | NEW: ESC + notes → review card regression |
 
 ### Section 2 — Pinia Phase Store

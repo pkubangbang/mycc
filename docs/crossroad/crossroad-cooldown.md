@@ -16,11 +16,20 @@ In `src/loop/states/llm.ts`, `handleCrossroad()` is called unconditionally every
 
 ## 2. Fix Overview
 
-Repurpose the existing `crossroadOccurred` flag as a **one-pass cooldown gate**:
+Repurpose the existing `crossroadOccurred` flag as a **one-pass cooldown gate**, and let the charge follow the fork bill:
 
-- When crossroad fires (pass N): set `crossroadOccurred = true` (arm cooldown).
+- When crossroad fires (pass N): set `crossroadOccurred = true` (arm cooldown) and charge `+2` confusion.
 - On the next pass (N+1): if `crossroadOccurred` is true, **skip** `handleCrossroad()` entirely, let the LLM's response pass through unchanged (tool calls preserved), and reset the flag to `false` (cooldown consumed).
 - On pass N+2: detection runs normally again. If the LLM still produces turning words, crossroad re-fires.
+
+Detection returns a discriminated `CrossroadOutcome` with four destinations, and only the two that actually cost `forkChat`s arm the cooldown and charge:
+
+| Outcome | Cause | Flag | Confusion |
+|---|---|---|---|
+| fire | turn found and cut taken | `true` | `+2` |
+| generation failed | continuations generated (~7 `forkChat`s) but nothing usable | `true` | `+2` |
+| cut refused | detector flagged a turn, cut guards refused it (guards run before any fork) | `false` | none |
+| no turn / no detector | zero-fork pass-through | `false` | none |
 
 This changes the loop from `detect → resolve → detect → resolve → ...` (never executes) to `detect → resolve → execute → re-check` (the intended flow).
 
@@ -32,13 +41,13 @@ One pass is the minimum that breaks the infinite loop while preserving the "try 
 
 One-pass is **not** made configurable. There is no reason a user would want "let the LLM spin for 3 passes before re-checking," and adding a knob adds surface area for no gain.
 
-### 3.2 Confusion scoring on every fire (not just consecutive)
+### 3.2 Confusion scoring on every paid fire (not just consecutive)
 
 **BEFORE:** `+2` confusion only added when crossroad fired *and* `crossroadOccurred` was already true (consecutive fire).
 
 **AFTER:** With cooldown, consecutive fires are impossible — `crossroadOccurred` is always `false` when detection runs. The old `if (env.crossroadOccurred) { increaseConfusionIndex(2); }` guard becomes dead code.
 
-The fix changes the `+2` to fire on **every** crossroad fire (unconditional). This keeps the hint escape valve functional:
+The fix changes the `+2` to fire on **every** crossroad fire (unconditional), plus on `generation_failed` — the two outcomes that paid the fork bill. Outcomes that spent nothing (`cut_refused`, `no_turn`, `no_detector`) reset the flag without charging. This keeps the hint escape valve functional:
 
 - Fire → `+2`, Cooldown → `+1` (plan-mode hook scoring), Fire → `+2`, Cooldown → `+1`, ...
 - Threshold 10 reached in ~7 passes (3.5 fire+cooldown cycles).
@@ -52,11 +61,11 @@ Without this change, a stuck loop would accumulate only `+1`/pass (plan-mode hoo
 
 | Location | Why |
 |----------|-----|
-| `prompt.ts` (turn entry) | If a turn ends while cooldown is active (e.g. LLM produces no tool calls → STOP, or ESC), the flag must not bleed into the next user query. |
+| `state-machine.ts` turn boundary (PROMPT/AWAIT entry) | A turn can end while cooldown is active (e.g. LLM produces no tool calls → STOP, or ESC); the flag must not bleed into the next turn. Every PROMPT *and* AWAIT entry passes through this one place, so an AWAIT that returns before `prompt.ts`'s own resets cannot arrive armed. |
 | `hook.ts` (compact path) | After compaction, the context is fresh — crossroad should be fully active. |
 | `llm.ts` (no-tools / neglected mode) | Existing behavior — already resets to `false`. |
 
-The PROMPT reset is added next to the existing `resetConfusionIndex()` calls (three call sites in `prompt.ts`: autonomous skip, bang command, and user query submission).
+`prompt.ts` keeps its own `crossroadOccurred = false` writes on the three input paths (autonomous skip, bang command, user query submission) next to the existing `resetConfusionIndex()` calls; they are a second line of defence, since an AWAIT return bypasses them and the `state-machine.ts` reset is what actually guarantees the per-turn lifecycle.
 
 ## 4. State Transition Trace
 
@@ -102,26 +111,25 @@ COLLECT → LLM
 
 ### 5.1 `src/loop/states/llm.ts` (primary)
 
-Restructure the crossroad block (lines 133–156):
+Restructure the crossroad block:
 
 - Wrap `handleCrossroad()` call in an `else` clause.
 - Add `if (env.crossroadOccurred) { env.crossroadOccurred = false; }` as the cooldown skip.
-- Change `increaseConfusionIndex(2)` from conditional (only when `crossroadOccurred` was already true) to unconditional (on every crossroad fire).
+- Change `increaseConfusionIndex(2)` from conditional (only when `crossroadOccurred` was already true) to unconditional on every fire, and charge it for `generation_failed` as well; leave `cut_refused`/`no_turn`/`no_detector` uncharged.
 
-### 5.2 `src/loop/states/prompt.ts` (turn boundary reset)
+### 5.2 `src/loop/state-machine.ts` (turn boundary reset)
 
-Add `env.crossroadOccurred = false;` alongside the existing `resetConfusionIndex()` calls at:
-- Line 76 (autonomous skip path)
-- Line 116 (bang command path)
-- Line 143 (user query submission path)
+Set `env.crossroadOccurred = false;` at the PROMPT/AWAIT entry, the single lifecycle point every turn boundary passes through.
+
+`src/loop/states/prompt.ts` also sets `crossroadOccurred = false` next to its three `resetConfusionIndex()` calls (autonomous skip path, bang command path, user query submission path). Those are not the guarantee — an AWAIT return bypasses them — but they keep the three input paths self-consistent.
 
 ### 5.3 `src/loop/states/hook.ts` (compact reset)
 
-Add `env.crossroadOccurred = false;` alongside the existing `resetConfusionIndex()` at line 282 (compact path).
+Set `env.crossroadOccurred = false;` alongside the existing `resetConfusionIndex()` at the compact path.
 
 ### 5.4 What does NOT change
 
-- **`hook.ts` crossroad branch (lines 234–258):** Already handles `crossroadContinuation === undefined` by falling through to normal agent registration (section 6). During cooldown, tool calls execute normally via TOOL state.
+- **`hook.ts` crossroad branch:** Already handles `crossroadContinuation === undefined` by falling through to normal agent registration (section 6). During cooldown, tool calls execute normally via TOOL state.
 - **`collect.ts`:** Confusion scoring and hint round work unchanged. Threshold (10) and min messages (6) remain the same.
 - **`state-machine.ts`:** `crossroadOccurred` field definition and initialization are already correct.
 - **`crossroad.ts`:** Detection logic (`handleCrossroad`, `detectTurningWord`) is untouched.
@@ -131,8 +139,8 @@ Add `env.crossroadOccurred = false;` alongside the existing `resetConfusionIndex
 | Case | Handling |
 |------|----------|
 | LLM pivots twice in a row | Pass 1: fire. Pass 2: cooldown (execute). Pass 3: fire again. One execution pass between pivots — acceptable. |
-| Stale flag across turns | Reset at PROMPT entry (§5.2). |
-| ESC during cooldown pass | Returns PROMPT; flag reset at next PROMPT entry (§5.2). |
+| Stale flag across turns | Reset at the turn boundary (§5.2). |
+| ESC during cooldown pass | Returns PROMPT; flag reset at the next turn boundary (§5.2). |
 | Compact during cooldown | Reset after compact (§5.3). |
 | LLM uses "However" non-turningly | Crossroad skipped entirely during cooldown — no false positive on the cooldown pass. |
 
@@ -146,25 +154,26 @@ Following the mock pattern of `llm-esc-crossroad.test.ts`:
 2. **Crossroad re-fires after cooldown:** 3-pass loop with same `env` — pass 1 fires, pass 2 skips, pass 3 fires again.
 3. **+2 confusion always fires:** Verify `increaseConfusionIndex(2)` called on every crossroad fire (unconditional, not just consecutive).
 4. **No tools / neglected mode:** `tools.length===0` resets flag (existing behavior preserved).
-5. **Turn boundary reset:** Verify `crossroadOccurred` reset at PROMPT entry.
+5. **Turn boundary reset:** Verify `crossroadOccurred` is reset at the PROMPT/AWAIT turn boundary.
 
 ### 7.2 Existing test impact
 
 No existing tests break:
-- "should reset crossroadOccurred when handleCrossroad returns null" — still passes (no crossroad → reset).
-- "should apply crossroad result" — still passes (first crossroad fires, `crossroadOccurred` was false).
-- No existing test covers `crossroadOccurred=true` + `handleCrossroad returns non-null` (the old consecutive path), so no test needs updating — only new tests added.
+- `resets the cooldown and does not charge when the detector found no turn` (`llm-esc-crossroad.test.ts`) — a no-turn pass still resets.
+- `should apply crossroad result (truncate + continuation, discard tools) when crossroad succeeds` (`llm-esc-crossroad.test.ts`) — the first fire still fires.
+- `arms the cooldown and charges confusion only when generation failed after paying the fork bill`, `resets the cooldown, does not charge, and reports a refused cut` (`llm-esc-crossroad.test.ts`) pin the two outcomes the fork-bill gate distinguishes.
+- No existing test had covered `crossroadOccurred=true` + a successful detection (the old consecutive path), so the cooldown cases are additions to `llm-crossroad-cooldown.test.ts`.
 
 ### 7.3 Stuck-loop simulation
 
-Mock `retryChat` to always return turning-word content; mock `handleCrossroad` to always return a result; call `handleLlm` in a loop with the same `env` (so `crossroadOccurred` persists across passes). **Before fix:** every pass fires crossroad, `rawToolCalls` always discarded. **After fix:** odd passes fire crossroad, even passes skip and preserve `rawToolCalls`.
+Mock `retryChat` to always return turning-word content and let the detector keep reporting a turn; call `handleLlm` in a loop with the same `env` (so `crossroadOccurred` persists across passes). Without the cooldown every pass fires crossroad and `rawToolCalls` is always discarded; with it, odd passes fire and even passes skip and preserve `rawToolCalls`.
 
 ## 8. Risk Assessment
 
 | Risk | Severity | Mitigation |
 |------|----------|------------|
 | Cooldown delays hint escape valve | Low | `+2` on every fire (not just consecutive) keeps hint at ~7 passes. Each cycle includes an execution pass that may break the loop. |
-| Stale flag across turns | Medium | Reset at PROMPT entry (§5.2). |
+| Stale flag across turns | Medium | Reset at the turn boundary (§5.2). |
 | Cooldown hides a genuine second indecision | Low | One-pass cooldown only — the LLM gets one execution pass, then crossroad re-evaluates. |
 | Removing conditional `+2` weakens confusion signal | Low | `+2` is now unconditional — strictly stronger signal per fire. |
 

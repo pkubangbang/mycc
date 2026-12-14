@@ -357,7 +357,7 @@ New/changed tests:
 | File | Change |
 |------|--------|
 | `src/types.ts` | `previousHashes?: string[]` on `TodoItem`; `findByPreviousHash` on `TodoModule`. |
-| `src/context/shared/todo.ts` | `LINEAGE_RING_CAP`, `pushPreviousHash` helper; ring push in `updateTodo`; `findByPreviousHash` method. |
+| `src/context/shared/todo.ts` | `LINEAGE_RING_CAP = 3`, `pushPreviousHash` helper (ring push on `item.previousHashes`, trimmed to the cap — called from `updateTodo`); `findByPreviousHash` scans `this.items` for a ring containing the hash. |
 | `src/tools/todo_update.ts` | Mismatch branch calls `findByPreviousHash`; warm hint on match, generic message otherwise. |
 | `src/tests/context/shared/todo.test.ts` | 7 lineage tests. |
 | `src/tests/tools/todo-update.test.ts` | 2 warm-hint tests; mock gains `findByPreviousHash`. |
@@ -369,7 +369,7 @@ New/changed tests:
 ## 9. Cross-references
 
 - `docs/archived/todo-module-redesign.md` — the hash integrity gate this builds on.
-- `docs/loop/pinned-todo-reactivation.md` — pinned todos & the nudge cycle (the
+- `docs/loop/pinned-todo-prevent-stop.md` — pinned todos & the nudge cycle (the
   self-heal path the warm hint complements).
 - `docs/peers/remote-peer-protocol.md` §2 step 3 — the `recordRemotePeerTodo`
   info-symmetry reminder whose sid-in-name volatility surfaced this bug.

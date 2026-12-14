@@ -1,6 +1,6 @@
 # /serve Feature — Bug Fix & Improvement Plan
 
-> Branch: `feat/serve-webui`
+> Branch: `feat/serve-webui` (merged into `main`; `src/serve/` ships on main)
 > Date: 2026-07-05
 > **Status**: Implemented. Phase 1 (ws.send guards, UI state reset, startup failure handling) and Phase 2 (interactive card system with `CardMessage`, `broadcastCard`, `waitForCardResponse`, `CardItem.vue`) are both shipped. Phase 3 polish items are implemented where noted. The `ServeHub` class in `src/serve/serve-hub.ts` includes the card bridge, steering queue, file uploads, and auto-mode support.
 
@@ -18,20 +18,20 @@ The teammate child process import chain:
 ```
 teammate-worker.ts
   → child-context.ts → shared/loader.ts
-  → agent-io.ts (line 18) → serve-registry.ts → serve-hub.ts
+  → agent-io.ts → serve-registry.ts → serve-hub.ts
   → import express from 'express'  ← ERR_MODULE_NOT_FOUND
 ```
 
 ESM module resolution fails immediately → child process crashes → parent waits 30s → timeout kills it.
 
 ### Does this happen on main?
-**No.** `main`'s `package.json` has no `express`, `ws`, or `vite`. The `src/serve/` directory and the `getServeHub` import in `agent-io.ts` don't exist on main. This is **branch-specific to `feat/serve-webui`**.
+**No.** `main`'s `package.json` declares no `express`, `ws`, or `vite`, and the `src/serve/` directory (with its `agent-io.ts` serve-registry import) existed only on `feat/serve-webui` at the time. This was **branch-specific**.
 
 ### Fix
 Run `pnpm install` on the `feat/serve-webui` branch to restore the missing symlinks.
 
 ### Architectural note (optimization, not a blocker)
-Even after `pnpm install`, every teammate child process will load `express`, `vite`, and the entire serve stack via the transitive import chain — even when serve mode isn't active. The `getServeHub` import in `agent-io.ts` (line 18) should be made lazy (dynamic `import()`) to avoid this overhead. This is a performance optimization, not a functional bug.
+Even after `pnpm install`, every teammate child process would load `express`, `vite`, and the entire serve stack via the transitive import chain — even when serve mode isn't active. The serve-registry indirection is what closes this: `src/serve/serve-registry.ts` imports NOTHING at runtime (its serve types are `import type`, erased by the compiler), and the concrete hub is registered by `registerServeHubFactory()` from `activateServe()` only once the serve layer has actually been loaded. `agent-io.ts` therefore imports `tryGetServeHub`/`onServeHubReady` from the registry (plus the leaf `serve-errors.ts`, which has no imports of its own) instead of `serve-hub.ts`, so the express/vite chain never enters a teammate's boot path.
 
 ---
 
