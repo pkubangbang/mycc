@@ -259,98 +259,11 @@ function orderingFamily(): Spec[] {
 // is authoritative for its own seqs; a live row that outran it is kept as the
 // tail. No record may be lost and none may double.
 
-function snapshotRaceFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const m of [1, 2, 3, 4]) {
-    for (const k of [1, 2, 3]) {
-      // snapshot holds seq 1..m; live tail holds seq m+1..m+k rendered BEFORE the snapshot lands
-      const head = Array.from({ length: m }, (_, i) => g(`h${i + 1}`, i + 1));
-      const tail = Array.from({ length: k }, (_, i) => u(`t${i + 1}`, m + 1 + i));
-      out.push({
-        group: 'snapshot',
-        title: `snapshot race: body[1..${m}] lands after live tail[${m + 1}..${m + k}]`,
-        why: 'mergeSnapshot keeps a live row the snapshot did not contain and drops the overlap.',
-        steps: [...tail.map(live), snap(head)],
-        expect: { rows: rendered([...head, ...tail]) }
-      });
-      // live tail arrives DURING the snapshot: half before, half after
-      if (k >= 2) {
-        const firstHalf = tail.slice(0, 1);
-        const secondHalf = tail.slice(1);
-        out.push({
-          group: 'snapshot',
-          title: `snapshot race: tail[${m + 1}] before, tail[${m + 2}..${m + k}] after the body[1..${m}]`,
-          why: 'A row rendered during the round-trip is the live tail; a row after adoption is a normal live frame.',
-          steps: [...firstHalf.map(live), snap(head), ...secondHalf.map(live)],
-          expect: { rows: rendered([...head, ...tail]) }
-        });
-      }
-    }
-  }
-  // A stale snapshot that omits a record the page already legitimately holds
-  // by seq does not resurrect an older one; the held row outran it.
-  for (const staleMax of [1, 2, 3]) {
-    const head = [g('a', 1), g('b', 2), g('c', 3)];
-    const liveNew = u('new', 4);
-    out.push({
-      group: 'snapshot',
-      title: `snapshot race: stale body[1..${staleMax}] after live seq4`,
-      why: 'The body is authoritative for its own seqs; the live row above its max is kept.',
-      steps: [live(liveNew), snap(head.slice(0, staleMax))],
-      expect: { rows: rendered([...head.slice(0, staleMax), liveNew]) }
-    });
-  }
-  return out;
-}
-
 // ── Family 4: clear races ──
 //
 // A /clear cuts the journal at a boundary. Frames that describe pre-clear
 // records may arrive afterwards (in flight, replayed, hydrated); none may
 // resurrect. Post-clear records (strictly higher seq) render normally.
-
-function clearRaceFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const cut of [1, 2, 3]) {
-    for (const post of [0, 1, 2]) {
-      const pre = Array.from({ length: cut }, (_, i) => u(`old${i + 1}`, i + 1));
-      const after = Array.from({ length: post }, (_, i) => u(`new${i + 1}`, cut + 1 + i));
-      // 1. render pre, clear, then replay the pre records → none return
-      out.push({
-        group: 'clear',
-        title: `clear race: render old[1..${cut}], clear, replay all of them`,
-        why: 'The sticky resurrection: a replayed pre-clear frame must not bring cleared rows back.',
-        steps: [...pre.map(live), clear, ...pre.map(live)],
-        expect: { rows: [] }
-      });
-      // 2. clear, then pre arrives via snapshot with a boundary
-      out.push({
-        group: 'clear',
-        title: `clear race: snapshot body carries old[1..${cut}] with boundary=${cut}, then post[1..${post}]`,
-        why: 'A page that hydrated must learn the boundary from the body; post-clear rows render.',
-        steps: [snap([...pre, ...after], cut), ...after.map(live)],
-        expect: { rows: rendered([...pre, ...after], cut) }
-      });
-      // 3. render old, clear, render new → only new survives
-      out.push({
-        group: 'clear',
-        title: `clear race: old[1..${cut}] → clear → new[1..${post}]`,
-        why: 'Post-clear records carry strictly higher seqs and render normally.',
-        steps: [...pre.map(live), clear, ...after.map(live)],
-        expect: { rows: after.map((r) => r.content) }
-      });
-      // 4. clear, then a replayed pre-clear frame, then the snapshot restating the boundary
-      out.push({
-        group: 'clear',
-        title: `clear race: clear → replay pre-clear seq1 → snapshot stating boundary=${cut}`,
-        why: 'Both the live epoch gate and the snapshot boundary must hold when they interleave.',
-        steps: [live(pre[0]), clear, live(pre[0]), snap([...pre, ...after], cut)],
-        expect: { rows: rendered([...pre, ...after], cut) }
-      });
-    }
-  }
-  return out;
-}
 
 // ── Family 5: multiple tabs ──
 //
@@ -358,37 +271,6 @@ function clearRaceFamily(): Spec[] {
 // pipeline is per-page, so a tab is modelled as an independent replay: what
 // matters is that each page ends with every durable record once, whether or not
 // it ever showed an optimistic echo for it.
-
-function multiTabFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [2, 3, 4]) {
-    const recs = Array.from({ length: n }, (_, i) => u(`m${i + 1}`, i + 1));
-    // tab A shows an echo for each submission; tab B (no echo) receives the seq-less
-    // copy first then the durable row. Both must converge on the durable set.
-    out.push({
-      group: 'optimistic-echo',
-      title: `multi-tab: ${n} echoes on tab A reconcile to one bubble each`,
-      why: 'The sender path: each journaled row replaces exactly one echo in place.',
-      steps: [...recs.map((r) => echo(r.content)), ...recs.map(live)],
-      expect: { rows: rendered(recs) }
-    });
-    out.push({
-      group: 'optimistic-echo',
-      title: `multi-tab: ${n} durable rows on tab B, no echo, plus a seq-less duplicate`,
-      why: 'A tab that never echoed must not append a seq-less copy of a row it already holds.',
-      steps: [...recs.map(live), { kind: 'frame', msg: { type: 'user', content: recs[0].content } }],
-      expect: { rows: rendered(recs) }
-    });
-    out.push({
-      group: 'optimistic-echo',
-      title: `multi-tab: ${n} echoes interleaved with a snapshot of the same rows`,
-      why: 'An echo with no journaled row left to reconcile stays until its own row lands.',
-      steps: [...recs.map((r) => echo(r.content)), snap(recs), ...recs.map(live)],
-      expect: { rows: rendered(recs) }
-    });
-  }
-  return out;
-}
 
 // ── Family 6: teammate traffic mixed into the main log ──
 //
@@ -441,8 +323,8 @@ function stateNoiseFamily(): Spec[] {
     { kind: 'frame', msg: { type: 'mode', content: 'plan' } },
     { kind: 'frame', msg: { type: 'mode', content: 'normal' } },
     { kind: 'frame', msg: { type: 'auto', content: 'on' } },
-    { kind: 'frame', msg: { type: 'steer-state', steeringRevision: 1, notes: [] } },
-    { kind: 'frame', msg: { type: 'question-state', questionRevision: 1, questions: [] } },
+    { kind: 'frame', msg: { type: 'steer-state', content: '', steeringRevision: 1, notes: [] } },
+    { kind: 'frame', msg: { type: 'question-state', content: '', questionRevision: 1, questions: [] } },
     { kind: 'frame', msg: { type: 'file-upload', content: 'x.png' } }
   ];
   for (const n of [1, 2, 3]) {
@@ -491,46 +373,6 @@ function stateNoiseFamily(): Spec[] {
 //
 // Everything at once: a journaled conversation, a reconnect, a snapshot race, a
 // clear, teammate traffic and state noise — the composite the page is for.
-
-function fullStormFamily(): Spec[] {
-  const out: Spec[] = [];
-  const shapes = [
-    { cut: 0, team: false, replay: true },
-    { cut: 0, team: true, replay: true },
-    { cut: 2, team: false, replay: true },
-    { cut: 2, team: true, replay: true }
-  ];
-  for (const n of [3, 4, 5]) {
-    for (const s of shapes) {
-      const main = Array.from({ length: n }, (_, i) => u(`u${i + 1}`, i + 1));
-      const team = s.team ? Array.from({ length: 2 }, (_, i) => t(`t${i + 1}`, n + 1 + i)) : [];
-      const all = [...main, ...team].sort((x, y) => (x.seq ?? 0) - (y.seq ?? 0));
-      const boundary = s.cut;
-      const steps: Step[] = [
-        { kind: 'frame', msg: { type: 'running', content: 'on' } },
-        ...all.map(live),
-        { kind: 'frame', msg: { type: 'running', content: 'off' } }
-      ];
-      if (boundary > 0) steps.push(clear);
-      if (s.replay) {
-        steps.push(...all.map(live));
-        steps.push(snap(all, boundary));
-        steps.push({ kind: 'frame', msg: { type: 'mode', content: 'normal' } });
-      }
-      out.push({
-        group: 'gate',
-        title: `full storm: ${n} rows${s.team ? ' + 2 teammate' : ''}${boundary ? `, clear@${boundary}` : ''}, replay + snapshot + state noise`,
-        why: 'Every gate must hold when they interleave: once per record, clear respected, teammate split.',
-        steps,
-        expect: {
-          rows: rendered(main, boundary),
-          ...(s.team ? { teammateRows: teammateRendered(team, boundary) } : {})
-        }
-      });
-    }
-  }
-  return out;
-}
 
 // ── Family 9: cards under delivery stress ──
 //
@@ -586,52 +428,6 @@ function cardStressFamily(): Spec[] {
 // The optimistic echo is an unidentitied local row; the journaled row is the
 // durable copy. Every submission must converge on exactly one durable bubble
 // on the sender's page, whatever order the echo and the row arrive in.
-
-function echoStressFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [1, 2, 3, 4]) {
-    // echoes first, then durable rows in order
-    const recs = Array.from({ length: n }, (_, i) => u(`e${i + 1}`, i + 1));
-    out.push({
-      group: 'optimistic-echo',
-      title: `echo stress: ${n} echoes then ${n} durable rows`,
-      why: 'Each journaled row reconciles exactly one echo in place.',
-      steps: [...recs.map((r) => echo(r.content)), ...recs.map(live)],
-      expect: { rows: rendered(recs) }
-    });
-    // a status line lands between echo and its durable row (no jump)
-    out.push({
-      group: 'optimistic-echo',
-      title: `echo stress: ${n} echoes, a running line, then the durable rows`,
-      why: 'Replacing in place keeps the echo above the running line.',
-      steps: [...recs.map((r) => echo(r.content)), live(g('running', 99)), ...recs.map(live)],
-      expect: {
-        rows: rendered([...recs, g('running', 99)]).sort((x, y) => (x === 'running' ? 1 : y === 'running' ? -1 : 0))
-      }
-    });
-    // repeated identical text as two REAL submissions still makes two bubbles
-    if (n <= 3) {
-      const dup = Array.from({ length: n }, (_, i) => u('again', i + 1));
-      out.push({
-        group: 'optimistic-echo',
-        title: `echo stress: ${n} identical real submissions stay ${n} bubbles`,
-        why: 'Content matching must never fold two durable rows.',
-        steps: dup.map(live),
-        expect: { rows: rendered(dup) }
-      });
-    }
-  }
-  // echo, snapshot of everything, then the durable row of that echo
-  const recs = [u('m1', 1), u('m2', 2)];
-  out.push({
-    group: 'optimistic-echo',
-    title: 'echo stress: echo m2, snapshot[1..2], then durable m2',
-    why: 'A snapshot that supersedes the echo must not leave a ghost bubble.',
-    steps: [echo('m1'), echo('m2'), snap(recs), live(recs[1])],
-    expect: { rows: ['m1', 'm2'] }
-  });
-  return out;
-}
 
 // ── Family 11: duplicate delivery of every kind, repeated fan-out ──
 
@@ -727,99 +523,9 @@ function permutationFamily(): Spec[] {
 // A realistic turn sequence: user, reply, status, user, reply, ... Each is one
 // journal record. Some are re-broadcast, some cross a reconnect snapshot.
 
-function soakFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const turns of [2, 3, 4, 5, 6, 8]) {
-    const recs: ChatMessage[] = [];
-    let seq = 0;
-    for (let i = 0; i < turns; i++) {
-      recs.push(u(`ask-${i + 1}`, ++seq));
-      recs.push(g(`tool-${i + 1}`, ++seq));
-      recs.push(a(`answer-${i + 1}`, ++seq));
-    }
-    out.push({
-      group: 'ordering',
-      title: `soak: ${turns} full turns (ask/tool/answer) in order`,
-      why: 'The steady-state path: every record once, in order.',
-      steps: recs.map(live),
-      expect: { rows: rendered(recs) }
-    });
-    out.push({
-      group: 'snapshot',
-      title: `soak: ${turns} full turns hydrated from the snapshot, then the last turn replayed live`,
-      why: 'Frames in flight when /history returned re-deliver the tail the snapshot already holds.',
-      steps: [snap(recs), ...recs.slice(-3).map(live)],
-      expect: { rows: rendered(recs) }
-    });
-    const half = Math.floor(recs.length / 2);
-    out.push({
-      group: 'snapshot',
-      title: `soak+clear: ${turns} full turns, clear at ${half}, snapshot restates boundary=${half}`,
-      why: 'A clear applied to a multi-turn log cuts every record at or below the boundary; the rest survive once.',
-      steps: [...recs.map(live), clear, snap(recs, half)],
-      expect: { rows: rendered(recs, half) }
-    });
-    out.push({
-      group: 'snapshot',
-      title: `soak+clear: ${turns} full turns hydrated with boundary=${half}, then the tail replayed`,
-      why: 'A hydrated page learning the boundary must drop the pre-clear records and fold the replayed tail.',
-      steps: [snap(recs, half), ...recs.slice(-2).map(live)],
-      expect: { rows: rendered(recs, half) }
-    });
-  }
-  return out;
-}
-
 // ── Family 15: clear boundaries over a long log ──
 
-function clearSweepFamily(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 6 }, (_, i) => u(`c${i + 1}`, i + 1));
-  for (const boundary of [1, 2, 3, 4, 5]) {
-    out.push({
-      group: 'clear',
-      title: `clear sweep: render all 6, clear at ${boundary}, snapshot restates boundary=${boundary}`,
-      why: 'After a clear the snapshot and the live log must agree on exactly which rows survive.',
-      steps: [...recs.map(live), clear, snap(recs, boundary)],
-      expect: { rows: rendered(recs, boundary) }
-    });
-    out.push({
-      group: 'clear',
-      title: `clear sweep: snapshot(6 rows, boundary=${boundary}) then the whole log replayed live`,
-      why: 'Every pre-boundary replay is dropped by the snapshot boundary and the live epoch gate.',
-      steps: [snap(recs, boundary), ...recs.map(live)],
-      expect: { rows: rendered(recs, boundary) }
-    });
-  }
-  return out;
-}
-
 // ── Family 16: teammate accordion under clear and reconnect ──
-
-function teammateClearFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const boundary of [1, 2, 3, 4]) {
-    const g2 = Array.from({ length: 4 }, (_, i) => t(`tt${i + 1}`, i + 1));
-    out.push({
-      group: 'teammate',
-      title: `teammate clear: 4 teammate rows, clear at ${boundary}, snapshot boundary=${boundary}`,
-      why: '/clear cuts the accordion too; a hydrated page must learn the boundary from the body.',
-      steps: [...g2.map(live), clear, snap(g2, boundary)],
-      expect: { rows: [], teammateRows: teammateRendered(g2, boundary) }
-    });
-    out.push({
-      group: 'teammate',
-      title: `teammate reconnect: 4 teammate rows, snapshot boundary=${boundary}, then replay`,
-      // A /history body states the server's clear boundary for BOTH surfaces,
-      // so the accordion cuts at it exactly like the log; the live replay that
-      // follows is folded by journal seq.
-      why: 'A /history body states the clear boundary for the accordion too; rows above it render once and the live replay folds into them.',
-      steps: [snap(g2, boundary), ...g2.map(live)],
-      expect: { rows: [], teammateRows: teammateRendered(g2, boundary) }
-    });
-  }
-  return out;
-}
 
 // ── Family 17: mixed duplicate + ordering over 5 records ──
 
@@ -969,7 +675,6 @@ function gapFamily(): Spec[] {
       // `mergeSnapshot(body, live)`. A live row above the body's max is kept as
       // the tail, and a live row at or below that max (whether or not the body
       // restates it) is NOT — the body is authoritative for that seq range.
-      const after = recs.slice(gap);
       // THE ONE RULE (adoptSnapshot + the WS cursor gate, measured):
       //   1. the body is adopted by seq, so every body record renders;
       //   2. a row delivered AFTER the body at a seq the body already covers is
@@ -978,7 +683,6 @@ function gapFamily(): Spec[] {
       //   3. a row delivered after the body ABOVE its max is a genuine tail.
       // A row delivered BEFORE the body survives only if the body does not
       // restate it — mergeSnapshot keeps a live row above the body's max.
-      const bodyMax = Math.max(...body.map((r) => r.seq ?? 0));
       // THE ONE RULE (adoptSnapshot + the WS cursor gate):
       //   • every body record renders (the body is adopted by seq);
       //   • a live row ABOVE the body's max survives as the tail — mergeSnapshot
@@ -1008,8 +712,8 @@ function everyKindFamily(): Spec[] {
     { kind: 'frame', msg: { type: 'running', content: 'on' } },
     { kind: 'frame', msg: { type: 'auto', content: 'on' } },
     { kind: 'frame', msg: { type: 'mode', content: 'plan' } },
-    { kind: 'frame', msg: { type: 'steer-state', steeringRevision: 2, notes: [] } },
-    { kind: 'frame', msg: { type: 'question-state', questionRevision: 2, questions: [] } },
+    { kind: 'frame', msg: { type: 'steer-state', content: '', steeringRevision: 2, notes: [] } },
+    { kind: 'frame', msg: { type: 'question-state', content: '', questionRevision: 2, questions: [] } },
     { kind: 'frame', msg: { type: 'file-upload', content: 'a.txt' } },
     { kind: 'frame', msg: { type: 'running', content: 'off' } }
   ];
@@ -1128,33 +832,6 @@ function burstFamily(): Spec[] {
 // The page renders only the highest of a burst (all older ones are gated),
 // then a snapshot restates the whole set. Nothing may be lost.
 
-function gateRescueFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [2, 3, 4, 5]) {
-    const recs = Array.from({ length: n }, (_, i) => u(`g${i + 1}`, i + 1));
-    out.push({
-      group: 'ordering',
-      title: `gate rescue: frames in DESCENDING order ${n}..1, then a snapshot of the whole log`,
-      why: 'The watermark drops every older straggler; the snapshot is authoritative and restores them all.',
-      steps: [...[...recs].reverse().map(live), snap(recs)],
-      expect: { rows: rendered(recs) }
-    });
-    out.push({
-      group: 'ordering',
-      title: `gate rescue: frames in RANDOM-ish order, then a snapshot of the whole log`,
-      why: 'Whatever the gate dropped, the snapshot restates by seq.',
-      steps: (() => {
-        const idx = recs.map((_, i) => i);
-        // deterministic shuffle
-        const order = [...idx].sort((a, b) => ((a * 7 + 3) % n) - ((b * 7 + 3) % n));
-        return [...order.map((i) => live(recs[i])), snap(recs)];
-      })(),
-      expect: { rows: rendered(recs) }
-    });
-  }
-  return out;
-}
-
 // ── Family 27: status frames between everything at scale ──
 
 function statusScaleFamily(): Spec[] {
@@ -1182,22 +859,6 @@ function statusScaleFamily(): Spec[] {
 //
 // A record is never delivered live (lost in transit) but IS in a later
 // snapshot; the snapshot fills the gap in seq order.
-
-function gapFillFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const missing of [1, 2, 3]) {
-    const recs = Array.from({ length: 4 }, (_, i) => u(`j${i + 1}`, i + 1));
-    const delivered = recs.filter((_, i) => i + 1 !== missing);
-    out.push({
-      group: 'snapshot',
-      title: `gap fill: seq${missing} lost live, snapshot restates the whole log`,
-      why: 'A record lost in transit is restored by the snapshot; it is appended by seq, not arrival.',
-      steps: [...delivered.map(live), snap(recs)],
-      expect: { rows: rendered(recs) }
-    });
-  }
-  return out;
-}
 
 // ── Family 29: the 450-case closure matrix ──
 //
@@ -1264,60 +925,7 @@ function twoTabFamily(): Spec[] {
 
 // ── Family 31: clear interleaved at every position of a 4-row log ──
 
-function clearEverywhereFamily(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 4 }, (_, i) => u(`e${i + 1}`, i + 1));
-  for (let at = 0; at <= recs.length; at++) {
-    for (const boundary of [0, 2]) {
-      const steps: Step[] = [...recs.slice(0, at).map(live), clear, ...recs.slice(at).map(live)];
-      // The live clear empties the log and raises its epoch, but the snapshot
-      // that FOLLOWS is authoritative on its own terms: with a stated boundary
-      // it restates its rows (the cut is applied to the body), and with none it
-      // restates the whole journal. So the render is the snapshot's boundary
-      // rule applied to the body — not the post-clear tail alone.
-      out.push({
-        group: 'clear',
-        title: `clear everywhere: clear before frame #${at + 1}, then snapshot boundary=${boundary}`,
-        why:
-          boundary > 0
-            ? 'The later snapshot states the clear: every row at or below its boundary is gone, the rest render once.'
-            : 'The later snapshot states NO clear, so it is authoritative for the whole journal and restates every row once.',
-        steps: [...steps, snap(recs, boundary)],
-        expect: { rows: rendered(recs, boundary) }
-      });
-    }
-  }
-  return out;
-}
-
 // ── Family 32: status + teammate + clear storm ──
-
-function tripleStormFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [2, 3]) {
-    for (const boundary of [0, 1, 2]) {
-      const main = Array.from({ length: n }, (_, i) => u(`sm${i + 1}`, i + 1));
-      const team = Array.from({ length: n }, (_, i) => t(`st${i + 1}`, n + 1 + i));
-      const all = [...main, ...team];
-      const steps: Step[] = [
-        { kind: 'frame', msg: { type: 'running', content: 'on' } },
-        ...all.map(live),
-        { kind: 'frame', msg: { type: 'running', content: 'off' } },
-        ...all.map(live),
-        snap(all, boundary)
-      ];
-      if (boundary > 0) steps.unshift(clear);
-      out.push({
-        group: 'gate',
-        title: `triple storm: ${n} main + ${n} teammate${boundary ? `, clear@${boundary}` : ''}, replay + status`,
-        why: 'Main log, accordion, status frames and the clear boundary must all hold together.',
-        steps,
-        expect: { rows: rendered(main, boundary), teammateRows: teammateRendered(team, boundary) }
-      });
-    }
-  }
-  return out;
-}
 
 // ── Family 33: delivery of the SAME record through every channel ──
 
@@ -1345,78 +953,12 @@ function everyChannelFamily(): Spec[] {
 // restatement: the channel order changes WHICH gate folds the copy, so a rule
 // that holds for live-then-snapshot but not snapshot-then-live shows up here.
 
-function closureSweepFamily(): Spec[] {
-  const out: Spec[] = [];
-  const orders: ('live' | 'snapshot' | 'replay')[][] = [
-    ['live', 'live', 'snapshot'],
-    ['snapshot', 'live', 'live'],
-    ['live', 'snapshot', 'live'],
-    ['snapshot', 'snapshot', 'live'],
-    ['live', 'live', 'live']
-  ];
-  for (const n of [2, 3]) {
-    for (const order of orders) {
-      for (const withEcho of [false, true]) {
-        for (const midSnap of [false, true]) {
-          const recs = Array.from({ length: n }, (_, i) => u(`cw${i + 1}`, i + 1));
-          const steps: Step[] = [];
-          for (const ch of order) {
-            if (ch === 'live') steps.push(...recs.map(live));
-            else steps.push(snap(recs));
-          }
-          // a mid-stream snapshot of the head only, inserted before the tail's last row
-          if (midSnap) steps.splice(steps.length - 1, 0, snap(recs.slice(0, 1)));
-          if (withEcho) steps.unshift(...recs.map((r) => echo(r.content)));
-          out.push({
-            group: withEcho ? 'optimistic-echo' : order.includes('snapshot') ? 'snapshot' : 'duplicate',
-            title: `closure sweep: ${n} rows, channels ${order.join('/')}${withEcho ? ', echoes' : ''}${midSnap ? ', head snapshot mid' : ''}`,
-            why: 'Any interleaving of live, snapshot and echo converges on the journal once.',
-            steps,
-            expect: { rows: rendered(recs) }
-          });
-        }
-      }
-    }
-  }
-  return out;
-}
-
 // ── Family 35: teammate closure sweep ──
 //
 // The same interleaving sweep, but for @-labelled rows, and with a clear
 // boundary applied at each possible cut. A teammate row must land on the
 // accordion exactly once and be cut by the clear exactly when its seq is at or
 // below the boundary.
-
-function teammateSweepFamily(): Spec[] {
-  const out: Spec[] = [];
-  const orders: ('live' | 'snapshot')[][] = [
-    ['live', 'snapshot', 'live'],
-    ['snapshot', 'live', 'live'],
-    ['live', 'live', 'snapshot']
-  ];
-  for (const n of [2, 3, 4]) {
-    for (const order of orders) {
-      for (const boundary of [0, 1, 2]) {
-        const team = Array.from({ length: n }, (_, i) => t(`ts${i + 1}`, i + 1));
-        const steps: Step[] = [];
-        for (const ch of order) {
-          if (ch === 'live') steps.push(...team.map(live));
-          else steps.push(snap(team, boundary));
-        }
-        if (boundary > 0) steps.unshift(clear);
-        out.push({
-          group: 'teammate',
-          title: `teammate sweep: ${n} rows, ${order.join('/')}${boundary ? `, clear@${boundary}` : ''}`,
-          why: 'The accordion folds replays by seq and is cut by the clear boundary exactly like the log.',
-          steps,
-          expect: { rows: [], teammateRows: teammateRendered(team, boundary) }
-        });
-      }
-    }
-  }
-  return out;
-}
 
 // ── Family 36: reply/log/steer interleaving under reconnect ──
 
@@ -1489,107 +1031,11 @@ function exactClosureFamily(): Spec[] {
 // statement wins for the rows it covers; the live epoch gate protects the
 // frames in between.
 
-function frontierFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [3, 4]) {
-    for (const firstCut of [0, 1]) {
-      for (const staleBody of [false, true]) {
-        const recs = Array.from({ length: n }, (_, i) => u(`fr${i + 1}`, i + 1));
-        const steps: Step[] = [...recs.map(live)];
-        if (firstCut > 0) steps.push(clear);
-        // the snapshot restates either the live frontier or a STALE one (no boundary,
-        // as a page that hydrated before the clear would send)
-        steps.push(snap(recs, staleBody ? 0 : firstCut));
-        out.push({
-          group: 'clear',
-          title: `frontier: ${n} rows${firstCut ? `, clear@${firstCut}` : ''}, then a ${staleBody ? 'stale (boundary=0)' : 'matching'} snapshot`,
-          // A LIVE clear only empties this page and raises its epoch; it states
-          // nothing the server remembers. A later /history body is therefore
-          // authoritative on its own terms: with a boundary it cuts at that
-          // boundary, and with NONE (a body read before the clear, a hydrated
-          // page) it restates the whole journal and the cut rows reappear.
-          why: staleBody
-            ? 'A boundary-less /history body restates the journal: rows a local live clear had dropped come back from the authoritative snapshot. Recorded, not fixed.'
-            : 'A /history body stating the same boundary as the local clear cuts those rows for good.',
-          steps,
-          expect: { rows: rendered(recs, staleBody ? 0 : firstCut) }
-        });
-      }
-    }
-  }
-  return out;
-}
-
 // ── Family 39: last 11 — the reconnect + echo + clear frontier ──
 //
 // A sender's page reconnects mid-turn while its OWN echoes are unconfirmed and
 // a clear lands. The echo that never got a journaled row is an unanswered
 // affordance: the live clear empties it like any other row.
-
-function finalFrontierFamily(): Spec[] {
-  const out: Spec[] = [];
-  for (const echoes of [1, 2, 3]) {
-    const recs = Array.from({ length: echoes }, (_, i) => u(`ff${i + 1}`, i + 1));
-    out.push({
-      group: 'optimistic-echo',
-      title: `final frontier: ${echoes} unsettled echoes, reconnect snapshot lands first`,
-      why: 'A snapshot that supersedes the echoes leaves no ghost bubble when the durable rows follow.',
-      steps: [...recs.map((r) => echo(r.content)), snap(recs), ...recs.map(live)],
-      expect: { rows: rendered(recs) }
-    });
-  }
-  for (const echoes of [1, 2]) {
-    const recs = Array.from({ length: echoes }, (_, i) => u(`fg${i + 1}`, i + 1));
-    out.push({
-      group: 'optimistic-echo',
-      title: `final frontier: ${echoes} echoes, a clear, then the durable rows never arrive`,
-      why: 'A live clear empties the log: an echo with no journaled row has nothing left on screen.',
-      steps: [...recs.map((r) => echo(r.content)), clear],
-      expect: { rows: [] }
-    });
-    out.push({
-      group: 'optimistic-echo',
-      title: `final frontier: ${echoes} echoes, clear, then a high-seq durable row renders`,
-      why: 'Post-clear records carry strictly higher seqs and render normally.',
-      steps: [...recs.map((r) => echo(r.content)), clear, live(u('after', 10))],
-      expect: { rows: ['after'] }
-    });
-  }
-  // two records, mixed channels, echo + replay + snapshot, repeated per count
-  for (const n of [1, 2]) {
-    const recs = Array.from({ length: n }, (_, i) => u(`fh${i + 1}`, i + 1));
-    out.push({
-      group: 'duplicate',
-      title: `final frontier: ${n} echoes, live, replay, snapshot — every channel together`,
-      why: 'Every channel folds by journal identity; the echo reconciles to exactly one durable bubble.',
-      steps: [...recs.map((r) => echo(r.content)), ...recs.map(live), ...recs.map(live), snap(recs)],
-      expect: { rows: rendered(recs) }
-    });
-  }
-  // the last pair: a prompt status line after a replay storm, and a card after one
-  out.push({
-    group: 'gate',
-    title: 'final frontier: replay storm, then a PROMPT status line',
-    why: 'A prompt is a status line about the current wait and renders once, after the folded log.',
-    steps: [
-      ...[u('z1', 1), u('z2', 2)].map(live),
-      ...[[u('z1', 1), u('z2', 2)].map(live)].flat(),
-      { kind: 'frame', msg: { type: 'prompt', content: 'awaiting input' } }
-    ],
-    expect: { rows: ['z1', 'z2', 'awaiting input'] }
-  });
-  out.push({
-    group: 'gate',
-    title: 'final frontier: replay storm, then a card widget',
-    why: 'A card has its own identity and renders after the folded log exactly once.',
-    steps: [
-      ...[u('y1', 1), u('y2', 2)].map(live),
-      { kind: 'frame', msg: { type: 'card', content: 'choose?', cardId: 'last-card', kind: 'input' } }
-    ],
-    expect: { rows: ['y1', 'y2', 'choose?'] }
-  });
-  return out;
-}
 
 // ── Assemble ──
 
@@ -1616,5 +1062,6 @@ export const RELIABILITY_CASES: DebugCase[] = caseList([
   ...twoTabFamily(),
   ...everyChannelFamily(),
   ...mixReconnectFamily(),
+  ...closureMatrixFamily(),
   ...exactClosureFamily()
 ]);

@@ -33,10 +33,10 @@ const t = (content: string, seq: number, who = '@coder'): ChatMessage => ({
 });
 
 const live = (msg: ChatMessage): Step => ({ kind: 'frame', seq: msg.seq, msg });
-const snap = (rows: ChatMessage[], clearBoundarySeq = 0): Step => ({ kind: 'snapshot', rows, clearBoundarySeq });
-const echo = (content: string): Step => ({
-  kind: 'echo',
-  msg: { type: 'user', content, optimistic: true, timestamp: T0 }
+const snap = (rows: readonly ChatMessage[], clearBoundarySeq = 0): Step => ({
+  kind: 'snapshot',
+  rows: [...rows],
+  clearBoundarySeq
 });
 
 /** Journal order, deduped by seq, with everything at or below the boundary cut. */
@@ -96,25 +96,6 @@ function stepsFor(recs: readonly ChatMessage[], shape: Shape, boundary: number):
 
 // ── F1: journal length × delivery shape × boundary ──
 
-function shapeGrid(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [2, 3, 4, 5, 6]) {
-    for (const shape of SHAPES) {
-      for (const boundary of [0, 1, 2]) {
-        const recs = Array.from({ length: n }, (_, i) => rec(i, 's'));
-        out.push({
-          group: boundary > 0 ? 'clear' : shape === 'whole' ? 'ordering' : 'duplicate',
-          title: `shape grid: ${n} records, ${shape}${boundary ? `, boundary ${boundary}` : ''}`,
-          why: 'Journal identity, the body boundary and the clear cut must hold in the same pattern.',
-          steps: stepsFor(recs, shape, boundary),
-          expect: { rows: rendered(recs, boundary) }
-        });
-      }
-    }
-  }
-  return out;
-}
-
 // ── F2: state frame × delivery shape ──
 
 function stateShapeGrid(): Spec[] {
@@ -125,8 +106,8 @@ function stateShapeGrid(): Spec[] {
     { kind: 'frame', msg: { type: 'mode', content: 'plan' } },
     { kind: 'frame', msg: { type: 'mode', content: 'normal' } },
     { kind: 'frame', msg: { type: 'auto', content: 'on' } },
-    { kind: 'frame', msg: { type: 'steer-state', steeringRevision: 1, notes: [] } },
-    { kind: 'frame', msg: { type: 'question-state', questionRevision: 1, questions: [] } },
+    { kind: 'frame', msg: { type: 'steer-state', content: '', steeringRevision: 1, notes: [] } },
+    { kind: 'frame', msg: { type: 'question-state', content: '', questionRevision: 1, questions: [] } },
     { kind: 'frame', msg: { type: 'file-upload', content: 'f.png' } }
   ];
   for (const frame of frames) {
@@ -179,76 +160,9 @@ function surfaceShapeGrid(): Spec[] {
 
 // ── F4: boundary × body width ──
 
-function boundaryWidthGrid(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 5 }, (_, i) => rec(i, 'b'));
-  for (const width of [2, 3, 4, 5]) {
-    for (const boundary of [0, 1, 2, 3]) {
-      out.push({
-        group: boundary > 0 ? 'clear' : 'snapshot',
-        title: `boundary width: body[1..${width}]${boundary ? ` with boundary ${boundary}` : ''}`,
-        why: 'A body cuts at its stated boundary and renders the rest of its own range once.',
-        steps: [snap(recs.slice(0, width), boundary)],
-        expect: { rows: rendered(recs.slice(0, width), boundary) }
-      });
-    }
-  }
-  return out;
-}
-
 // ── F5: echo × delivery shape ──
 
-function echoShapeGrid(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [2, 3, 4]) {
-    const recs = Array.from({ length: n }, (_, i) => u(`es${i + 1}`, i + 1));
-    out.push({
-      group: 'optimistic-echo',
-      title: `echo shape: ${n} echoes then the whole journal live`,
-      why: 'Each journaled row reconciles exactly one echo in place.',
-      steps: [...recs.map((r) => echo(r.content)), ...recs.map(live)],
-      expect: { rows: rendered(recs) }
-    });
-    out.push({
-      group: 'optimistic-echo',
-      title: `echo shape: ${n} echoes, then the journal restated by a body`,
-      why: 'A body supersedes the echoes it covers; no ghost bubble remains.',
-      steps: [...recs.map((r) => echo(r.content)), snap(recs)],
-      expect: { rows: rendered(recs) }
-    });
-    out.push({
-      group: 'optimistic-echo',
-      title: `echo shape: ${n} echoes, then the journal delivered twice`,
-      why: 'A duplicated delivery still reconciles each echo exactly once.',
-      steps: [...recs.map((r) => echo(r.content)), ...recs.flatMap((r) => [live(r), live(r)])],
-      expect: { rows: rendered(recs) }
-    });
-  }
-  return out;
-}
-
 // ── F6: mixed surface × boundary × body width ──
-
-function mixedGrid(): Spec[] {
-  const out: Spec[] = [];
-  for (const mainCount of [2, 3]) {
-    for (const teamCount of [1, 2]) {
-      for (const boundary of [0, 2]) {
-        const mainRows = Array.from({ length: mainCount }, (_, i) => u(`mm${i * 2 + 1}`, i * 2 + 1));
-        const teamRows = Array.from({ length: teamCount }, (_, i) => t(`mmt${i * 2 + 2}`, i * 2 + 2));
-        const all = [...mainRows, ...teamRows].sort((x, y) => (x.seq ?? 0) - (y.seq ?? 0));
-        out.push({
-          group: 'teammate',
-          title: `mixed grid: ${mainCount} main + ${teamCount} teammate${boundary ? `, boundary ${boundary}` : ''}, body then replay`,
-          why: 'A body states the cut for both surfaces and the replay folds by seq.',
-          steps: [snap(all, boundary), ...all.map(live)],
-          expect: { rows: rendered(mainRows, boundary), teammateRows: rendered(teamRows, boundary) }
-        });
-      }
-    }
-  }
-  return out;
-}
 
 /** The grid catalogue, assembled in family order. */
 export const GRID_SPECS: Spec[] = [...stateShapeGrid(), ...surfaceShapeGrid()];

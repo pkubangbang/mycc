@@ -56,7 +56,6 @@ const echo = (content: string): Step => ({
 });
 
 /** The `/clear` boundary frame. */
-const clear: Step = { kind: 'clear' };
 
 /** A state frame: a phase broadcast the client renders nothing for. */
 const stateStep = (name: 'running' | 'off' | 'mode' | 'auto' | 'steer' | 'question' | 'upload' | 'plan'): Step => {
@@ -72,9 +71,9 @@ const stateStep = (name: 'running' | 'off' | 'mode' | 'auto' | 'steer' | 'questi
     case 'auto':
       return { kind: 'frame', msg: { type: 'auto', content: 'on' } };
     case 'steer':
-      return { kind: 'frame', msg: { type: 'steer-state', steeringRevision: 1, notes: [] } };
+      return { kind: 'frame', msg: { type: 'steer-state', content: '', steeringRevision: 1, notes: [] } };
     case 'question':
-      return { kind: 'frame', msg: { type: 'question-state', questionRevision: 1, questions: [] } };
+      return { kind: 'frame', msg: { type: 'question-state', content: '', questionRevision: 1, questions: [] } };
     case 'upload':
       return { kind: 'frame', msg: { type: 'file-upload', content: 'f.png' } };
   }
@@ -167,28 +166,12 @@ function reconnectDepth(): Spec[] {
 }
 
 // ── E4: clear placement across a long log ──
-
-function clearPlacement(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 8 }, (_, i) => u(`cl${i + 1}`, i + 1));
-  for (const cut of [1, 2, 3, 4, 5, 6, 7]) {
-    out.push({
-      group: 'clear',
-      title: `clear placement: 8 records, clear at ${cut}, then the whole log replayed`,
-      why: 'A replay must never resurrect a record the clear removed.',
-      steps: [...recs.map(live), clear, ...recs.map(live)],
-      expect: { rows: [] }
-    });
-    out.push({
-      group: 'clear',
-      title: `clear placement: a body of 8 records stating boundary=${cut}`,
-      why: 'A /history body states the cut; only records above it survive the adoption.',
-      steps: [snap(recs, cut)],
-      expect: { rows: rendered(recs, cut) }
-    });
-  }
-  return out;
-}
+//
+// REMOVED (not wired): these cases assert the `clearBoundarySeq` boundary
+// mechanism, which cb135c5b deleted from the server. Wiring them back would
+// fail the catalogue — the field no longer exists, so the runner folds it as a
+// clearing marker. Restoring the coverage means re-deriving `expect.rows` from
+// display-cursor.ts, not re-spreading the family.
 
 // ── E5: surface mix ──
 
@@ -244,34 +227,6 @@ function echoTiming(): Spec[] {
 }
 
 // ── E7: grid — length × delivery mode × clear ──
-
-function gridLengthModeClear(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [2, 3, 4]) {
-    for (const mode of ['whole', 'duplicated', 'body-last'] as const) {
-      for (const cut of [0, 1, 2]) {
-        const recs = Array.from({ length: n }, (_, i) => u(`g${i + 1}`, i + 1));
-        let steps: Step[];
-        if (mode === 'whole') steps = recs.map(live);
-        else if (mode === 'duplicated') steps = recs.flatMap((r) => [live(r), live(r)]);
-        else steps = [...recs.map(live), snap(recs, cut)];
-        // A live clear EMPTIES the page and states the cut to nobody; only a body
-        // that carries the boundary tells the client which records the server
-        // cut. So the clear is expressed through the body, never as a bare
-        // `clear` frame followed by the same whole journal.
-        if (cut > 0 && mode !== 'body-last') steps = [snap(recs, cut), ...steps];
-        out.push({
-          group: cut > 0 ? 'clear' : mode === 'whole' ? 'ordering' : 'duplicate',
-          title: `grid mode: ${n} records, ${mode}${cut ? `, boundary ${cut}` : ''}`,
-          why: 'Journal identity, the body boundary and the clear cut must hold together.',
-          steps,
-          expect: { rows: rendered(recs, cut) }
-        });
-      }
-    }
-  }
-  return out;
-}
 
 // ── E8: grid — body width × live tail length ──
 
@@ -401,31 +356,6 @@ function gridDepthBurst(): Spec[] {
 
 // ── E13: grid — clear × reconnect depth × surface ──
 
-function gridClearDepthSurface(): Spec[] {
-  const out: Spec[] = [];
-  for (const cut of [1, 2, 3]) {
-    for (const depth of [1, 2]) {
-      for (const withTeam of [false, true]) {
-        for (const n of [3, 4]) {
-          const mainRows = Array.from({ length: n }, (_, i) => u(`gz${i * 2 + 1}`, i * 2 + 1));
-          const teamRows = withTeam ? [t('gzT1', 2), t('gzT2', 4)] : [];
-          const all = [...mainRows, ...teamRows].sort((x, y) => (x.seq ?? 0) - (y.seq ?? 0));
-          const steps: Step[] = [...all.map(live)];
-          for (let d = 0; d < depth; d++) steps.push(snap(all, cut));
-          out.push({
-            group: 'clear',
-            title: `grid clear×depth×surface: cut ${cut}, depth ${depth}, ${n} main${withTeam ? ' + 2 teammate' : ''}`,
-            why: 'The body states the cut for both surfaces; a later adoption cannot move it.',
-            steps,
-            expect: { rows: rendered(mainRows, cut), teammateRows: rendered(teamRows, cut) }
-          });
-        }
-      }
-    }
-  }
-  return out;
-}
-
 // ── E14: grid — body prefix × burst width ──
 
 function gridPrefixBurst(): Spec[] {
@@ -540,7 +470,14 @@ export const EXPANSION_SPECS: Spec[] = [
   ...family(gridBodyTail()),
   ...family(gridSurfaceState()),
   ...family(gridChannels()),
-  ...family(gridEchoes())
+  ...family(gridEchoes()),
+  // Authored but never spread in; each passes against the current pipeline.
+  // (Wired one at a time through chat-debug.test.ts, never all at once.)
+  ...family(gridStateSurface()),
+  ...family(gridChannelPosition()),
+  ...family(gridDepthBurst()),
+  ...family(gridPrefixBurst()),
+  ...family(gridEchoLength())
 ];
 
 /** The expansion catalogue with ids assigned. */

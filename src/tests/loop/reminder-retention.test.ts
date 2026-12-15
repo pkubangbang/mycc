@@ -15,7 +15,7 @@ import type { MachineEnv } from '../../loop/state-machine.js';
 import type { Message } from '../../types.js';
 import { setSessionContext } from '../../config.js';
 import { buildPlanBasePrompt } from '../../loop/prompts/lead.js';
-import { buildOutputBehaviorSection, buildOutputBehaviorDigest, OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../../loop/prompts/common.js';
+import { buildOutputBehaviorDigest, OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../../loop/prompts/common.js';
 import { EXCLUDED_NOTE_CATEGORIES } from '../../session/restoration.js';
 import * as fs from 'fs';
 import * as path from 'path';

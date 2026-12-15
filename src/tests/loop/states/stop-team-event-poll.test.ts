@@ -103,7 +103,6 @@ import { autoState } from '../../../loop/auto-state.js';
 import { agentIO } from '../../../loop/agent-io.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
 import { SteeringManager } from '../../../loop/steering-manager.js';
-import { triologueStubModule } from './stop-test-helpers.js';
 import { createMockContext } from '../../test-utils/mock-context.js';
 
 describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {

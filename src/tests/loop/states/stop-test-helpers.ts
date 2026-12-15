@@ -19,16 +19,16 @@ import { vi } from 'vite-plus/test';
 
 /** The Triologue surface `handleStop` reaches for. All members are vi.fn(). */
 export class TriologueStub {
-  tool = vi.fn();
-  skipPendingTools = vi.fn();
-  note = vi.fn();
-  agent = vi.fn();
-  getLastRole = vi.fn(() => null);
-  getMessagesRaw = vi.fn(() => []);
-  getMessages = vi.fn(() => []);
-  setSystemPrompt = vi.fn();
+  tool: ReturnType<typeof vi.fn> = vi.fn();
+  skipPendingTools: ReturnType<typeof vi.fn> = vi.fn();
+  note: ReturnType<typeof vi.fn> = vi.fn();
+  agent: ReturnType<typeof vi.fn> = vi.fn();
+  getLastRole: ReturnType<typeof vi.fn> = vi.fn(() => null);
+  getMessagesRaw: ReturnType<typeof vi.fn> = vi.fn(() => []);
+  getMessages: ReturnType<typeof vi.fn> = vi.fn(() => []);
+  setSystemPrompt: ReturnType<typeof vi.fn> = vi.fn();
   /** STOP's `finally`: releases the journal piece held for chapter naming. */
-  flushPendingFinal = vi.fn();
+  flushPendingFinal: ReturnType<typeof vi.fn> = vi.fn();
 }
 
 /**

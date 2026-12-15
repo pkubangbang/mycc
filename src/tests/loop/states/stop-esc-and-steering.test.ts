@@ -94,7 +94,6 @@ import { SteeringManager } from '../../../loop/steering-manager.js';
 import { autoState } from '../../../loop/auto-state.js';
 import { Triologue } from '../../../loop/triologue.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
-import { triologueStubModule } from './stop-test-helpers.js';
 import { createMockContext } from '../../test-utils/mock-context.js';
 
 describe('handleStop — centralized neglection wrap-up', () => {

@@ -487,7 +487,7 @@ describe('submitted-text — the echo must match the PROJECTED row', () => {
     // collide instead of the echo re-appearing at the tail.
     const withToken = 'fix the flaky test #requestContinuation';
     const durable = { type: 'user' as const, content: withToken, seq: 3 };
-    const echo = { type: 'user' as const, content: withToken, optimistic: true };
+    const echo = { type: 'user' as const, content: withToken, optimistic: true, seq: 9 };
 
     // Both projections agree, and the key is the text with the declaration gone.
     expect(normalizeSubmittedText(durable.content)).toBe('fix the flaky test');
@@ -515,12 +515,12 @@ describe('submitted-text — the echo must match the PROJECTED row', () => {
   it('drops a pending echo when the /clear came AFTER it was typed', () => {
     // boundarySeq 40 was issued after the page had rendered up to seq 39, so the
     // echo belonged to the conversation the user cleared.
-    const echo = { type: 'user' as const, content: 'unsent', optimistic: true };
+    const echo = { type: 'user' as const, content: 'unsent', optimistic: true, seq: 38 };
     expect(reattachPendingEchoes([], [echo], 40, horizonOfEchoes([echo]))).toHaveLength(0);
   });
 
   it('keeps a pending echo typed AFTER the clear (the next turn must not vanish)', () => {
-    const echo = { type: 'user' as const, content: 'new send', optimistic: true };
+    const echo = { type: 'user' as const, content: 'new send', optimistic: true, seq: 41 };
     // The page had already rendered up to seq 41 when the echo was pushed, i.e.
     // after the clear at 40 — the new send belongs to the new conversation.
     expect(reattachPendingEchoes([], [echo], 40, 41)).toHaveLength(1);
@@ -533,9 +533,12 @@ describe('submitted-text — the echo must match the PROJECTED row', () => {
     // still holds S1's echo); S2 is the same text sent again and is still pending.
     // Text-equality alone would consume S2's echo with S1's durable row and the
     // second send would never appear (stop-integration-reviewer's P1).
-    const s1Echo = { type: 'user' as const, content: 'do the thing', optimistic: true, id: 1 };
-    const s2Echo = { type: 'user' as const, content: 'do the thing', optimistic: true, id: 2 };
-    const out = reattachPendingEchoes([{ type: 'user' as const, content: 'do the thing', seq: 5 }], [s1Echo, s2Echo]);
+    const s1Echo = { type: 'user' as const, content: 'do the thing', optimistic: true, id: 1, seq: 4 };
+    const s2Echo = { type: 'user' as const, content: 'do the thing', optimistic: true, id: 2, seq: 6 };
+    const out = reattachPendingEchoes(
+      [{ type: 'user' as const, content: 'do the thing', seq: 5, optimistic: false, id: 0 }],
+      [s1Echo, s2Echo]
+    );
     expect(out).toHaveLength(2);
     expect(out[1]).toBe(s2Echo);
   });

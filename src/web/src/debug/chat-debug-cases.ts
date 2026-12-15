@@ -69,7 +69,14 @@ export type DeliveryGroup =
   | 'cards'
   | 'teammate'
   | 'gate'
-  | 'steering';
+  | 'steering'
+  // Server-side transcript-shape cases (transcript-cases.ts): these are not
+  // delivery anomalies, they pin what the display projector derives from a
+  // journal record, so they keep their own group names.
+  | 'transcript-mixed'
+  | 'transcript-note'
+  | 'transcript-message'
+  | 'transcript-orphan';
 
 // ── Tiny row builders (content + identity only) ──
 
@@ -387,7 +394,7 @@ export const DEBUG_CASES: DebugCase[] = [
     group: 'state-frames',
     title: 'steer-state is a snapshot, not a bubble',
     why: 'Falling through to the chat branch rendered the whole queue as a message.',
-    steps: [{ kind: 'frame', msg: { type: 'steer-state', steeringRevision: 1, notes: [] } }],
+    steps: [{ kind: 'frame', msg: { type: 'steer-state', content: '', steeringRevision: 1, notes: [] } }],
     expect: { rows: [] }
   },
   {
@@ -395,7 +402,7 @@ export const DEBUG_CASES: DebugCase[] = [
     group: 'state-frames',
     title: 'question-state is a snapshot, not a bubble',
     why: 'Same contract as steer-state.',
-    steps: [{ kind: 'frame', msg: { type: 'question-state', questionRevision: 1, questions: [] } }],
+    steps: [{ kind: 'frame', msg: { type: 'question-state', content: '', questionRevision: 1, questions: [] } }],
     expect: { rows: [] }
   },
   {
@@ -426,8 +433,8 @@ export const DEBUG_CASES: DebugCase[] = [
     title: 'a nested (history-projected) card renders once',
     why: 'Two shapes arrive for one card; both must resolve to one row.',
     steps: [
-      { kind: 'frame', msg: { type: 'card', card: { cardId: 'n1', query: 'pick', kind: 'input' } } },
-      { kind: 'frame', msg: { type: 'card', card: { cardId: 'n1', query: 'pick', kind: 'input' } } }
+      { kind: 'frame', msg: { type: 'card', content: 'pick', card: { cardId: 'n1', query: 'pick', kind: 'input' } } },
+      { kind: 'frame', msg: { type: 'card', content: 'pick', card: { cardId: 'n1', query: 'pick', kind: 'input' } } }
     ],
     expect: { rows: ['pick'] }
   },

@@ -22,7 +22,6 @@ import type { DebugCase, DeliveryGroup, Expectation, Step } from './chat-debug-c
 const T0 = 1_700_000_000_000;
 
 const u = (content: string, seq: number): ChatMessage => ({ type: 'user', content, seq, timestamp: T0 + seq });
-const a = (content: string, seq: number): ChatMessage => ({ type: 'result', content, seq, timestamp: T0 + seq });
 const g = (content: string, seq: number): ChatMessage => ({ type: 'log', content, seq, timestamp: T0 + seq });
 const t = (content: string, seq: number): ChatMessage => ({
   type: 'log',
@@ -63,17 +62,6 @@ interface Spec {
 }
 
 /** A record at index i cycling user/result/log, so a case mixes content kinds. */
-function rec(i: number, prefix: string): ChatMessage {
-  const seq = i + 1;
-  switch (i % 3) {
-    case 0:
-      return u(`${prefix}${seq}`, seq);
-    case 1:
-      return a(`${prefix}${seq}`, seq);
-    default:
-      return g(`${prefix}${seq}`, seq);
-  }
-}
 
 // ── X1: one delivery channel per record (mixed channels in a single stream) ──
 
@@ -182,23 +170,6 @@ function teammateChannels(): Spec[] {
 }
 
 // ── X3: boundary sweep on a growing body ──
-
-function boundarySweep(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 7 }, (_, i) => u(`bs${i + 1}`, i + 1));
-  for (const width of [3, 4, 5, 6, 7]) {
-    for (const boundary of [0, 1, 2, 3, 4, 5]) {
-      out.push({
-        group: boundary > 0 ? 'clear' : 'snapshot',
-        title: `boundary sweep: body[1..${width}]${boundary ? ` stating boundary ${boundary}` : ''}`,
-        why: 'A body cuts at its stated boundary; the rest of its own range renders once.',
-        steps: [snap(recs.slice(0, width), boundary)],
-        expect: { rows: rendered(recs.slice(0, width), boundary) }
-      });
-    }
-  }
-  return out;
-}
 
 // ── X4: replay of a subset after a clear ──
 

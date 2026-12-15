@@ -105,26 +105,6 @@ function stagedBursts(): Spec[] {
 
 // ── H2: staged clears — two cuts applied in sequence ──
 
-function stagedClear(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 6 }, (_, i) => u(`sc${i + 1}`, i + 1));
-  for (const first of [1, 2, 3]) {
-    for (const second of [4, 5, 6]) {
-      out.push({
-        group: 'clear',
-        title: `staged clear: render 6, cut at ${first}, replay, cut at ${second}`,
-        // A LIVE clear empties the page and raises the epoch; the body that
-        // follows is authoritative on its own terms, so the records above the
-        // body's boundary come back and the replayed pre-clear frames stay gone.
-        why: 'The body that follows a clear states which records the server kept; only rows above ITS boundary render.',
-        steps: [...recs.map(live), clear, snap(recs, first), ...recs.map(live), clear, snap(recs, second)],
-        expect: { rows: rendered(recs, second) }
-      });
-    }
-  }
-  return out;
-}
-
 // ── H3: alternating surfaces ──
 
 function alternatingSurfaces(): Spec[] {
@@ -176,23 +156,6 @@ function echoClear(): Spec[] {
 }
 
 // ── H5: boundary frontier — a body stating a cut above its own records ──
-
-function boundaryFrontier(): Spec[] {
-  const out: Spec[] = [];
-  const recs = Array.from({ length: 6 }, (_, i) => u(`bf${i + 1}`, i + 1));
-  for (const width of [1, 2, 3, 4]) {
-    for (const boundary of [3, 4, 5, 6]) {
-      out.push({
-        group: 'clear',
-        title: `boundary frontier: body[1..${width}] stating boundary ${boundary}`,
-        why: 'A body whose boundary lies at or above its own records renders nothing — the cut covers them all.',
-        steps: [snap(recs.slice(0, width), boundary)],
-        expect: { rows: rendered(recs.slice(0, width), boundary) }
-      });
-    }
-  }
-  return out;
-}
 
 // ── H6: prompt frontier — a prompt line around a replay ──
 

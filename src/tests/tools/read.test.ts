@@ -2,7 +2,7 @@
  * read.test.ts - Tests for the read tool
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vite-plus/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { readTool } from '../../tools/read.js';
@@ -387,7 +387,7 @@ describe('readTool', () => {
 
     // The 4th argument is the greyed detail after the tool tag:
     //   [read] big.txt (text) from line 1001
-    const readCall = brief.mock.calls.find((c) => c[1] === 'read' && String(c[2]).includes('big.txt'));
+    const readCall = brief.mock.calls.find((c: unknown[]) => c[1] === 'read' && String(c[2]).includes('big.txt'));
     expect(readCall).toBeDefined();
     expect(readCall![2]).toBe('big.txt (text)');
     expect(readCall![3]).toBe('from line 1001');
@@ -400,7 +400,7 @@ describe('readTool', () => {
 
     await runTool(readTool, ctx, { path: 'small.txt' }, testSignal);
 
-    const readCall = brief.mock.calls.find((c) => c[1] === 'read' && String(c[2]).includes('small.txt'));
+    const readCall = brief.mock.calls.find((c: unknown[]) => c[1] === 'read' && String(c[2]).includes('small.txt'));
     expect(readCall).toBeDefined();
     expect(readCall![2]).toBe('small.txt (text)');
     expect(readCall![3]).toBeUndefined();

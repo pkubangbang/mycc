@@ -269,7 +269,10 @@ describe('HOOK-stage plan-mode scope reflection', () => {
     // Nothing is answered here — the TOOL stage executes the batch. HOOK only
     // registers the turn (assistant + its calls), exactly as the normal path.
     expect(triologue.getMessages().map((m) => m.role)).toEqual(['assistant']);
-    expect(triologue.getMessages()[0].tool_calls?.map((c) => c.id)).toEqual([readCall.id, briefCall.id]);
+    expect(triologue.getMessages()[0].tool_calls?.map((c) => (c as unknown as { id?: string }).id)).toEqual([
+      (readCall as unknown as { id?: string }).id,
+      (briefCall as unknown as { id?: string }).id
+    ]);
   });
 
   it('PLAN mode: a failing fork falls through — a reflection never fails a brief', async () => {

@@ -174,24 +174,6 @@ function stateFrames(): Spec[] {
 
 // ── Y3: the same log re-read as a body at a later boundary ──
 
-function bodyReread(): Spec[] {
-  const out: Spec[] = [];
-  for (const n of [4, 5, 6]) {
-    const recs = Array.from({ length: n }, (_, i) => g(`br${i + 1}`, i + 1));
-    for (const second of [0, 2]) {
-      out.push(
-        spec(
-          'snapshot',
-          `body re-read: ${n} records, boundary ${second} on the second read`,
-          'A second body read re-states the log; the later boundary cuts the range it declares.',
-          [snap(recs.slice(0, n - 1)), snap(recs, second)]
-        )
-      );
-    }
-  }
-  return out;
-}
-
 // ── Y4: teammate rows across a clear ──
 
 function teammateClear(): Spec[] {
