@@ -79,9 +79,23 @@ function induceWriteFailure(logPath: string): { unsupported: string } | null {
 describe('installVerboseLog — failure latch (no sync write spin)', () => {
   let tmpDir: string;
   let logPath: string;
+  /** Temp dirs created by the CURRENT test, asserted gone by afterEach. */
+  let created: string[] = [];
+
+  /**
+   * `mkdtempSync` under the OS temp dir, recorded so `afterEach` can prove the
+   * run leaves nothing behind. A leaked `mycc-verbose-*` dir is invisible until
+   * the temp filesystem fills up, so the leak is asserted rather than trusted.
+   */
+  function makeTempDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-verbose-'));
+    created.push(dir);
+    return dir;
+  }
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mycc-verbose-'));
+    created = [];
+    tmpDir = makeTempDir();
     fs.mkdirSync(path.join(tmpDir, '.mycc'), { recursive: true });
     logPath = path.join(tmpDir, '.mycc', `verbose-lead-${FIXED_TS}.log`);
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -91,11 +105,15 @@ describe('installVerboseLog — failure latch (no sync write spin)', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      /* best-effort cleanup */
+    for (const dir of created) {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
+    // Prove the cleanup above worked: a leftover temp dir is a silent slow
+    // leak on a long-lived machine, so it fails here instead of months later.
+    for (const dir of created) {
+      expect(fs.existsSync(dir)).toBe(false);
+    }
+    created = [];
   });
 
   it('latches on the first failed write and never retries (no sync spin)', async (ctx) => {
@@ -146,6 +164,17 @@ describe('installVerboseLog — failure latch (no sync write spin)', () => {
 
     const forwarded = realWrite.mock.calls.some((call) => String(call[0]).includes('must still reach the terminal'));
     expect(forwarded).toBe(true);
+  });
+
+  it('leaves no temp directory behind on the temp filesystem', () => {
+    // The fixture is created here rather than in this case's setup so the
+    // assertion below covers a dir the test itself owns.
+    const mine = makeTempDir();
+    expect(fs.existsSync(mine)).toBe(true);
+    // afterEach removes it and asserts it is gone; this case pins the contract
+    // that every temp dir the suite creates is registered (`makeTempDir`),
+    // because an unregistered one is exactly what would leak.
+    expect(created).toContain(mine);
   });
 
   it('does write to a healthy log (guards against a false-positive latch)', async () => {
