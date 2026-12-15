@@ -148,7 +148,12 @@ import { handleCollect } from '../../../loop/states/collect.js';
 import { reconcileServeStateAfterClear } from '../../../loop/states/collect.js';
 import { AgentState } from '../../../loop/state-machine.js';
 import { Triologue } from '../../../loop/triologue.js';
-import { getSteeringManager } from '../../../loop/steering-manager.js';
+import {
+  SteeringManager,
+  getSteeringManager,
+  setSteeringManager,
+  __resetSteeringManagerForTests
+} from '../../../loop/steering-manager.js';
 import { skillSuggester, beginFreshSession } from '../../../loop/states/collect-skill.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
 import { createMockContext } from '../../test-utils/mock-context.js';
@@ -172,6 +177,8 @@ function setExtractionResult(result: KeywordExtractionResult): void {
 
 describe('handleCollect — composite keyword extraction (integration)', () => {
   let triologue: Triologue;
+  /** The queue under test — handed to the env AND registered in the holder. */
+  let steering: SteeringManager;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -194,7 +201,9 @@ describe('handleCollect — composite keyword extraction (integration)', () => {
     resetServeReport();
     // Steering notes now live in the REAL manager singleton — wipe it so a
     // prior test's seeded note cannot leak into the next.
-    getSteeringManager().clear();
+    steering = new SteeringManager();
+    __resetSteeringManagerForTests();
+    setSteeringManager(steering);
     // Reset the skill-discovery singleton's throttle state so prior tests'
     // query cursor / cooldown never leak into this one.
     skillSuggester.reset();
@@ -217,7 +226,11 @@ describe('handleCollect — composite keyword extraction (integration)', () => {
       } as never,
       skill: { listSkills: vi.fn(() => []) } as never
     });
-    const env = createMockMachineEnv({ triologue });
+    // The queue is owned by the state machine: hand the env (and the holder,
+    // for the serve-side observers) the SAME manager the cases seed.
+    __resetSteeringManagerForTests();
+    setSteeringManager(steering);
+    const env = createMockMachineEnv({ triologue, steering });
     env.ctx = ctx;
     // Passthrough escAware: run the operation with a real AbortController.
     env.ctx.core.escAware = vi.fn(async (operation: (ac: AbortController) => Promise<unknown>) => {

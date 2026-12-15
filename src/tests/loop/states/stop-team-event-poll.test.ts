@@ -102,6 +102,7 @@ import { Triologue } from '../../../loop/triologue.js';
 import { autoState } from '../../../loop/auto-state.js';
 import { agentIO } from '../../../loop/agent-io.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { SteeringManager } from '../../../loop/steering-manager.js';
 import { triologueStubModule } from './stop-test-helpers.js';
 import { createMockContext } from '../../test-utils/mock-context.js';
 
@@ -240,6 +241,28 @@ describe('handleStop — normal-mode teammate wait via awaitTeammates', () => {
 
     const result = await handleStop(env, createTurnVars(), createChatData());
     expect(result).toBe(AgentState.COLLECT);
+  });
+
+  it('routes holding → COLLECT when a steering note is queued behind the hold', async () => {
+    // A steer arriving while a teammate holds must not sit behind the prompt:
+    // COLLECT drains it, then the next STOP sees 'holding' alone and gives the
+    // turn back, so the extra round is bounded at one.
+    const ctx = createMockContext({
+      team: {
+        listTeammates: vi.fn(() => [{ name: 'dev1', status: 'holding' }]) as never,
+        awaitTeammates: vi.fn(async () => 'holding' as const) as never
+      },
+      mail: { hasNewMails: vi.fn(() => false) } as never
+    });
+    const steering = new SteeringManager();
+    steering.addNote('steer while holding');
+    const env = createMockMachineEnv({ triologue, steering });
+    env.ctx = ctx;
+
+    const result = await handleStop(env, createTurnVars(), createChatData());
+
+    expect(result).toBe(AgentState.COLLECT);
+    expect(env.sequence.markPromptBoundary).not.toHaveBeenCalled();
   });
 
   // ── reason routing: all done → PROMPT ──

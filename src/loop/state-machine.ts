@@ -29,11 +29,11 @@ import type { Sequence } from '../hook/sequence.js';
 import type { HookExecutor, AugmentedToolCall, ProcessToolCallsResult } from '../hook/hook-executor.js';
 import type { InputProvider } from './input-provider.js';
 import type { RequestEmbeddingTracker } from './request-embedding.js';
+import { SteeringManager, setSteeringManager } from './steering-manager.js';
 import { displayLetterBox } from '../utils/letter-box.js';
 import { loopEvents } from './loop-events.js';
 import { agentIO } from './agent-io.js';
 import { skillSuggester } from './states/collect-skill.js';
-import { hintRound } from './hint-round.js';
 
 // ============================================================================
 // States
@@ -76,6 +76,15 @@ export interface MachineEnv {
   requestEmbeddingTracker: RequestEmbeddingTracker;
   /** Countdown to the next worktree cleanup nudge (0 = no worktrees present) */
   nextWtNudge: number;
+  /**
+   * The process's steering queue — the WebUI's mid-task notes.
+   *
+   * Owned HERE (the composition root constructs it and publishes the same
+   * instance through `setSteeringManager()` for the serve layer, which is the
+   * only writer), so the loop's readers reach it through the state machine's
+   * own data model instead of a module-level singleton.
+   */
+  steering: SteeringManager;
 }
 
 /** Turn lifetime — fresh when entering PROMPT from STOP/startup, persists across COLLECT→LLM→HOOK iterations */
@@ -191,8 +200,22 @@ export class AgentStateMachine {
     inputProvider: InputProvider,
     sessionFilePath: string,
     handlers: Record<AgentState, StateHandler>,
-    requestEmbeddingTracker: RequestEmbeddingTracker
+    requestEmbeddingTracker: RequestEmbeddingTracker,
+    steering: SteeringManager = new SteeringManager()
   ) {
+    // The composition root owns the ONE steering queue of this process. The
+    // serve layer (the only writer) reaches it through getSteeringManager(),
+    // so registration returns the EFFECTIVE owner and the env adopts THAT.
+    //
+    // Registration is a side effect of construction, and the hub binds its
+    // observer to the holder: if a second machine re-pointed the holder, the
+    // browser would write a queue no live loop drains. The first registration
+    // therefore wins, and a second machine runs on the first machine's queue
+    // instead of an orphan of its own.
+    const steeringOwner = setSteeringManager(steering);
+    if (steeringOwner !== steering) {
+      agentIO.verbose('steering', "a second AgentStateMachine adopted the first machine's steering queue");
+    }
     this.env = {
       triologue,
       ctx,
@@ -205,16 +228,9 @@ export class AgentStateMachine {
       pendingSlashQuery: null,
       crossroadOccurred: false,
       requestEmbeddingTracker,
-      nextWtNudge: 0
+      nextWtNudge: 0,
+      steering: steeringOwner
     };
-    // Bind the hint-round singleton to the live env for the main process.
-    // Children never run a hint round (they mail the lead), so they stay
-    // unbound — HintRound.run() then returns 'continue' via its null guard.
-    if (scope === 'main') {
-      hintRound.init(this.env);
-    } else {
-      hintRound.reset();
-    }
     this.handlers = handlers;
   }
 

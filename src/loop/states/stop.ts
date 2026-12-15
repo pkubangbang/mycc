@@ -30,7 +30,6 @@ import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { checkPreventStop } from './stop-prevent-stop.js';
 import { nameChapterIfDeclared } from './stop-conclusion.js';
-import { getSteeringManager } from '../steering-manager.js';
 
 /**
  * STOP reads the environment and the CHAT DATA (the pass's final assistant
@@ -276,7 +275,7 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
         // stays bounded at one extra round.
         if (
           ctx.mail.hasNewMails() ||
-          getSteeringManager().isNonEmpty() ||
+          env.steering.isNonEmpty() ||
           ctx.team.listTeammates().some((t) => t.status === 'failed')
         ) {
           return AgentState.COLLECT;

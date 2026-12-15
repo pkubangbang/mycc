@@ -75,7 +75,12 @@ import { AgentState } from '../../../loop/state-machine.js';
 import { agentIO } from '../../../loop/agent-io.js';
 import { getServeHub } from '../../../serve/serve-registry.js';
 import { getSteeringManager } from '../../../loop/steering-manager.js';
+import { TeamManager } from '../../../context/parent/team.js';
+import { setSessionContext, getSessionDir } from '../../../config.js';
+import * as fs from 'fs';
+import { MailBox } from '../../../context/shared/mail.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
+import { createMockContext } from '../../test-utils/mock-context.js';
 
 describe('AWAIT re-entry on a lingering steering note (post-停止 tight loop)', () => {
   let hub: {
@@ -100,7 +105,16 @@ describe('AWAIT re-entry on a lingering steering note (post-停止 tight loop)',
     // never drained after 停止).
     getSteeringManager().addNote('stale note');
 
+    // The REAL TeamManager owns the steering predicate (team.ts), so deleting
+    // it there — not merely stubbing a copy of it here — is what this case
+    // detects. It polls once and returns immediately: no teammates exist.
+    setSessionContext('await-steering-reentry');
+    fs.mkdirSync(getSessionDir('await-steering-reentry'), { recursive: true });
+    const team = new TeamManager({ mail: new MailBox('lead') } as never, '/tmp/await-steering-session.json');
+    const awaitTeammates = vi.spyOn(team, 'awaitTeammates');
+    const ctx = createMockContext({ team: { awaitTeammates: team.awaitTeammates.bind(team) } as never });
     const env = createMockMachineEnv({ triologue: {} as never });
+    env.ctx = ctx;
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -113,6 +127,7 @@ describe('AWAIT re-entry on a lingering steering note (post-停止 tight loop)',
 
     // AWAIT returns COLLECT immediately (re-wake on the stale note) — this is
     // the tight-loop trigger: COLLECT → hint round → (no drain) → AWAIT → ...
+    expect(awaitTeammates).toHaveBeenCalled();
     expect(result).toBe(AgentState.COLLECT);
   });
 

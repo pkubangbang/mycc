@@ -16,6 +16,7 @@ import { describe, it, expect } from 'vite-plus/test';
 import {
   SteeringManager,
   getSteeringManager,
+  setSteeringManager,
   resolveSteeringQueue,
   joinSteeringNotes,
   type SteeringNote
@@ -170,8 +171,11 @@ describe('SteeringManager', () => {
     expect(b.id).toBe(2); // ids never reset — frontend dedupe/targeting stays safe
   });
 
-  it('getSteeringManager returns the same process-wide singleton', () => {
-    expect(getSteeringManager()).toBe(getSteeringManager());
+  it('getSteeringManager returns the registered owner instance', () => {
+    const owner = new SteeringManager();
+    setSteeringManager(owner);
+    expect(getSteeringManager()).toBe(owner);
+    expect(getSteeringManager()).toBe(owner);
   });
 
   describe('takeForDelivery — decision matrix (plain booleans, no stubs)', () => {

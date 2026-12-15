@@ -43,7 +43,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vite-plus/test';
 import { ServeHub } from '../../serve/serve-hub.js';
 import { isWebUiUp, setWebUiUp } from '../../loop/loop-events.js';
-import { getSteeringManager } from '../../loop/steering-manager.js';
+import {
+  SteeringManager,
+  getSteeringManager,
+  setSteeringManager,
+  __resetSteeringManagerForTests
+} from '../../loop/steering-manager.js';
 import type { SteeringDeliveredInput } from '../../serve/serve-types.js';
 
 /** The hub's private plumbing seams the lifecycle machine invokes. */
@@ -107,6 +112,10 @@ describe('restartServe() keeps isWebUiUp() true throughout the recycle (P2 #3)',
 
   beforeEach(() => {
     hub = new ServeHub();
+    // These cases read the queue through the holder, so register a manager the
+    // way the composition root does (AgentStateMachine's constructor).
+    __resetSteeringManagerForTests();
+    setSteeringManager(new SteeringManager());
   });
 
   afterEach(() => {

@@ -28,7 +28,6 @@ import { openMultilineEditor } from '../../utils/multiline-input.js';
 import { resolveHeadlessFirstQuery } from '../../session/index.js';
 import { setSlashQuery } from './slash.js';
 import { evaluateWrapUp, clearWrapUp } from '../wrap-up-state.js';
-import { getSteeringManager } from '../steering-manager.js';
 import { getQuestionCenter } from '../question-center.js';
 import { isDebugAutofly } from '../../config.js';
 import { forkChat } from '../../engine/chat-provider.js';
@@ -367,7 +366,7 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
       // `true` would suppress a genuinely typed next query's bubble.
       p0Delivered = false;
       p0DeliveryJournaled = false;
-      const steeringMarks = getSteeringManager().takeDelivered();
+      const steeringMarks = env.steering.takeDelivered();
       // Recognise a delivery only when the text the bridge handed over is
       // exactly what arrived: the synthesis below can rewrite `query`, and a
       // rewritten query must not be mistaken for a typed one later.
@@ -513,9 +512,7 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
   // to the WebUI by the manager's onChange observer, so this state never
   // broadcasts steering itself.
   if (query !== null) {
-    const staleNotes = getSteeringManager()
-      .drainNotes()
-      .map((note) => note.text);
+    const staleNotes = env.steering.drainNotes().map((note) => note.text);
     if (staleNotes.length > 0) {
       // The drain already emitted its (now empty) snapshot before the await,
       // so the UI clears for exactly this drained set. Notes arriving during

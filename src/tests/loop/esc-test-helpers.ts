@@ -18,6 +18,7 @@ import type { HookExecutor, AugmentedToolCall, ProcessToolCallsResult } from '..
 import type { InputProvider } from '../../loop/input-provider.js';
 import type { RequestEmbeddingTracker } from '../../loop/request-embedding.js';
 import type { Triologue } from '../../loop/triologue.js';
+import { SteeringManager } from '../../loop/steering-manager.js';
 
 // ============================================================================
 // Data factories
@@ -150,6 +151,8 @@ export interface MockMachineEnvOptions {
   inputProvider?: Partial<InputProvider>;
   requestEmbeddingTracker?: Partial<RequestEmbeddingTracker>;
   sessionFilePath?: string;
+  /** Inject the steering queue under test; defaults to a fresh empty manager. */
+  steering?: SteeringManager;
 }
 
 /**
@@ -229,6 +232,7 @@ export function createMockMachineEnv(options: MockMachineEnvOptions): MachineEnv
       clear: vi.fn(),
       ...options.requestEmbeddingTracker
     } as unknown as RequestEmbeddingTracker,
-    nextWtNudge: 0
+    nextWtNudge: 0,
+    steering: options.steering ?? new SteeringManager()
   };
 }

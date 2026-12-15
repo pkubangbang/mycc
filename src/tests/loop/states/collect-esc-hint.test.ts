@@ -2,7 +2,7 @@
  * collect-esc-hint.test.ts — handleCollect: ESC during hint generation.
  *
  * Code path under test (loop/hint-round.ts HintRound.run, invoked from collect.ts):
- *   const hintSignal = await hintRound.run(turn);
+ *   const hint = await hintRound.run(env, turn);
  *     → if (confusion >= 10 && messageCount >= 6) {
  *         ctx.core.brief('info', 'loop', 'Generating hint...');
  *         const result = await ctx.core.escAware(
@@ -14,17 +14,17 @@
  *
  * The hint round no longer routes through the Triologue facade
  * (Triologue.generateHintRound() is deleted). The feature is now the
- * HintRound singleton in loop/hint-round.ts. This test therefore
+ * HintRound participant in loop/hint-round.ts. This test therefore
  * mocks `loop/hint-round.js` so `hintRound.run` is the seam
- * that decides 'failed' / success. The hint round NEVER signals compaction —
- * there is no 'compact' outcome (compaction is owned by token-based
- * auto-compact and the hook-driven deferredCompact path).
+ * that decides 'stop' / 'inject' / 'continue'. The hint round NEVER signals
+ * compaction — there is no 'compact' outcome (compaction is owned by
+ * token-based auto-compact and the hook-driven deferredCompact path).
  *
  * Strategy: Mock escAware to call cleanup (returns 'aborted') to simulate ESC,
  * and stub triologue.getMessagesRaw() to return enough messages (>= 6) plus
  * ctx.core.getConfusionIndex() to return >= 10 to enter the hint block.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
+import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 
 // --- Mocks (paths relative to this test file: src/tests/loop/states/) --------
 
@@ -62,15 +62,13 @@ vi.mock('../../../context/worktree-store.js', () => ({
   listWorktrees: vi.fn(async () => [])
 }));
 
-// HintRound singleton seam: hint-round.ts owns the WHOLE feature (gate +
-// mechanism) as a process-wide singleton, so we mock `run` — it is the seam
-// that decides 'stop' / success / 'failed'. `hintRun` is hoisted so the
-// vi.mock factory (also hoisted) can reference it.
+// HintRound seam: hint-round.ts owns the WHOLE feature (gate + mechanism) as a
+// stateless participant, so we mock `run` — it is the seam that decides
+// 'stop' / 'inject' / 'continue'. `hintRun` is hoisted so the vi.mock factory
+// (also hoisted) can reference it.
 const { hintRun } = vi.hoisted(() => ({ hintRun: vi.fn() }));
 vi.mock('../../../loop/hint-round.js', () => ({
   hintRound: {
-    init: vi.fn(),
-    reset: vi.fn(),
     run: hintRun
   }
 }));
@@ -102,7 +100,6 @@ import { agentIO } from '../../../loop/agent-io.js';
 import { Triologue } from '../../../loop/triologue.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
 import { createMockContext } from '../../test-utils/mock-context.js';
-import { hintRound } from '../../../loop/hint-round.js';
 
 describe('handleCollect — ESC during hint generation', () => {
   let triologue: Triologue;
@@ -111,21 +108,11 @@ describe('handleCollect — ESC during hint generation', () => {
     vi.clearAllMocks();
     agentIO.setNeglectedMode(false);
     // Default: the hint round is a no-op that reports 'continue'. The
-    // singleton now owns the gate AND the confusion reset, so this test only
-    // asserts how handleCollect reacts to the returned HintSignal.
+    // participant owns the gate AND the confusion reset, so this test only
+    // asserts how handleCollect reacts to the returned HintOutcome.
     hintRun.mockReset();
-    hintRun.mockResolvedValue('continue' as never);
+    hintRun.mockResolvedValue({ kind: 'continue' } as never);
     triologue = new Triologue();
-    // Pre-bind the singleton to a placeholder env so collect.ts reaches the
-    // mocked `run` even in tests that never swap env.ctx (each test re-inits
-    // with its own env when it needs a specific ctx).
-    hintRound.init(createMockMachineEnv({ triologue }));
-  });
-
-  afterEach(() => {
-    // The env the mocked singleton received is captured for the duration of
-    // one test; release it so nothing leaks into the next one.
-    hintRound.reset();
   });
 
   // Helper: enough messages (>= MIN_MESSAGES_FOR_HINT=6) + high confusion (>= 10)
@@ -141,11 +128,10 @@ describe('handleCollect — ESC during hint generation', () => {
     });
     const env = createMockMachineEnv({ triologue });
     env.ctx = ctx;
-    // ESC during hint generation surfaces from the singleton as 'stop'; the
+    // ESC during hint generation surfaces from the participant as 'stop'; the
     // handler's only contract is to translate that into AgentState.STOP.
-    hintRun.mockResolvedValue('stop' as never);
+    hintRun.mockResolvedValue({ kind: 'stop' } as never);
 
-    hintRound.init(env);
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -197,24 +183,23 @@ describe('handleCollect — ESC during hint generation', () => {
       return await operation(new AbortController());
     }) as never;
 
-    hintRound.init(env);
     const turn = createTurnVars();
     const chat = createChatData();
 
     const result = await handleCollect(env, turn, chat);
 
     expect(result).toBe(AgentState.LLM);
-    // The gate + the confusion reset now live INSIDE the singleton, so this
+    // The gate + the confusion reset now live INSIDE the participant, so this
     // handler test asserts only the wiring: the round ran once with the live
-    // turn, and a 'continue' signal lets the pass proceed to LLM.
+    // env + turn, and a 'continue' outcome lets the pass proceed to LLM.
     expect(hintRun).toHaveBeenCalledTimes(1);
-    expect(hintRun).toHaveBeenCalledWith(turn);
+    expect(hintRun).toHaveBeenCalledWith(env);
     expect(resetFn).not.toHaveBeenCalled();
   });
 
-  it('should still run the singleton (which owns the gate) when confusion is low', async () => {
+  it('should still run the participant (which owns the gate) when confusion is low', async () => {
     // OWNERSHIP: the confusion gate now lives INSIDE hintRound.run, so the
-    // handler no longer short-circuits. What it must do is CALL the singleton
+    // handler no longer short-circuits. What it must do is CALL the participant
     // exactly once and let its 'continue' verdict proceed to LLM.
     vi.mocked(triologue.getMessagesRaw).mockReturnValue(makeMessages(8));
     const ctx = createMockContext({
@@ -240,12 +225,13 @@ describe('handleCollect — ESC during hint generation', () => {
     expect(triologue.blankNotesByTopic).toHaveBeenCalledWith('todo', 0);
   });
 
-  describe('hint-round failure (result === "failed")', () => {
-    // Helper to build an env wired for the 'failed' branch: enough messages,
-    // high confusion, escAware runs the operation and returns 'failed'.
+  describe('hint-round failure (kind === "continue" after a failed analysis)', () => {
+    // Helper to build an env wired for the failed branch: enough messages,
+    // high confusion, and a participant that reports 'continue' WITHOUT an
+    // injected note (exactly what a bounded malformed-output failure yields).
     function makeFailedEnv() {
       vi.mocked(triologue.getMessagesRaw).mockReturnValue(makeMessages(8));
-      hintRun.mockResolvedValue('failed' as never);
+      hintRun.mockResolvedValue({ kind: 'continue' } as never);
       const ctx = createMockContext({
         core: {
           getConfusionIndex: vi.fn(() => 12),
@@ -316,5 +302,55 @@ describe('handleCollect — ESC during hint generation', () => {
     expect(String(mailCalls[0][1])).toContain('STILL UNREAD');
     expect(collectMails).not.toHaveBeenCalled();
     expect(peekMails).toHaveBeenCalled();
+  });
+
+  // ---------------------------------------------------------------------------
+  // the landing contract: COLLECT is the only place that posts the [HINT] note
+  // ---------------------------------------------------------------------------
+
+  it('posts an injected hint as a HINT note and proceeds to LLM', async () => {
+    hintRun.mockResolvedValue({ kind: 'inject', note: '**Blocker:** stuck on the parser' } as never);
+    const env = createMockMachineEnv({ triologue });
+    const turn = createTurnVars();
+    const chat = createChatData();
+
+    const result = await handleCollect(env, turn, chat);
+
+    // The participant reports the text; the STATE MACHINE writes it. Both the
+    // category and the body matter: collect-skill matches prior hints by the
+    // '[hint]' prefix, so a renamed category would silently kill that dedup.
+    expect(vi.mocked(triologue.note)).toHaveBeenCalledWith('HINT', '**Blocker:** stuck on the parser');
+    // Exactly once: a duplicate post would double the hint in the transcript.
+    const hintPosts = vi
+      .mocked(triologue.note)
+      .mock.calls.filter((c) => c[0] === 'HINT');
+    expect(hintPosts).toHaveLength(1);
+    expect(result).toBe(AgentState.LLM);
+  });
+
+  it('does not touch the triologue when the round reports no hint', async () => {
+    const env = createMockMachineEnv({ triologue });
+    const turn = createTurnVars();
+    const chat = createChatData();
+
+    await handleCollect(env, turn, chat);
+
+    const hintCalls = vi.mocked(triologue.note).mock.calls.filter((c) => c[0] === 'HINT');
+    expect(hintCalls).toHaveLength(0);
+  });
+
+  it('never runs the hint round in a child process (children mail the lead)', async () => {
+    const env = createMockMachineEnv({ triologue, scope: 'child' });
+    env.ctx = createMockContext({
+      core: { getConfusionIndex: vi.fn(() => 30), brief: vi.fn() } as never
+    });
+    const turn = createTurnVars();
+    const chat = createChatData();
+
+    await handleCollect(env, turn, chat);
+
+    // The scope gate lives at the call site since the participant became
+    // stateless — this assertion is what keeps it there.
+    expect(hintRun).not.toHaveBeenCalled();
   });
 });

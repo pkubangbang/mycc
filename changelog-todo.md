@@ -50,6 +50,13 @@ When updating the changelog, use the following procedure:
 ### Maintenance
 - **Release**: bump version to `0.11.15` (patch) in `package.json`.
 
+## 2026-12-15
+### Refactoring
+- **Loop-hint**: `HintRound` is a stateless participant — `run(env)` takes the live `MachineEnv` as an argument and returns a `HintOutcome` (`continue` / `inject` / `stop`, carrying the rendered note and its `focusOn`); the `[HINT]` note is landed by COLLECT, which then records `turn.lastHintFocus` and clears the confusion signal — so the participant never writes the conversation (it does post briefs). The `init(env)` / `reset()` binding pair and the held-`env` field are gone, along with their `HintSignal` string vocabulary.
+- **Loop-steering**: the steering queue is owned by the composition root — `MachineEnv.steering`, constructed once by `AgentStateMachine` and exposed to the serve layer through `setSteeringManager()`, which returns the effective owner (a second registrant is refused and adopts the first queue). Before any registration `getSteeringManager()` returns one shared empty manager — never a new writer. Loop states read `env.steering`.
+### Tests
+- **Loop-tests**: hint-round, collect-esc-hint, steering-manager, the stop/prompt steering suites and the serve history/teardown suites seed a `SteeringManager` per case and hand it to the env (and, where the hub reads it, register it) instead of resetting a process-wide singleton.
+
 # Todo
 
 > Todo - Or never?

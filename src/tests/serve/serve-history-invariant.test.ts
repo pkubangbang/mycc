@@ -24,7 +24,11 @@ import * as path from 'path';
 import { Triologue } from '../../loop/triologue.js';
 import { ServeHub } from '../../serve/serve-hub.js';
 import { JsonlTranscriptWriter, collateMessages, readTranscript } from '../../loop/triologue/transcript.js';
-import { getSteeringManager } from '../../loop/steering-manager.js';
+import {
+  SteeringManager,
+  setSteeringManager,
+  __resetSteeringManagerForTests
+} from '../../loop/steering-manager.js';
 import { projectDisplayRecords, readTranscriptRecords } from '../../serve/serve-history.js';
 import type { Message } from '../../types.js';
 
@@ -34,13 +38,17 @@ describe('PR #26 invariant: real submissions → one bubble each; no note render
   let writer: JsonlTranscriptWriter;
   let triologue: Triologue;
   let hub: ServeHub;
+  /** The queue this case registered — the one the hub and every assertion share. */
+  let steering: SteeringManager;
   const unsubscribers: Array<() => void> = [];
 
   beforeEach(() => {
-    // The steering manager is a PROCESS-WIDE singleton shared with every other
-    // suite in this worker: a queue or delivery mark left behind by a previous
-    // test would be read here (and vice versa). Reset it before each case.
-    getSteeringManager().clear('test-reset');
+    // The manager is owned by the composition root; a test suite stands in for
+    // it, so register a FRESH queue per case — a queue or delivery mark left
+    // behind by a previous case (or a sibling suite) can never be read here.
+    steering = new SteeringManager();
+    __resetSteeringManagerForTests();
+    setSteeringManager(steering);
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'history-invariant-'));
     transcriptPath = path.join(tmpDir, 'transcript.jsonl');
 
@@ -80,7 +88,7 @@ describe('PR #26 invariant: real submissions → one bubble each; no note render
 
   afterEach(() => {
     for (const off of unsubscribers.splice(0)) off();
-    getSteeringManager().clear('test-teardown');
+    steering.clear('test-teardown');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -155,7 +163,7 @@ describe('PR #26 invariant: real submissions → one bubble each; no note render
     expect(delivered.text).toBe('tighten the loop');
 
     // PROMPT consumes the marks and journals the delivery as the query.
-    const marks = getSteeringManager().takeDelivered();
+    const marks = steering.takeDelivered();
     expect(marks.delivered).toBe(1);
     expect(marks.journaled).toBe(1);
     expect(marks.text).toBe('tighten the loop');
@@ -185,7 +193,7 @@ describe('PR #26 invariant: real submissions → one bubble each; no note render
     expect(journaled).toBe(false);
 
     await pending;
-    const marks = getSteeringManager().takeDelivered();
+    const marks = steering.takeDelivered();
     expect(marks.delivered).toBe(1);
     expect(marks.journaled).toBe(0);
     // PROMPT's flag is `delivered && journaled === delivered`, so this journals
@@ -207,7 +215,7 @@ describe('PR #26 invariant: real submissions → one bubble each; no note render
       notes: [{ id: 1, text: 'dropped note', journaled: true }]
     });
 
-    const marks = getSteeringManager().takeDelivered();
+    const marks = steering.takeDelivered();
     expect(marks.delivered).toBe(0);
 
     // The submission bubble is the only trace, as today.

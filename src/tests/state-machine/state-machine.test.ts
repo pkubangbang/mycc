@@ -12,6 +12,11 @@ import type { Sequence } from '../../hook/sequence.js';
 import type { HookExecutor } from '../../hook/hook-executor.js';
 import type { InputProvider } from '../../loop/input-provider.js';
 import type { RequestEmbeddingTracker } from '../../loop/request-embedding.js';
+import {
+  SteeringManager,
+  getSteeringManager,
+  __resetSteeringManagerForTests
+} from '../../loop/steering-manager.js';
 
 // ============================================================================
 // AgentState enum
@@ -164,6 +169,75 @@ describe('AgentStateMachine', () => {
     );
 
     expect(machine).toBeInstanceOf(AgentStateMachine);
+  });
+
+  it('owns the steering queue: env.steering is the instance the holder publishes', async () => {
+    const deps = createMockDeps();
+    // The holder is process-global; start from "no owner" so this case owns it.
+    __resetSteeringManagerForTests();
+    const owner = new SteeringManager();
+    let captured: { steering: SteeringManager } | null = null;
+    const handlers: Record<AgentState, StateHandler> = {
+      [AgentState.PROMPT]: vi.fn(async (env) => {
+        captured = env as unknown as { steering: SteeringManager };
+        return null;
+      }),
+      [AgentState.SLASH]: vi.fn(),
+      [AgentState.COLLECT]: vi.fn(),
+      [AgentState.LLM]: vi.fn(),
+      [AgentState.HOOK]: vi.fn(),
+      [AgentState.TOOL]: vi.fn(),
+      [AgentState.STOP]: vi.fn(),
+      [AgentState.AWAIT]: vi.fn()
+    };
+
+    const machine = new AgentStateMachine(
+      deps.triologue,
+      deps.ctx,
+      'main' as ToolScope,
+      deps.conditions,
+      deps.sequence,
+      deps.hookExecutor,
+      deps.inputProvider,
+      '/tmp/session.json',
+      handlers,
+      deps.requestEmbeddingTracker,
+      owner
+    );
+    await machine.run();
+
+    // The loop reads env.steering and the serve layer (the only writer) reads
+    // the holder: if these ever diverged, a WebUI note would be queued on one
+    // object and drained from another, and the user would never see it acted on.
+    expect(captured!.steering).toBe(owner);
+    expect(getSteeringManager()).toBe(owner);
+
+    // A second machine must not silently re-point the writer away from the
+    // queue the first machine's states read — its env must carry the ADOPTED
+    // owner, not the instance it was constructed with.
+    let secondCaptured: { steering: SteeringManager } | null = null;
+    const secondHandlers: Record<AgentState, StateHandler> = {
+      ...handlers,
+      [AgentState.PROMPT]: vi.fn(async (env) => {
+        secondCaptured = env as unknown as { steering: SteeringManager };
+        return null;
+      })
+    };
+    new AgentStateMachine(
+      deps.triologue,
+      deps.ctx,
+      'main' as ToolScope,
+      deps.conditions,
+      deps.sequence,
+      deps.hookExecutor,
+      deps.inputProvider,
+      '/tmp/session.json',
+      secondHandlers,
+      deps.requestEmbeddingTracker,
+      new SteeringManager()
+    ).run();
+    expect(secondCaptured!.steering).toBe(owner);
+    expect(getSteeringManager()).toBe(owner);
   });
 
   it('should start in PROMPT state and transition through states', async () => {

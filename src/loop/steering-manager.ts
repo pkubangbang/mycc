@@ -1,5 +1,5 @@
 /**
- * steering-manager.ts - loop-homed singleton for WebUI steering notes
+ * steering-manager.ts - the loop-owned steering queue for WebUI mid-task notes
  *
  * WebUI mid-task steering (notes sent from the browser while the agent works)
  * used to live as an incidental field on ServeHub (`steeringQueue`). That
@@ -17,11 +17,18 @@
  *    parallel WS input) writes, though only-hub-writes is the safety property
  *    peer-wire verification relies on (peer frames never inject steering).
  *
- * This manager is the single owner of the note queue. ServeHub is the sole
- * WRITER (only it sees the 'steer' WS frame); loop states are READERS via
- * peekTexts/peekNotes/drainNotes/isNonEmpty. Serve → loop imports are fine
- * (the hub imports this module); loop → serve-registry for steering reads is
- * banned (see src/tests/loop/import-boundary.test.ts).
+ * OWNERSHIP
+ * ---------
+ * `MachineEnv.steering` holds the process's manager. `AgentStateMachine` (the
+ * composition root) constructs exactly one and publishes the same instance
+ * through `setSteeringManager()` for consumers assembled outside it. So "who
+ * holds the mutable queue" is visible in the state machine's data model
+ * instead of being implicit in a module-level lazy singleton.
+ *
+ * ServeHub is the sole WRITER (only it sees the 'steer' WS frame); loop states
+ * are READERS via `env.steering` (drainNotes/takeDelivered/isNonEmpty).
+ * Serve → loop imports are fine (the hub imports this module); loop → serve
+ * reads are banned (see the steering-boundary test).
  *
  * Parked-PROMPT delivery policy (`takeForDelivery`): a parked PROMPT loop
  * cannot poll — `waitForInput` is a blocking IPC wait with no executor
@@ -344,12 +351,59 @@ export class SteeringManager {
 }
 
 /**
- * Process-wide lazy singleton. Always safe to call — the manager is a
- * stateless-except-data base component with no ports and no registration.
+ * The composition root's holder for THIS process's manager.
+ *
+ * `AgentStateMachine` (the loop's composition root) constructs one
+ * `SteeringManager` per process and hands the SAME instance to every consumer
+ * that lives OUTSIDE the state machine — ServeHub, WebInputProvider, the
+ * teammate/bg liveness probes — via `setSteeringManager()`. Loop states never
+ * come through here: they read `env.steering`, so the owner of the mutable
+ * queue is visible in the state machine's own data model.
+ *
+ * The holder exists only because those out-of-loop consumers are assembled
+ * before (or independently of) the machine; it is a POINTER to the owner's
+ * instance and never an owner itself: the FIRST registration wins, and
+ * `setSteeringManager` returns that effective owner so a caller can adopt it
+ * instead of keeping a queue nothing writes to.
+ *
+ * Reads before any registration return one SHARED empty manager: "no writer
+ * yet" and "nothing queued" are indistinguishable to a reader, a probe must
+ * never side-effect-instantiate the real owner, and a writer pair such as
+ * addNote/markJournaled must land on the same object.
  */
-let singleton: SteeringManager | null = null;
+let registered: SteeringManager | null = null;
+/**
+ * The one manager handed out before any registration. Stable identity on
+ * purpose: a writer pair such as `addNote()` then `markJournaled()` issues two
+ * separate `getSteeringManager()` calls and must land on the SAME object, or
+ * the note is journaled but never queued. Nothing writes before the
+ * composition root registers, so this instance stays empty in practice.
+ */
+const unregistered = new SteeringManager();
 
+/**
+ * Register the process's manager and return the EFFECTIVE owner.
+ *
+ * The first registration wins: a second one is refused so a later construction
+ * can never re-point the writer away from the queue the live machine drains.
+ * The return value is therefore what the caller must USE — adopting it makes
+ * "env.steering is not the owner's instance" unrepresentable.
+ */
+export function setSteeringManager(manager: SteeringManager): SteeringManager {
+  if (!registered) registered = manager;
+  return registered;
+}
+
+/**
+ * Drop the registration. TEST-ONLY seam: the holder is process-global, so a
+ * suite that installs its own manager must be able to hand the process back in
+ * the state it found (no owner) without re-creating the module.
+ */
+export function __resetSteeringManagerForTests(): void {
+  registered = null;
+}
+
+/** The registered manager, or the shared empty one when none is registered. */
 export function getSteeringManager(): SteeringManager {
-  if (!singleton) singleton = new SteeringManager();
-  return singleton;
+  return registered ?? unregistered;
 }

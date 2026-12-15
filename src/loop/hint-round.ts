@@ -1,73 +1,62 @@
 /**
- * hint-round.ts - Hint round: one process-wide singleton that owns the WHOLE
- * feature (policy + mechanism) and reads its dependencies from the live
- * MachineEnv.
+ * hint-round.ts - Hint round: a stateless PARTICIPANT that owns the WHOLE
+ * feature (policy + mechanism) and receives its dependencies per call.
  *
- * HISTORY / OWNERSHIP
- * -------------------
- * The feature used to be split across three layers:
- *
- *     collect.ts → hintSuggester (states/collect-hint.ts, POLICY)
- *                → createManager(env) building a FRESH HintRoundManager
- *                  (triologue/hint-round.ts, MECHANISM) on every round
- *
- * The facade (Triologue) never owned it — but neither did anything else with
- * a stable identity: the policy singleton rebuilt the mechanism object each
- * round. This module collapses both into ONE singleton, `hintRound`:
- *
- *     collect.ts → hintRound.run(turn)
+ * OWNERSHIP
+ * ---------
+ *     collect.ts → hintRound.run(env) → HintOutcome
  *                     ├─ gate + breakdown + escAware + outcome  (policy)
- *                     └─ generate → retryLoop → preFilterWikiSuggestion
- *                                                → validateHintData (mechanism)
+ *                     └─ generate → retryLoop
+ *                                   ├─ validateHintData
+ *                                   └─ preFilterWikiSuggestion
  *
- * `hintRound.init(env)` hands the singleton the live `MachineEnv` (triologue +
- * ctx + sequence + embedding tracker) at COMPOSITION time; after that it reads
- * through `this.env` directly and pushes its [HINT] note into the triologue via
- * `env.triologue.note('HINT', ...)`.
+ * The participant holds NO reference to `MachineEnv`. `run()` takes the live
+ * env as an argument and threads it down to `generate()` / the wiki pre-filter,
+ * so the dependency surface is visible at the call site and a test can drive
+ * the feature with any env — no binding step, no module-level mutable state.
  *
- * WHY HOLDING `env` IS SAFE (the old per-round construction rationale)
- * ---------------------------------------------------------------------
- * `createManager` used to be rebuilt per round because a cached manager "would
- * be bound to the FIRST env's triologue/wiki/embedding-tracker". That hazard is
- * already excluded by construction: `MachineEnv` is assembled ONCE per process
- * (`AgentStateMachine`'s constructor, driven by agent-repl for the lead), and
- * compact / clear / restore swap the STORE INSIDE the same Triologue instance —
- * the facade object identity never changes and every accessor (`getMessagesRaw`,
- * `note`, …) reads the live store at CALL time. So one held `env` reference is
- * not stale; it is exactly the same reference the state machine holds.
+ * The participant holds no cross-round state either: the only dedup signal is
+ * the cross-cutting confusion index on `ctx.core`, which other states
+ * (llm/hook/prompt) also reset. A second composition therefore shares it
+ * safely.
  *
- * The singleton is therefore reset (not re-created) if a second composition
- * ever hands it a different env — see `init()`.
+ * The [HINT] note is NOT written here: `run()` reports it in the returned
+ * `HintOutcome` and the CALLER (COLLECT) lands it on the triologue, so the
+ * participant never writes the conversation — it only posts briefs, while the
+ * confusion-index reset belongs to the CALLER once the note has landed.
  *
  * SCOPE
  * -----
  * Main process only. Children (teammates) never run a hint round: they request
- * guidance from the lead via `mail_to` (see triologue-lite.ts). The state
- * machine wires `init(env)` for scope 'main' and `reset()` otherwise, so a
- * child that somehow calls `run()` hits the null-env guard and returns
- * 'continue'.
+ * guidance from the lead via `mail_to` (see triologue-lite.ts). COLLECT gates
+ * its call on `env.scope === 'main'`, so a child never invokes `run()` at all.
  *
- * OUTCOME CONTRACT (unchanged from the old policy module)
- * ------------------------------------------------------
- *  - 'continue'  — normal pass, hint skipped, or analysis FAILED (the confusion
- *                  signal is preserved so a later round retries).
- *  - 'stop'      — ESC during generation; the caller returns STOP for
- *                  centralized wrap-up.
- * `resetConfusionIndex()` fires ONLY after a hint actually landed.
+ * OUTCOME CONTRACT
+ * ----------------
+ *  - `{ kind: 'continue' }` — hint skipped, or analysis FAILED (the confusion
+ *                    signal is preserved so a later round retries).
+ *  - `{ kind: 'inject', note, focusOn }` — a hint was produced; the caller
+ *                    posts `note` as a [HINT] triologue note, then records
+ *                    `focusOn` as `turn.lastHintFocus` and clears the
+ *                    confusion signal.
+ *  - `{ kind: 'stop' }` — ESC during generation; the caller returns STOP for
+ *                    centralized wrap-up.
+ * `resetConfusionIndex()` is the CALLER's act, after the note lands — the
+ * participant never touches it.
  */
 
-import type { MachineEnv, TurnVars } from './state-machine.js';
+import type { MachineEnv } from './state-machine.js';
 import type { SequenceEvent } from '../hook/sequence.js';
 import { retryChat, MODEL } from '../engine/chat-provider.js';
-import type { NoteCategory, WikiModule, SearchResult } from '../types.js';
+import type { WikiModule, SearchResult } from '../types.js';
 import { minifyMessages } from '../utils/llm-chat-minifier.js';
 import { agentIO } from './agent-io.js';
 import { isCancellation } from './cancellation.js';
 import { isCancellationError } from '../engine/chat-helpers.js';
 import { formatLocalDateTime } from '../utils/time.js';
 
-/** Signal returned by HintRound.run to steer the orchestrator. */
-export type HintSignal = 'continue' | 'stop';
+/** What a hint round produced and who is responsible for landing it. */
+export type HintOutcome = { kind: 'continue' } | { kind: 'inject'; note: string; focusOn: string } | { kind: 'stop' };
 
 // Confusion threshold for hint generation
 const CONFUSION_THRESHOLD = 10;
@@ -254,67 +243,42 @@ function commonErrorPrefix(results: string[]): string | null {
 }
 
 /**
- * HintRound — process-wide singleton owning the whole hint-round feature.
+ * HintRound — stateless participant owning the whole hint-round feature.
  *
- * Lifecycle:
- *   init(env)  — called ONCE by the composition root (AgentStateMachine's
- *                constructor) for the main scope; holds the live MachineEnv.
- *                A second init with a DIFFERENT env resets first, so a stale
- *                binding can never survive a re-composition.
- *   reset()    — idempotent teardown (also the child-process branch).
- *   run(turn)  — COLLECT step 3: gate → generate → handle the outcome.
+ * Entry point:
+ *   run(env) — COLLECT step 3: gate → generate → handle the outcome.
+ *                    The live MachineEnv is an ARGUMENT, not a field; the
+ *                    returned HintOutcome tells the caller whether it must
+ *                    land a [HINT] note on the triologue.
  *
  * Carries NO per-turn throttle state: its only dedup is the cross-cutting
- * confusion index on `ctx.core`, which the state machine and other states
- * (llm/hook/prompt) also reset. So the state machine never calls `reset()`
- * at turn boundaries.
+ * confusion index on `ctx.core`, which other states (llm/hook/prompt) also
+ * reset. So the state machine never resets it at turn boundaries, and one
+ * instance serves every composition.
  */
 export class HintRound {
-  private env: MachineEnv | null = null;
-
   /**
-   * Bind the singleton to the live machine environment.
+   * COLLECT step 3: generate a hint round when confusion is high.
    *
-   * Called once per process by AgentStateMachine's constructor. Holding this
-   * reference is safe across compact/clear/restore because those swap the
-   * store INSIDE the same Triologue instance — every accessor resolves the
-   * live store at call time (see the module header).
+   * @param env  the live machine environment (triologue + ctx + sequence +
+   *             embedding tracker); passed per call, never stored.
+   * @returns `{ kind: 'stop' }` if ESC aborted the hint round (caller returns
+   *          STOP for centralized wrap-up); `{ kind: 'inject', note, focusOn }`
+   *          when a hint was produced — the caller posts `note` as a [HINT]
+   *          note and only then records `focusOn` as `turn.lastHintFocus` and
+   *          clears the confusion signal (`ctx.core.resetConfusionIndex()`).
+   *          The caller owns all three acts, so neither the focus nor the reset
+   *          can describe a hint that failed to land; `{ kind: 'continue' }`
+   *          for a skipped round or a FAILED analysis (no hint injected — the
+   *          confusion signal is deliberately preserved rather than cleared).
    */
-  init(env: MachineEnv): void {
-    if (this.env && this.env !== env) {
-      // Re-composition: drop any derived state bound to the old env.
-      this.reset();
-    }
-    this.env = env;
-  }
-
-  /** Unbind the env (child processes, teardown, re-composition). */
-  reset(): void {
-    this.env = null;
-  }
-
-  /**
-   * COLLECT step 3: generate a hint round when confusion is high, and handle
-   * its outcomes.
-   *
-   * @returns `'stop'` if ESC aborted the hint round (caller returns STOP for
-   *          centralized wrap-up); `'continue'` for a normal pass, when the
-   *          hint block was skipped, when the env is not bound (child), or when
-   *          the hint analysis FAILED (no hint injected — the confusion signal
-   *          is deliberately preserved rather than cleared).
-   *
-   * Side effects on `turn`: captures `lastHintFocus` (the hint source) on a
-   * successful hint round.
-   */
-  async run(turn: TurnVars): Promise<HintSignal> {
-    const env = this.env;
-    if (!env) return 'continue';
+  async run(env: MachineEnv): Promise<HintOutcome> {
     const { triologue, ctx } = env;
     const confusionIndex = ctx.core.getConfusionIndex();
     const messageCount = triologue.getMessagesRaw().length;
 
     if (confusionIndex < CONFUSION_THRESHOLD || messageCount < MIN_MESSAGES_FOR_HINT) {
-      return 'continue';
+      return { kind: 'continue' };
     }
 
     // Use brief for hint round notification (user-facing)
@@ -323,7 +287,7 @@ export class HintRound {
     // Use escAware for ESC-interruptible hint generation
     const result = await ctx.core.escAware(
       async (abortController) => {
-        return await this.generate(abortController, pendingSkills);
+        return await this.generate(env, abortController, pendingSkills);
       },
       () => {
         // ESC pressed during hint generation — return 'aborted' so the
@@ -336,57 +300,59 @@ export class HintRound {
     // If aborted (ESC pressed), return STOP for centralized wrap-up.
     // Neglected mode is NOT cleared here — stop.ts handles that.
     if (result === 'aborted') {
-      return 'stop';
+      return { kind: 'stop' };
     }
     // Capture focus_on from a successful hint round (hint source for the
-    // composite keyword extraction in collect-skill.ts step 6).
-    if (typeof result === 'object' && result.status === 'success') {
-      turn.lastHintFocus = result.focusOn;
-    }
+    // composite keyword extraction in collect-skill.ts step 6). Reported to
+    // the caller, which records it only once the note has actually landed —
+    // so a focus can never describe a hint the user never saw.
+    const focusOn = typeof result === 'object' && result.status === 'success' ? result.focusOn : '';
     // If the hint analysis FAILED (malformed output exhausted the bounded
     // 3-attempt budget), NO hint was injected — so this must NOT be treated
-    // as a successful intervention. Falling through to the reset below would
-    // clear the confusion signal that triggered the round, hiding the fact
-    // that no guidance was delivered and forcing confusion to re-accumulate
-    // from scratch before the loop retries. Mirror the 'aborted' branch:
-    // return WITHOUT resetting, so the preserved signal lets a later COLLECT
-    // regenerate the hint once the LLM produces well-formed output. The
-    // per-call burst is already bounded by MAX_HINT_ATTEMPTS in generate(),
-    // so preserving the signal cannot spin an unbounded malformed-output loop.
+    // as a successful intervention. Returning 'continue' here keeps the
+    // confusion signal that triggered the round intact; clearing it would hide
+    // the fact that no guidance was delivered and force confusion to
+    // re-accumulate from scratch before the loop retries. Mirror the 'aborted'
+    // branch: return without any bookkeeping, so the preserved signal lets a
+    // later COLLECT regenerate the hint once the LLM produces well-formed
+    // output. The per-call burst is already bounded by MAX_HINT_ATTEMPTS in
+    // generate(), so preserving the signal cannot spin an unbounded
+    // malformed-output loop.
     if (result === 'failed') {
       ctx.core.brief(
         'warn',
         'loop',
         'Hint analysis failed (malformed output); preserving confusion signal to retry later.'
       );
-      return 'continue';
+      return { kind: 'continue' };
     }
-    // Reset confusion after a hint that actually landed (success). 'aborted'
-    // and 'failed' returned above.
-    ctx.core.resetConfusionIndex();
-    return 'continue';
+    // 'aborted' and 'failed' returned above. The reset belongs to the CALLER,
+    // which performs it after landing the note: clearing the signal is the
+    // caller's verdict that the hint IS in the conversation.
+    return { kind: 'inject', note: result.note, focusOn };
   }
 
   /**
-   * Generate a hint round and inject it into the conversation.
+   * Generate a hint round and hand the rendered [HINT] text back to the caller.
    *
    * Extracts focused context from the triologue's messages, queries the LLM
-   * for structured problem analysis, formats it, and injects it via
-   * `triologue.note('HINT', ...)`. Supports abort via AbortController for ESC.
+   * for structured problem analysis and formats it. Posting is the CALLER's
+   * job — this method only reports the note text. Supports abort via
+   * AbortController for ESC.
    *
+   * @param env - the live machine environment (never stored)
    * @param abortController - Abort controller for ESC handling
    * The prompt is assembled from OUT-OF-BAND state only (state the transcript
    * cannot reconstruct) plus the transcript view — see the buildStateSections() helper.
    * @param pendingSkills - Skills with 'when' but no compiled condition
    * @returns 'aborted' if ESC was pressed, 'failed' after bounded malformed-output retries,
-   *   or a success object.
+   *   or a success object carrying the rendered note.
    */
   private async generate(
+    env: MachineEnv,
     abortController: AbortController,
     pendingSkills?: string[]
-  ): Promise<'aborted' | 'failed' | { status: 'success'; focusOn: string }> {
-    const env = this.env;
-    if (!env) return 'aborted';
+  ): Promise<'aborted' | 'failed' | { status: 'success'; focusOn: string; note: string }> {
     if (agentIO.isNeglectedMode()) return 'aborted';
 
     // Build compact conversation context for analysis
@@ -468,7 +434,7 @@ export class HintRound {
       if (abortController.signal.aborted) {
         return 'aborted';
       }
-      const outcome = await this.retryLoop(abortController, userPrompt, wikiDomainNames, pendingSkills);
+      const outcome = await this.retryLoop(env, abortController, userPrompt, wikiDomainNames, pendingSkills);
       if (outcome !== 'retry') {
         return outcome;
       }
@@ -482,23 +448,26 @@ export class HintRound {
    * One iteration of the hint-round retry loop.
    *
    * Issues a single retryChat call with the assembled user prompt, parses the
-   * JSON response, validates the required fields, formats the HINT note, and
-   * injects it into the triologue.
+   * JSON response, validates the required fields, and formats the HINT note —
+   * which it RETURNS rather than posting; the caller lands it on the
+   * triologue.
    *
    * @param abortController - Abort handling
    * @param userPrompt - The fully assembled analysis prompt (context + score + domains)
    * @param wikiDomainNames - Set of registered wiki domain names (for pre-filter validation)
    * @param pendingSkills - Skills with 'when' but no compiled condition (for notification)
-   * @returns 'aborted' if ESC was pressed, 'success' if the hint was injected,
-   *   'retry' if the response was malformed/unparseable and the caller should loop.
+   * @returns 'aborted' if ESC was pressed, 'success' if a hint was rendered
+   *   and returned for the caller to post, 'retry' if the response was
+   *   malformed/unparseable and the caller should loop.
    *   Any non-abort error is rethrown to the caller.
    */
   private async retryLoop(
+    env: MachineEnv,
     abortController: AbortController,
     userPrompt: string,
     wikiDomainNames: Set<string>,
     pendingSkills?: string[]
-  ): Promise<'aborted' | 'retry' | { status: 'success'; focusOn: string }> {
+  ): Promise<'aborted' | 'retry' | { status: 'success'; focusOn: string; note: string }> {
     try {
       agentIO.verbose('triologue', 'Hint round request');
       const truncatedPrompt = `${userPrompt.split(ANALYSIS_INSTRUCTION)[0]}${ANALYSIS_INSTRUCTION}`;
@@ -548,7 +517,7 @@ export class HintRound {
       // that finds nothing is dropped entirely rather than handed to the main
       // agent as a dead-end. This is the enforcement layer: the manager, not
       // the main LLM's goodwill, guarantees the wiki line is actionable.
-      await this.preFilterWikiSuggestion(hintData, wikiDomainNames, abortController);
+      await this.preFilterWikiSuggestion(env, hintData, wikiDomainNames, abortController);
 
       // ESC may have landed during the pre-filter's awaited search. Check
       // before injecting so the interrupt still aborts the hint (the loop top
@@ -576,9 +545,8 @@ export class HintRound {
       hintLines.push('');
       hintLines.push('Use the `brief` tool to post a status update.');
 
-      this.note('HINT', hintLines.join('\n'));
-
-      return { status: 'success', focusOn: hintData.focus_on };
+      // Posting is the CALLER's job — hand the rendered text back.
+      return { status: 'success', focusOn: hintData.focus_on, note: hintLines.join('\n') };
     } catch (err) {
       // Structural, not message-sniffing: an abort reaches here in several
       // shapes (StreamAbortedError, a bare DOMException, the caller-cancel
@@ -604,11 +572,6 @@ export class HintRound {
     }
   }
 
-  /** Push a note into the bound triologue (no-op when unbound). */
-  private note(category: NoteCategory, message: string): void {
-    this.env?.triologue.note(category, message);
-  }
-
   /**
    * Execute the hint LLM's GUESSED wiki suggestion as a real semantic search,
    * mutating hintData so the emitted line is only kept when it verifiably hits.
@@ -629,17 +592,19 @@ export class HintRound {
    * independently useful). The bar is HINT_WIKI_SIMILARITY_BAR — a filter-local
    * constant (NOT the skill-match threshold; see its declaration).
    *
+   * @param env - the live machine environment (never stored); only its wiki is read
    * @param hintData - Parsed hint data (mutated in place: domain/query may be cleared or domain re-pointed)
    * @param wikiDomainNames - Registered domain names, for validating the guessed domain
    * @param abortController - Honoured: on abort the suggestion is left UNTOUCHED (the caller aborts)
    */
   private async preFilterWikiSuggestion(
+    env: MachineEnv,
     hintData: HintData,
     wikiDomainNames: Set<string>,
     abortController: AbortController
   ): Promise<void> {
     if (!hintData.wiki_domain || !hintData.wiki_query) return;
-    const wiki = this.env?.ctx.wiki;
+    const wiki = env.ctx.wiki;
     if (!wiki) {
       // No wiki module wired (e.g. lite/test wiring) — keep the line as-is.
       return;
@@ -1055,10 +1020,10 @@ function buildStateSections(env: MachineEnv): string[] {
 }
 
 /**
- * Process-wide singleton. Owns the COLLECT step-3 hint-round policy AND
+ * Process-wide participant. Owns the COLLECT step-3 hint-round policy AND
  * mechanism (gate + state sections + ESC wiring + outcome handling + LLM
- * analysis + [HINT] injection). Carries no mutable state besides the bound
- * env — the hint flow's only dedup is the cross-cutting confusion index on
- * `ctx.core`.
+ * analysis), and reports whether a [HINT] note must be posted. Stateless:
+ * the env arrives per call and the hint flow's only dedup is the
+ * cross-cutting confusion index on `ctx.core`.
  */
 export const hintRound = new HintRound();

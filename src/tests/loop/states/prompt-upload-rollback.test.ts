@@ -171,7 +171,7 @@ vi.mock('../../../utils/multiline-input.js', () => ({
 // --- Import after mocks ------------------------------------------------------
 import { handlePrompt } from '../../../loop/states/prompt.js';
 import { setInitialQuery } from '../../../loop/await-park.js';
-import { getSteeringManager } from '../../../loop/steering-manager.js';
+import { SteeringManager } from '../../../loop/steering-manager.js';
 import { AgentState } from '../../../loop/state-machine.js';
 import { Triologue } from '../../../loop/triologue.js';
 import { forkChat } from '../../../engine/chat-provider.js';
@@ -190,7 +190,8 @@ describe('handlePrompt — uploaded-file reminder survives wrap-up rollback', ()
     setInitialQuery(null);
     drainFileUploads.mockReturnValue([uploadedImage]);
     evaluateWrapUp.mockReturnValue('rollback');
-    getSteeringManager().clear();
+    // Each case builds its own manager and hands it to the env it constructs;
+    // nothing process-wide is wiped here any more.
   });
 
   it('keeps the uploaded-file reminder in the triologue after rollback', async () => {
@@ -223,7 +224,8 @@ describe('handlePrompt — uploaded-file reminder survives wrap-up rollback', ()
   });
 
   it('leaves steering notes queued if they arrive while prompt synthesis is awaiting the model', async () => {
-    const manager = getSteeringManager();
+    // PROMPT drains the queue it is handed through MachineEnv.
+    const manager = new SteeringManager();
     manager.addNote('stale note from the interrupted run');
 
     let resolveSynthesis!: (value: string) => void;
@@ -234,7 +236,7 @@ describe('handlePrompt — uploaded-file reminder survives wrap-up rollback', ()
 
     drainFileUploads.mockReturnValue([]);
     const triologue = new Triologue();
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering: manager });
     env.inputProvider = {
       getInput: vi.fn(async () => 'fresh user query'),
       setMode: vi.fn(),

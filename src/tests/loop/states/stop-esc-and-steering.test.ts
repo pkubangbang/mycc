@@ -90,7 +90,7 @@ import { AgentState, presentResult } from '../../../loop/state-machine.js';
 import { agentIO } from '../../../loop/agent-io.js';
 import { startWrapUp } from '../../../loop/esc-wrap-up.js';
 import { stopSpinner } from '../../../engine/chat-helpers.js';
-import { getSteeringManager } from '../../../loop/steering-manager.js';
+import { SteeringManager } from '../../../loop/steering-manager.js';
 import { autoState } from '../../../loop/auto-state.js';
 import { Triologue } from '../../../loop/triologue.js';
 import { createTurnVars, createChatData, createMockMachineEnv } from '../esc-test-helpers.js';
@@ -99,17 +99,21 @@ import { createMockContext } from '../../test-utils/mock-context.js';
 
 describe('handleStop — centralized neglection wrap-up', () => {
   let triologue: Triologue;
+  // handleStop reads the steering queue through MachineEnv, so every env built
+  // here carries its own manager (fresh per test, never a shared singleton).
+  let steering: SteeringManager;
 
   beforeEach(() => {
     vi.clearAllMocks();
     agentIO.setNeglectedMode(false);
     triologue = new Triologue();
+    steering = new SteeringManager();
   });
 
   // ── Path 1: HOOK→STOP text-only (existing presentResult path) ──
 
   it('should display LLM text-only response via presentResult when lastRole is assistant', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -156,7 +160,7 @@ describe('handleStop — centralized neglection wrap-up', () => {
   // ── Path 2: Direct ESC→STOP (new startWrapUp path) ──
 
   it('should call startWrapUp and return PROMPT when ESC fired mid-execution (lastRole is NOT assistant)', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -182,21 +186,22 @@ describe('handleStop — centralized neglection wrap-up', () => {
 
 describe('handleStop — steering notes surface as review cards after ESC (not drained)', () => {
   let triologue: Triologue;
+  let steering: SteeringManager;
 
   beforeEach(() => {
     vi.clearAllMocks();
     agentIO.setNeglectedMode(false);
     triologue = new Triologue();
     // The scenario where the bug manifested: notes queued while the agent was
-    // working. Seeded in the REAL manager singleton (the hub no longer holds
-    // a queue); wiped here so prior tests cannot leak notes in.
-    getSteeringManager().clear();
-    getSteeringManager().addNote('queued note A');
-    getSteeringManager().addNote('queued note B');
+    // working. The queue is owned by the state machine (MachineEnv.steering),
+    // so each test seeds a fresh manager and hands it to the env it builds.
+    steering = new SteeringManager();
+    steering.addNote('queued note A');
+    steering.addNote('queued note B');
   });
 
   it('does NOT drain steering on ESC mid-execution (notes stay for review card)', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -205,7 +210,7 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
     // Last role is 'tool' (ESC during TOOL/hint — not 'assistant').
     vi.mocked(triologue.getLastRole).mockReturnValue('tool');
 
-    const drainSpy = vi.spyOn(getSteeringManager(), 'drainNotes');
+    const drainSpy = vi.spyOn(steering, 'drainNotes');
     const result = await handleStop(env, turn, chat);
     drainSpy.mockRestore();
 
@@ -217,7 +222,7 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
   });
 
   it('does NOT drain steering on ESC text-only path (notes stay for review card)', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -225,7 +230,7 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
     agentIO.setNeglectedMode(true);
     vi.mocked(triologue.getLastRole).mockReturnValue('assistant');
 
-    const drainSpy = vi.spyOn(getSteeringManager(), 'drainNotes');
+    const drainSpy = vi.spyOn(steering, 'drainNotes');
     const result = await handleStop(env, turn, chat);
     drainSpy.mockRestore();
 
@@ -235,7 +240,7 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
   });
 
   it('does NOT peek or drain the steering queue at STOP (queue untouched)', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -246,9 +251,9 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
     // entirely untouched for the frontend review card path. (isNonEmpty in
     // awaitTeammates is the AWAIT/STOP normal-mode seam and is NOT exercised
     // on the neglected path.)
-    const drainSpy = vi.spyOn(getSteeringManager(), 'drainNotes');
-    const peekTextsSpy = vi.spyOn(getSteeringManager(), 'peekTexts');
-    const peekNotesSpy = vi.spyOn(getSteeringManager(), 'peekNotes');
+    const drainSpy = vi.spyOn(steering, 'drainNotes');
+    const peekTextsSpy = vi.spyOn(steering, 'peekTexts');
+    const peekNotesSpy = vi.spyOn(steering, 'peekNotes');
     try {
       await handleStop(env, turn, chat);
       expect(drainSpy).not.toHaveBeenCalled();
@@ -262,7 +267,7 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
   });
 
   it('notes remain in the queue after ESC (no drain → queue intact)', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -275,12 +280,12 @@ describe('handleStop — steering notes surface as review cards after ESC (not d
     // notes remain available for the frontend prompt handler to move into
     // pendingSteeringReview when the 'prompt' broadcast arrives. The frontend
     // side is covered by message-dispatch.test.ts and the chaos-monkey harness.
-    const notes = getSteeringManager().peekNotes();
+    const notes = steering.peekNotes();
     expect(notes.map((n) => n.text)).toEqual(['queued note A', 'queued note B']);
   });
 
   it('still turns off auto mode and starts wrap-up (fix does not break wrap-up)', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, steering });
     const turn = createTurnVars();
     const chat = createChatData();
 

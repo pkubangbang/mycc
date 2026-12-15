@@ -50,7 +50,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vite-plus/test';
 import { ServeHub } from '../../serve/serve-hub.js';
 import { FileUploadQueue } from '../../serve/serve-queues.js';
-import { getSteeringManager } from '../../loop/steering-manager.js';
+import {
+  SteeringManager,
+  getSteeringManager,
+  setSteeringManager,
+  __resetSteeringManagerForTests
+} from '../../loop/steering-manager.js';
 import { setWebUiUp } from '../../loop/loop-events.js';
 import type { LogEntry, FileUploadEntry } from '../../serve/serve-types.js';
 
@@ -86,6 +91,10 @@ describe('FileUploadQueue is flushed on teardown (defect A)', () => {
 
   beforeEach(() => {
     hub = new ServeHub();
+    // The hub subscribes its display observer to the queue the composition root
+    // registered; stand one in so the observer count belongs to this case.
+    __resetSteeringManagerForTests();
+    setSteeringManager(new SteeringManager());
   });
 
   afterEach(() => {

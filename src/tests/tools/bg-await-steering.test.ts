@@ -38,7 +38,12 @@ vi.mock('../../loop/agent-io.js', () => ({
 
 // --- Imports after mocks ----------------------------------------------------
 import { BackgroundTasks } from '../../context/shared/bg.js';
-import { getSteeringManager } from '../../loop/steering-manager.js';
+import {
+  SteeringManager,
+  getSteeringManager,
+  setSteeringManager,
+  __resetSteeringManagerForTests
+} from '../../loop/steering-manager.js';
 import { agentIO } from '../../loop/agent-io.js';
 import type { CoreModule } from '../../types.js';
 
@@ -61,6 +66,9 @@ describe('bg module waitForTasks — WebUI steering note breaks the wait', () =>
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(agentIO.isMainProcess).mockReturnValue(true);
+    // The bg wait polls the holder; register an empty manager per test.
+    __resetSteeringManagerForTests();
+    setSteeringManager(new SteeringManager());
   });
 
   afterEach(() => {

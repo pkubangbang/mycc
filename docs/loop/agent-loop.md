@@ -128,15 +128,15 @@ COLLECT（`src/loop/states/collect.ts`）在每次 LLM 调用前执行预收集�
 1. **处理子进程问题** — `ctx.team.handlePendingQuestions()`
 2. **收集邮件** — `ctx.mail.collectMails()`，通过 `triologue.note('MAIL', ...)` 注入。neglected mode 下标记为 URGENT。
 3. **注入团队状态** — `ctx.team.printTeam()`，非空时作为 SYSTEM note 注入。
-4. **Steering 队列**（webui）— `getServeHub().drainSteering()`，作为 REMINDER note 注入。
+4. **Steering 队列**（webui）— `env.steering.drainNotes()`，作为 REMINDER note 注入。
 5. **文件上传队列**（webui）— 保存到 `.mycc/uploaded/`，作为 REMINDER note 注入。
-6. **Hint round** — confusion index ≥ 10 且消息数 ≥ 6 时生成 hint（`CONFUSION_THRESHOLD = 10`，`MIN_MESSAGES_FOR_HINT = 6`）。整个特性由**进程级单例** `hintRound`（`src/loop/hint-round.ts`）持有：`AgentStateMachine` 构造时以 `hintRound.init(env)` 绑定 `MachineEnv`（仅 `scope === 'main'`，子进程走 `reset()` 且 `run()` 直接返回 `'continue'`），之后 COLLECT 只调用 `await hintRound.run(turn)`，由单例自行读取 triologue/ctx/sequence 并把 `[HINT]` note 推回 triologue。策略与机制（gate、状态快照、escAware、`generate`/`retryLoop`/wiki 预过滤）都在这一个模块里。
+6. **Hint round** — confusion index ≥ 10 且消息数 ≥ 6 时生成 hint（`CONFUSION_THRESHOLD = 10`，`MIN_MESSAGES_FOR_HINT = 6`）。整个特性由**无状态参与者** `hintRound`（`src/loop/hint-round.ts`）拥有：依赖按调用传入，`run(env)` 返回 `HintOutcome`（`{ kind: 'continue' | 'inject' | 'stop' }`），自身不保留 `MachineEnv`、也没有 `init()`/`reset()` 绑定步骤。COLLECT 以 `env.scope === 'main'` 门控调用（子进程根本不调用 `run()`）；`'inject'` 的 `[HINT]` note 由 **COLLECT 落笔**，落笔成功后它才记录 `turn.lastHintFocus` 并调用 `ctx.core.resetConfusionIndex()` —— 因此「信号已清」和「focus 已设」永远等价于「提示已在对话里」。策略与机制（gate、状态快照、escAware、`generate`/`retryLoop`/wiki 预过滤）都在这一个模块里。
 
 分析 prompt 只携带**转录无法重建的带外状态**（`buildStateSections()`），前缀在 `## Conversation Context` 之前：`## Todo List`（`getItems()` 渲染，note/preventStop 经过 `sanitizeField()` 压缩与截断）、`## Mode & Write Scope`（**仅 plan 模式**，列出允许写入的文件）、`## Recent Permission Blocks`（**只来自精确记录**：`Core.requestGrant()` 在 grant chokepoint 用 `recordDenial()` 记下每次拒绝的 tool / target / reason，`kind` 在记录时由 reason 结构推导；`readRecentDenials()` 只读该记录，**没有 recorder 的上下文（child/lite/测试替身）整节省略** —— 旧的 `summarizePermissionBlocks()` 用正则匹配工具输出散文已被删除，因为它会把"引用了拦截信息"的普通输出误判为拒绝，且无从得知哪条规则、哪个 target；无记录时沉默是唯一诚实输出）、`## Loop Evidence`（`detectRepeatedActions()`；无重复时输出显式的 "No repeated-action evidence…" 中性行，避免 LLM 凭长度臆造循环）。**confusion score、assistant turn 数、tool error 数已移除**：它们是转录可推导的（turn 数还是 `Math.ceil(events.length / 3)` 的估算）；confusion index 仍然只负责**触发**该轮。`HINT_SCHEMA` 未变。
 7. **Todo nudging** — 见上文。
 8. **Brief nudging** — 见上文。
 9. **Worktree cleanup nudge** — `env.nextWtNudge` 为 0 时检查 worktree 列表，有则提醒清理。
-10. **技能发现** — 消费 `turn.extractedKeywords`，匹配已加载技能名称/关键词，作为 HINT note 注入。
+10. **技能发现** — 用 `turn.lastBriefMessage` + 最新 steering note/`turn.lastUserQuery` + `turn.lastHintFocus` 合成查询，匹配已加载技能，作为 HINT note 注入（详见 MYCC.md「Skill Suggestion」）。
 11. **详细日志** — verbose 模式下输出消息数和 token 利用率。
 
 ## System Prompt

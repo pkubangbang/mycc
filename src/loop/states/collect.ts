@@ -2,8 +2,7 @@
  * collect.ts - COLLECT state handler
  *
  * Pre-LLM pipeline: child questions, mail collection,
- * hint round, todo nudging, brief nudging,
- * role sequence validation.
+ * hint round, todo nudging, brief nudging.
  */
 
 import { AgentState } from '../state-machine.js';
@@ -16,7 +15,6 @@ import { hintRound } from '../hint-round.js';
 import { skillSuggester } from './collect-skill.js';
 import { listWorktrees } from '../../context/worktree-store.js';
 import { buildOutputBehaviorDigest } from '../prompts/common.js';
-import { getSteeringManager } from '../steering-manager.js';
 import { tryGetServeHub } from '../../serve/serve-registry.js';
 import { isWebUiUp } from '../loop-events.js';
 import { shouldDaemon } from '../../config.js';
@@ -385,7 +383,7 @@ async function collectMailsAndInput(
   //     nothing by construction rather than by a guard.
   let firstSteerNote: string | null = null;
   {
-    const drainedNotes = getSteeringManager().drainNotes();
+    const drainedNotes = env.steering.drainNotes();
     if (drainedNotes.length > 0) {
       const steerNotes = drainedNotes.map((n) => n.text);
       const steerContent = steerNotes.map((n, i) => `(${i + 1}) ${n}`).join('\n');
@@ -642,9 +640,34 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
     //      Returns the freshest steering note (the query source for step 6).
     const { firstSteerNote } = await collectMailsAndInput(env, replaceTopic);
 
-    // 3. Hint round. May short-circuit the pass (STOP on ESC).
-    const hintSignal = await hintRound.run(turn);
-    if (hintSignal === 'stop') return AgentState.STOP;
+    // 3. Hint round. Main scope only (children mail the lead for guidance
+    //    instead), and the PARTICIPANT never writes on its own: an 'inject'
+    //    outcome is landed here, so every conversation mutation of this pass
+    //    happens inside the state machine.
+    if (env.scope === 'main') {
+      const hint = await hintRound.run(env);
+      if (hint.kind === 'stop') return AgentState.STOP;
+      if (hint.kind === 'inject') {
+        // Landing the note and committing its bookkeeping are ONE act owned by
+        // this caller: the focus and the confusion reset are recorded only
+        // after the note is in the conversation, so a failed write can neither
+        // cite a hint the user never saw nor spend the signal that would
+        // regenerate it. A failure here is surfaced with an explicit warn
+        // brief before the generic COLLECT handler decides retry-vs-PROMPT.
+        try {
+          env.triologue.note('HINT', hint.note);
+        } catch (err) {
+          env.ctx.core.brief(
+            'warn',
+            'loop',
+            `Hint note could not be posted: ${err instanceof Error ? err.message : String(err)}`
+          );
+          throw err;
+        }
+        turn.lastHintFocus = hint.focusOn;
+        env.ctx.core.resetConfusionIndex();
+      }
+    }
 
     // 4. Todo + peer-channel nudging.
     await runTodoNudge(env, turn, replaceTopic);
@@ -717,7 +740,9 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
     // `if (agentIO.getAuto()) return true;` guard — autonomous operation must
     // never block on a user) → we return COLLECT to re-enter the turn, which
     // regenerates the hint round (confusionIndex is still ≥ threshold since
-    // the failure was before resetConfusionIndex). In interactive mode the
+    // the failure was before resetConfusionIndex — EXCEPT a failure while
+    // LANDING the hint note in step 3: that reset has already run, so such a
+    // retry re-enters COLLECT without a hint round). In interactive mode the
     // user is asked "Retry? [Y/n]" just like the LLM state does.
     //
     // Circuit breaker: a per-turn counter (turn.collectTransientRetries,

@@ -120,7 +120,7 @@ Child process (`src/context/teammate-worker.ts`) uses the same set.
 
 ### Main Process
 
-The thresholds and the whole trigger live in the `hintRound` singleton
+The thresholds and the whole trigger live in the stateless participant `hintRound`
 (`src/loop/hint-round.ts`), not in `collect.ts`:
 
 ```typescript
@@ -129,22 +129,33 @@ const CONFUSION_THRESHOLD = 10;
 const MIN_MESSAGES_FOR_HINT = 6;
 
 if (confusionIndex < CONFUSION_THRESHOLD || messageCount < MIN_MESSAGES_FOR_HINT) {
-  return; // normal pass — the confusion signal is preserved for a later round
+  return { kind: 'continue' }; // normal pass — the confusion signal is preserved
 }
 ```
 
-`collect.ts` only delegates and acts on the returned signal:
+`collect.ts` gates the call on scope, delegates, and lands what comes back:
 
 ```typescript
 // src/loop/states/collect.ts
-const hintSignal = await hintRound.run(turn);
+if (env.scope === 'main') {
+  const hint = await hintRound.run(env);
+  if (hint.kind === 'stop') return AgentState.STOP;
+  if (hint.kind === 'inject') {
+    env.triologue.note('HINT', hint.note);
+    turn.lastHintFocus = hint.focusOn;
+    env.ctx.core.resetConfusionIndex();
+  }
+}
 ```
 
-The singleton reads the triologue / ctx / sequence itself, runs the analysis
-under `escAware` (ESC during generation yields `'stop'` so the caller returns
-STOP for centralized wrap-up), and calls `resetConfusionIndex()` only after a
-hint actually lands — a failed analysis returns `'continue'` and keeps the
-confusion signal for the next round.
+The participant reads triologue / ctx / sequence from that `env` argument and
+runs the analysis under `escAware` (ESC during generation yields
+`{ kind: 'stop' }` so the caller returns STOP for centralized wrap-up). It never
+writes the conversation and never clears the confusion signal: the caller lands
+the `[HINT]` note and only THEN calls `resetConfusionIndex()`, so a failed write
+cannot leave the loop with a spent signal and a hint the user never saw. A
+failed analysis returns `{ kind: 'continue' }` and keeps the confusion signal
+for the next round.
 
 ### Child Process
 
@@ -207,7 +218,8 @@ interface TurnVars {
   lastTodoState: string;
   nextBriefNudge: number;  // init 5
   lastUserQuery: string;
-  extractedKeywords: string[];
+  lastBriefMessage: string;
+  lastHintFocus: string;
 }
 ```
 
