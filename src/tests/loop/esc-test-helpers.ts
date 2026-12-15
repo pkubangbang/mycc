@@ -19,6 +19,7 @@ import type { InputProvider } from '../../loop/input-provider.js';
 import type { RequestEmbeddingTracker } from '../../loop/request-embedding.js';
 import type { Triologue } from '../../loop/triologue.js';
 import { SteeringManager } from '../../loop/steering-manager.js';
+import { HintRound } from '../../loop/hint-round.js';
 
 // ============================================================================
 // Data factories
@@ -233,6 +234,7 @@ export function createMockMachineEnv(options: MockMachineEnvOptions): MachineEnv
       ...options.requestEmbeddingTracker
     } as unknown as RequestEmbeddingTracker,
     nextWtNudge: 0,
-    steering: options.steering ?? new SteeringManager()
+    steering: options.steering ?? new SteeringManager(),
+    hintRound: options.hintRound ?? new HintRound()
   };
 }

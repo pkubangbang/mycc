@@ -30,6 +30,7 @@ import type { HookExecutor, AugmentedToolCall, ProcessToolCallsResult } from '..
 import type { InputProvider } from './input-provider.js';
 import type { RequestEmbeddingTracker } from './request-embedding.js';
 import { SteeringManager, setSteeringManager } from './steering-manager.js';
+import { HintRound } from './hint-round.js';
 import { displayLetterBox } from '../utils/letter-box.js';
 import { loopEvents } from './loop-events.js';
 import { agentIO } from './agent-io.js';
@@ -85,6 +86,16 @@ export interface MachineEnv {
    * own data model instead of a module-level singleton.
    */
   steering: SteeringManager;
+  /**
+   * The hint round — COLLECT step 3's confusion-driven analysis.
+   *
+   * Installed the SAME way as `steering`: the composition root (`AgentStateMachine`)
+   * constructs the one instance this process uses and mounts it here. A loop
+   * enhancer reads its dependencies from the env it is handed, never from a
+   * module-level singleton, so a test substitutes a fake by building an env
+   * instead of mocking a module.
+   */
+  hintRound: HintRound;
 }
 
 /** Turn lifetime — fresh when entering PROMPT from STOP/startup, persists across COLLECT→LLM→HOOK iterations */
@@ -201,7 +212,8 @@ export class AgentStateMachine {
     sessionFilePath: string,
     handlers: Record<AgentState, StateHandler>,
     requestEmbeddingTracker: RequestEmbeddingTracker,
-    steering: SteeringManager = new SteeringManager()
+    steering: SteeringManager = new SteeringManager(),
+    hintRound: HintRound = new HintRound()
   ) {
     // The composition root owns the ONE steering queue of this process. The
     // serve layer (the only writer) reaches it through getSteeringManager(),
@@ -229,7 +241,8 @@ export class AgentStateMachine {
       crossroadOccurred: false,
       requestEmbeddingTracker,
       nextWtNudge: 0,
-      steering: steeringOwner
+      steering: steeringOwner,
+      hintRound
     };
     this.handlers = handlers;
   }

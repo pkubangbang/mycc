@@ -44,7 +44,7 @@ vi.mock('../../utils/llm-chat-minifier.js', () => ({
 }));
 
 // --- Imports after mocks ----------------------------------------------------
-import { HintRound, hintRound, detectRepeatedActions } from '../../loop/hint-round.js';
+import { HintRound, detectRepeatedActions } from '../../loop/hint-round.js';
 import { retryChat } from '../../engine/chat-provider.js';
 import { createMockMachineEnv, createTurnVars } from './esc-test-helpers.js';
 import { captureLoopEvents } from './loop-events-helper.js';
@@ -52,6 +52,7 @@ import { loopEvents } from '../../loop/loop-events.js';
 import type { TurnVars } from '../../loop/state-machine.js';
 import type { HintOutcome } from '../../loop/hint-round.js';
 import type { MachineEnv } from '../../loop/state-machine.js';
+import { AgentState, AgentStateMachine, type StateHandler } from '../../loop/state-machine.js';
 
 /** Build a valid hint JSON response (all required fields present). */
 function validHintResponse(overrides: Record<string, unknown> = {}) {
@@ -135,6 +136,11 @@ function live(round: HintRound): Harness {
   const h = harnesses.get(round);
   if (!h) throw new Error('No harness bound to this HintRound — call makeHarness() first.');
   return h;
+}
+
+/** The round the composition root installed on an env — the only instance a state uses. */
+function roundOf(env: MachineEnv): HintRound {
+  return env.hintRound;
 }
 
 /**
@@ -1057,8 +1063,24 @@ describe('Hint Round JSON Output', () => {
     expect(vi.mocked(retryChat).mock.calls.length).toBe(callsBefore);
   });
 
-  it('exposes the process-wide enhancer', () => {
-    expect(hintRound).toBeInstanceOf(HintRound);
+  it('exposes the installed enhancer through MachineEnv', async () => {
+    // The enhancer is installed by the composition root on the env it hands
+    // each state, so the round a COLLECT pass runs is the SAME instance the
+    // machine constructed — no module-level singleton to reach around it.
+    const machine = new AgentStateMachine(
+      makeHarness({}).env.triologue,
+      makeHarness({}).env.ctx,
+      'main',
+      makeHarness({}).env.conditions,
+      makeHarness({}).env.sequence,
+      makeHarness({}).env.hookExecutor,
+      makeHarness({}).env.inputProvider,
+      '/tmp/test-session.json',
+      {} as Record<AgentState, StateHandler>,
+      makeHarness({}).env.requestEmbeddingTracker
+    );
+    const env = (machine as unknown as { env: MachineEnv }).env;
+    expect(env.hintRound).toBeInstanceOf(HintRound);
   });
 
   // ---------------------------------------------------------------------------
@@ -1112,7 +1134,7 @@ describe('HintRound lifecycle hygiene', () => {
       wiki: makeWiki({ get: vi.fn(async () => [wikiHit('architecture')]) })
     });
 
-    const first = await runRound(hintRound, env, createTurnVars());
+    const first = await runRound(roundOf(env), env, createTurnVars());
     expect(first.kind).toBe('inject');
 
     // Count against a snapshot: earlier tests in this file share the mock.
@@ -1124,7 +1146,7 @@ describe('HintRound lifecycle hygiene', () => {
     const { env: secondEnv } = makeHarness({
       wiki: makeWiki({ get: vi.fn(async () => [wikiHit('pitfall')]) })
     });
-    const outcome = await runRound(hintRound, secondEnv, createTurnVars());
+    const outcome = await runRound(roundOf(secondEnv), secondEnv, createTurnVars());
 
     // The round landed again, and the hint names the SECOND env's domain: the
     // answer came from the argument, not from a cached first env.

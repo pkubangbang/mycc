@@ -27,6 +27,7 @@ import { Triologue } from './triologue.js';
 import { JsonlTranscriptWriter, asAppendablePiece, lastSeqInFile } from './triologue/transcript.js';
 import { agentIO } from './agent-io.js';
 import type { HintRoundPayload } from './loop-events.js';
+import { formatHintVerdict } from './hint-round.js';
 import { autoState } from './auto-state.js';
 import { runHealthCheck, displayStartupBanner } from './startup.js';
 import { loader } from '../context/shared/loader.js';
@@ -698,16 +699,11 @@ export async function main(): Promise<void> {
   // `loopEvents.emit` returns immediately when nothing is subscribed, so an
   // event with no consumer is invisible even under `-v`. This is that
   // consumer: the hint round runs several times per turn and was previously
-  // silent on every path except its own ad-hoc verbose lines.
+  // silent on every path except its own ad-hoc verbose lines. The LINE itself
+  // is built by `formatHintVerdict` beside the payload it renders, so a test
+  // asserts the projection instead of this binding's source text.
   loopEvents.on('hint_round', (payload) => {
-    const p = payload as HintRoundPayload;
-    const cause = p.abortCause ? ` abortCause=${p.abortCause}` : '';
-    agentIO.verbose(
-      'hint',
-      `hint_round gateOpen=${p.gateOpen} confusion=${p.confusionIndex} messages=${p.messageCount} outcome=${p.outcome} attempts=${p.attempts}${cause}${
-        p.focusOn ? ` focus=${JSON.stringify(p.focusOn)}` : ''
-      }`
-    );
+    agentIO.verbose('hint', formatHintVerdict(payload as HintRoundPayload));
   });
 
   // ── Run state machine (REPL loop) with resilient retry ──

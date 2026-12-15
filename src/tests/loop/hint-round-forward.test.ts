@@ -15,18 +15,15 @@
  * `hint-round.test.ts` therefore cannot guard the forwarder — it asserts the
  * EMIT side. This file asserts the BINDING to the production forwarder.
  *
- * WHY THE PRODUCTION SOURCE IS READ HERE
- * --------------------------------------
- * The forwarder lives inline in `agent-repl.ts` (a `main`-scope closure, not
- * importable), so the binding is asserted STRUCTURALLY on the real text — the
- * same technique as `src/tests/serve/clear-boundary.test.ts`. A local copy of
- * the forwarder would only test itself: mutate the production line and a copy
- * stays green.
- *
- * The structural half pins the SHAPE (the exact format string, the fields, the
- * registration order). The behavioural half below drives the shared emitter
- * and asserts what an operator must be able to read back, which is what the
- * format string is for.
+ * WHY ONLY ONE STRUCTURAL ASSERTION REMAINS
+ * -----------------------------------------
+ * The LINE is built by `formatHintVerdict()` (loop/hint-round.ts), which is
+ * importable, so every field-level expectation below drives the REAL
+ * projection. A local copy of the format string would only test itself, which
+ * is why the old version of this file had to read production source text.
+ * What cannot be imported is the SUBSCRIPTION itself (a `main()`-scope
+ * binding), so exactly one assertion still reads `agent-repl.ts` as text —
+ * the one that pins the subscription's existence and its position.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,20 +40,12 @@ vi.mock('../../loop/agent-io.js', () => ({
 }));
 
 import { agentIO } from '../../loop/agent-io.js';
+import { formatHintVerdict } from '../../loop/hint-round.js';
 
 /** The production source of the process entry point, read once per suite. */
 const agentReplSource = fs.readFileSync(path.join(process.cwd(), 'src/loop/agent-repl.ts'), 'utf-8');
 
-/** The forwarder's body, sliced out of `main()` by its own registration. */
-function forwarderBody(): string {
-  const start = agentReplSource.indexOf("loopEvents.on('hint_round'");
-  expect(start).toBeGreaterThan(-1);
-  // The subscriber is a short arrow function followed by a blank line and the
-  // next comment; slice generously and assert on the inside.
-  return agentReplSource.slice(start, start + 900);
-}
-
-/** The verbose call the forwarder is expected to make. */
+/** The verbose calls the forwarder is expected to make. */
 function hintVerboseCalls(): string[] {
   return vi
     .mocked(agentIO.verbose)
@@ -64,12 +53,21 @@ function hintVerboseCalls(): string[] {
     .map(([, message]) => message as string);
 }
 
-describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
-  describe('production binding', () => {
-    it('subscribes to the event at all — the sole output path for P01', () => {
-      expect(agentReplSource).toContain("loopEvents.on('hint_round'");
-    });
+/** A full payload; overrides name the field under test. */
+function payload(overrides: Partial<HintRoundPayload> = {}): HintRoundPayload {
+  return {
+    gateOpen: true,
+    confusionIndex: 12,
+    messageCount: 8,
+    outcome: 'injected',
+    attempts: 1,
+    focusOn: '',
+    ...overrides
+  };
+}
 
+describe('hint_round → operator forwarder', () => {
+  describe('production binding', () => {
     it('subscribes BEFORE machine.run(), so no verdict is emitted unheard', () => {
       const subscribeAt = agentReplSource.indexOf("loopEvents.on('hint_round'");
       const runAt = agentReplSource.indexOf('await machine.run()');
@@ -77,33 +75,38 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
       expect(runAt).toBeGreaterThan(-1);
       expect(subscribeAt).toBeLessThan(runAt);
     });
+  });
 
+  describe('the projected line (formatHintVerdict)', () => {
     it('renders every payload field the event carries', () => {
-      const body = forwarderBody();
-      // The literal format string: field by field, exactly as an operator reads
-      // it. A renamed or dropped field breaks `-v` output, not this assertion's
-      // subject — so the assertion lives on the production text.
-      expect(body).toContain('hint_round gateOpen=${p.gateOpen}');
-      expect(body).toContain('confusion=${p.confusionIndex}');
-      expect(body).toContain('messages=${p.messageCount}');
-      expect(body).toContain('outcome=${p.outcome}');
-      expect(body).toContain('attempts=${p.attempts}');
-      expect(body).toContain('abortCause=${p.abortCause}');
-      expect(body).toContain('focus=${JSON.stringify(p.focusOn)}');
-    });
-
-    it('routes the line through agentIO.verbose on the `hint` channel', () => {
-      const body = forwarderBody();
-      expect(body).toContain("agentIO.verbose(\n      'hint',");
-      expect(body).not.toContain('console.log');
+      const line = formatHintVerdict(
+        payload({ gateOpen: false, confusionIndex: 3, messageCount: 2, outcome: 'failed', attempts: 3, focusOn: 'x' })
+      );
+      expect(line).toContain('gateOpen=false');
+      expect(line).toContain('confusion=3');
+      expect(line).toContain('messages=2');
+      expect(line).toContain('outcome=failed');
+      expect(line).toContain('attempts=3');
+      expect(line).toContain('focus="x"');
     });
 
     it('omits an absent abortCause / focusOn instead of printing undefined', () => {
-      const body = forwarderBody();
-      // Both are conditionally concatenated; an unconditional interpolation
-      // would render `abortCause=undefined` on every successful round.
-      expect(body).toContain('p.abortCause ?');
-      expect(body).toContain('p.focusOn ?');
+      const line = formatHintVerdict(payload({ gateOpen: false, outcome: 'skipped', attempts: 0 }));
+      expect(line).not.toContain('undefined');
+      expect(line).not.toContain('abortCause');
+      expect(line).not.toContain('focus');
+    });
+
+    it('prints the abort cause when one is present', () => {
+      expect(formatHintVerdict(payload({ outcome: 'aborted', attempts: 2, abortCause: 'fault-during-esc' }))).toContain(
+        'abortCause=fault-during-esc'
+      );
+    });
+
+    it('keeps the operator-readable prefix stable', () => {
+      expect(formatHintVerdict(payload({ gateOpen: false, outcome: 'skipped', attempts: 0 }))).toBe(
+        'hint_round gateOpen=false confusion=12 messages=8 outcome=skipped attempts=0'
+      );
     });
   });
 
@@ -113,17 +116,9 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
     beforeEach(() => {
       vi.clearAllMocks();
       loopEvents.clear();
-      // Mirrors the production subscriber: the same channel and format as the
-      // structural assertions above pin.
+      // Mirrors the production subscriber: `agent-repl.ts` binds exactly this.
       off = loopEvents.on('hint_round', (payload) => {
-        const p = payload as HintRoundPayload;
-        const cause = p.abortCause ? ` abortCause=${p.abortCause}` : '';
-        agentIO.verbose(
-          'hint',
-          `hint_round gateOpen=${p.gateOpen} confusion=${p.confusionIndex} messages=${p.messageCount} outcome=${p.outcome} attempts=${p.attempts}${cause}${
-            p.focusOn ? ` focus=${JSON.stringify(p.focusOn)}` : ''
-          }`
-        );
+        agentIO.verbose('hint', formatHintVerdict(payload as HintRoundPayload));
       });
     });
 
@@ -134,14 +129,10 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
     });
 
     it('reports the gate-closed verdict (the silent path the event exists for)', () => {
-      loopEvents.emit('hint_round', {
-        gateOpen: false,
-        confusionIndex: 9,
-        messageCount: 8,
-        outcome: 'skipped',
-        attempts: 0,
-        focusOn: ''
-      } satisfies HintRoundPayload);
+      loopEvents.emit(
+        'hint_round',
+        payload({ gateOpen: false, confusionIndex: 9, messageCount: 8, outcome: 'skipped', attempts: 0 })
+      );
 
       expect(hintVerboseCalls()).toEqual([
         'hint_round gateOpen=false confusion=9 messages=8 outcome=skipped attempts=0'
@@ -149,14 +140,7 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
     });
 
     it('carries the focus on a successful injection', () => {
-      loopEvents.emit('hint_round', {
-        gateOpen: true,
-        confusionIndex: 12,
-        messageCount: 8,
-        outcome: 'injected',
-        attempts: 1,
-        focusOn: 'intent-language syntax'
-      } satisfies HintRoundPayload);
+      loopEvents.emit('hint_round', payload({ focusOn: 'intent-language syntax' }));
 
       expect(hintVerboseCalls()).toEqual([
         'hint_round gateOpen=true confusion=12 messages=8 outcome=injected attempts=1 focus="intent-language syntax"'
@@ -164,14 +148,7 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
     });
 
     it('carries the spent attempt count on a failed analysis', () => {
-      loopEvents.emit('hint_round', {
-        gateOpen: true,
-        confusionIndex: 12,
-        messageCount: 8,
-        outcome: 'failed',
-        attempts: 3,
-        focusOn: ''
-      } satisfies HintRoundPayload);
+      loopEvents.emit('hint_round', payload({ outcome: 'failed', attempts: 3 }));
 
       expect(hintVerboseCalls()).toEqual([
         'hint_round gateOpen=true confusion=12 messages=8 outcome=failed attempts=3'
@@ -179,15 +156,7 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
     });
 
     it('carries the abort cause when ESC wins', () => {
-      loopEvents.emit('hint_round', {
-        gateOpen: true,
-        confusionIndex: 12,
-        messageCount: 8,
-        outcome: 'aborted',
-        attempts: 2,
-        focusOn: '',
-        abortCause: 'esc'
-      } satisfies HintRoundPayload);
+      loopEvents.emit('hint_round', payload({ outcome: 'aborted', attempts: 2, abortCause: 'esc' }));
 
       expect(hintVerboseCalls()).toEqual([
         'hint_round gateOpen=true confusion=12 messages=8 outcome=aborted attempts=2 abortCause=esc'
@@ -200,14 +169,7 @@ describe('hint_round → operator forwarder (wired in agent-repl.ts)', () => {
       off?.();
       off = undefined;
 
-      loopEvents.emit('hint_round', {
-        gateOpen: false,
-        confusionIndex: 0,
-        messageCount: 0,
-        outcome: 'skipped',
-        attempts: 0,
-        focusOn: ''
-      } satisfies HintRoundPayload);
+      loopEvents.emit('hint_round', payload({ gateOpen: false, confusionIndex: 0, messageCount: 0, outcome: 'skipped' }));
 
       expect(hintVerboseCalls()).toEqual([]);
     });

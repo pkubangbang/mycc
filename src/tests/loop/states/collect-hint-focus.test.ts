@@ -25,7 +25,6 @@ const { hintRun, suggestSkillRun } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../loop/hint-round.js', () => ({
-  hintRound: { run: hintRun },
   HintRound: class {
     run = hintRun;
   }
@@ -88,7 +87,7 @@ describe('COLLECT step 3 — the hint focus lands on the turn', () => {
       note: '**Blocker:** stuck on the parser',
       focusOn: 'parser recovery'
     } as never);
-    const env = createMockMachineEnv({ triologue: makeTriologue() });
+    const env = createMockMachineEnv({ triologue: makeTriologue(), hintRound: { run: hintRun } as never });
     const turn = createTurnVars();
 
     const result = await handleCollect(env as never, turn, createChatData());
@@ -107,7 +106,7 @@ describe('COLLECT step 3 — the hint focus lands on the turn', () => {
     // The regression this contract exists for: an outcome shape that carries
     // the note but no focus must not silently write `undefined`.
     hintRun.mockResolvedValue({ kind: 'inject', note: '**Blocker:** x' } as never);
-    const env = createMockMachineEnv({ triologue: makeTriologue() });
+    const env = createMockMachineEnv({ triologue: makeTriologue(), hintRound: { run: hintRun } as never });
     // Seeded, not left at the fixture default: `toBeFalsy()` accepted both ''
     // and undefined, so "wrote undefined" and "deleted the assignment" were
     // both green. A stale value makes the two behaviours distinguishable.

@@ -76,14 +76,11 @@ vi.mock('../../../context/worktree-store.js', () => ({
 
 // HintRound seam: hint-round.ts owns the WHOLE feature (gate + mechanism) as a
 // stateless enhancer, so we mock `run` — it is the seam that decides
-// 'stop' / 'inject' / 'continue'. `hintRun` is hoisted so the vi.mock factory
-// (also hoisted) can reference it.
+// 'stop' / 'inject' / 'continue'. The enhancer is installed on the env by the
+// composition root, so the fake arrives by INJECTING a run mock into the
+// env builder (`createMockMachineEnv({ hintRound })`) — no module mock needed.
 const { hintRun } = vi.hoisted(() => ({ hintRun: vi.fn() }));
-vi.mock('../../../loop/hint-round.js', () => ({
-  hintRound: {
-    run: hintRun
-  }
-}));
+const hintRoundFake = { run: hintRun } as never;
 
 // Triologue stub: configurable message count + the methods collect.ts touches.
 vi.mock('../../../loop/triologue.js', () => {
@@ -138,7 +135,7 @@ describe('handleCollect — ESC during hint generation', () => {
     const ctx = createMockContext({
       core: { getConfusionIndex: vi.fn(() => 15) } as never
     });
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     env.ctx = ctx;
     // ESC during hint generation surfaces from the enhancer as 'stop'; the
     // handler's only contract is to translate that into AgentState.STOP.
@@ -162,7 +159,7 @@ describe('handleCollect — ESC during hint generation', () => {
         resetConfusionIndex: vi.fn()
       } as never
     });
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     env.ctx = ctx;
     env.ctx.core.escAware = vi.fn(async (_operation: any, cleanup: any) => {
       return cleanup(new AbortController());
@@ -188,7 +185,7 @@ describe('handleCollect — ESC during hint generation', () => {
         brief: vi.fn()
       } as never
     });
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     env.ctx = ctx;
     // escAware runs the operation normally (no ESC)
     env.ctx.core.escAware = vi.fn(async (operation: any) => {
@@ -217,7 +214,7 @@ describe('handleCollect — ESC during hint generation', () => {
     const ctx = createMockContext({
       core: { getConfusionIndex: vi.fn(() => 5) } as never // < 10
     });
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     env.ctx = ctx;
 
     const turn = createTurnVars();
@@ -251,7 +248,7 @@ describe('handleCollect — ESC during hint generation', () => {
           brief: vi.fn()
         } as never
       });
-      const env = createMockMachineEnv({ triologue });
+      const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
       env.ctx = ctx;
       // escAware runs the operation normally (no ESC) → returns 'failed'
       env.ctx.core.escAware = vi.fn(async (operation: any) => {
@@ -295,7 +292,7 @@ describe('handleCollect — ESC during hint generation', () => {
     const peekMails = vi.fn(() => [{ from: 'dev1', title: 'hi', content: 'working on it' }]) as never;
     const collectMails = vi.fn(() => [{ from: 'dev1', title: 'hi', content: 'working on it' }]) as never;
     const ctx = createMockContext({ mail: { peekMails, collectMails } });
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     env.ctx = ctx;
 
     const turn = createTurnVars();
@@ -329,7 +326,7 @@ describe('handleCollect — ESC during hint generation', () => {
       kind: 'inject',
       note: '**Blocker:** stuck on the parser'
     } as never);
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -353,7 +350,7 @@ describe('handleCollect — ESC during hint generation', () => {
   });
 
   it('does not touch the triologue when the round reports no hint', async () => {
-    const env = createMockMachineEnv({ triologue });
+    const env = createMockMachineEnv({ triologue, hintRound: hintRoundFake });
     const turn = createTurnVars();
     const chat = createChatData();
 
@@ -364,7 +361,7 @@ describe('handleCollect — ESC during hint generation', () => {
   });
 
   it('never runs the hint round in a child process (children mail the lead)', async () => {
-    const env = createMockMachineEnv({ triologue, scope: 'child' });
+    const env = createMockMachineEnv({ triologue, scope: 'child', hintRound: hintRoundFake });
     env.ctx = createMockContext({
       core: { getConfusionIndex: vi.fn(() => 30), brief: vi.fn() } as never
     });

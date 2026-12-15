@@ -1140,10 +1140,19 @@ function buildStateSections(env: MachineEnv): string[] {
 }
 
 /**
- * Process-wide enhancer. Owns the COLLECT step-3 hint-round policy AND
- * mechanism (gate + state sections + ESC wiring + outcome handling + LLM
- * analysis), and reports whether a [HINT] note must be posted. Stateless:
- * the env arrives per call and the hint flow's only dedup is the
- * cross-cutting confusion index on `ctx.core`.
+ * Render one `hint_round` verdict as the single operator-readable line.
+ *
+ * The loop enhancer EMITS a verdict and never narrates it (see the module
+ * header): observability is a channel, not a conversation write. This
+ * formatter is the projection half of that contract, kept beside the payload
+ * producer so the fields and their labels cannot drift, and exportable so a
+ * test can assert the LINE rather than the source text that builds it.
  */
-export const hintRound = new HintRound();
+export function formatHintVerdict(p: HintRoundPayload): string {
+  const cause = p.abortCause ? ` abortCause=${p.abortCause}` : '';
+  const focus = p.focusOn ? ` focus=${JSON.stringify(p.focusOn)}` : '';
+  return (
+    `hint_round gateOpen=${p.gateOpen} confusion=${p.confusionIndex} messages=${p.messageCount} ` +
+    `outcome=${p.outcome} attempts=${p.attempts}${cause}${focus}`
+  );
+}

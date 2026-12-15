@@ -11,7 +11,6 @@ import { agentIO } from '../agent-io.js';
 import { autoState } from '../auto-state.js';
 import { isVerbose } from '../../config.js';
 import { isTransientError } from '../../engine/chat-helpers.js';
-import { hintRound } from '../hint-round.js';
 import { skillSuggester } from './collect-skill.js';
 import { listWorktrees } from '../../context/worktree-store.js';
 import { buildOutputBehaviorDigest } from '../prompts/common.js';
@@ -645,7 +644,7 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
     //    outcome is landed here, so every conversation mutation of this pass
     //    happens inside the state machine.
     if (env.scope === 'main') {
-      const hint = await hintRound.run(env);
+      const hint = await env.hintRound.run(env);
       if (hint.kind === 'stop') return AgentState.STOP;
       if (hint.kind === 'inject') {
         // Landing the note and committing its bookkeeping are ONE act owned by
