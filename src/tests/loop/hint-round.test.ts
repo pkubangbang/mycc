@@ -1,8 +1,8 @@
 /**
- * hint-round.test.ts — Tests for the HintRound participant and the hint-round
+ * hint-round.test.ts — Tests for the HintRound enhancer and the hint-round
  * JSON output format.
  *
- * OWNERSHIP: the feature lives in one stateless participant, `HintRound`
+ * OWNERSHIP: the feature lives in one stateless enhancer, `HintRound`
  * (loop/hint-round.ts). Its `run(env)` takes the live MachineEnv as an
  * ARGUMENT and returns a HintOutcome — the [HINT] note is carried in the
  * outcome and landed by the caller (COLLECT). The triologue double below
@@ -124,11 +124,11 @@ interface Harness {
 /**
  * Harnesses created by the current test. The triologue double records the
  * delivered [HINT] note text, so tests can inspect what the round produced
- * without the participant writing to the conversation itself.
+ * without the enhancer writing to the conversation itself.
  */
 const harnesses = new Map<HintRound, Harness>();
 
-/** Resolve the harness bound to a round (or the process-wide participant). */
+/** Resolve the harness bound to a round (or the process-wide enhancer). */
 function live(round: HintRound): Harness {
   const h = harnesses.get(round);
   if (!h) throw new Error('No harness bound to this HintRound — call makeHarness() first.');
@@ -205,7 +205,7 @@ function makeHarness(
 }
 
 /**
- * Run the participant the way COLLECT does: call `run(env)` and land an
+ * Run the enhancer the way COLLECT does: call `run(env)` and land an
  * 'inject' outcome on the triologue. Returns the outcome so tests can assert
  * on the decision itself.
  */
@@ -925,10 +925,10 @@ describe('Hint Round JSON Output', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // participant lifecycle
+  // enhancer lifecycle
   // ---------------------------------------------------------------------------
 
-  it('is a fresh, unbound participant until run() is handed an env', async () => {
+  it('is a fresh, unbound enhancer until run() is handed an env', async () => {
     const round = new HintRound();
     const { env: quietEnv } = makeHarness({ wiki: makeWiki(), confusionIndex: 0 });
     expect(signalOf(await runRound(round, quietEnv, createTurnVars()))).toBe('continue');
@@ -944,7 +944,7 @@ describe('Hint Round JSON Output', () => {
     // Round 1 opens the gate on the loud env.
     expect((await runRound(round, loudEnv, createTurnVars())).kind).toBe('inject');
 
-    // Round 2 hands the SAME instance a quiet env. A participant that had kept
+    // Round 2 hands the SAME instance a quiet env. An enhancer that had kept
     // the first env (or any binding) would still pass the gate and call the LLM.
     const { env: quietEnv } = makeHarness({ wiki: makeWiki(), confusionIndex: 0 });
     const callsBefore = vi.mocked(retryChat).mock.calls.length;
@@ -952,7 +952,7 @@ describe('Hint Round JSON Output', () => {
     expect(vi.mocked(retryChat).mock.calls.length).toBe(callsBefore);
   });
 
-  it('exposes the process-wide participant', () => {
+  it('exposes the process-wide enhancer', () => {
     expect(hintRound).toBeInstanceOf(HintRound);
   });
 
@@ -1014,7 +1014,7 @@ describe('HintRound lifecycle hygiene', () => {
     const callsBefore = vi.mocked(retryChat).mock.calls.length;
 
     // A DIFFERENT env for the second composition, distinguished by what its
-    // own wiki returns: a participant reading a stale binding would answer
+    // own wiki returns: an enhancer reading a stale binding would answer
     // from the FIRST env's wiki and report its domain instead.
     const { env: secondEnv } = makeHarness({
       wiki: makeWiki({ get: vi.fn(async () => [wikiHit('pitfall')]) })
@@ -1051,7 +1051,7 @@ describe('HintRound confusion-index reset contract', () => {
     expect(env.ctx.core.resetConfusionIndex).toHaveBeenCalledTimes(1);
   });
 
-  it('does NOT reset when the gate is closed for a fresh participant', async () => {
+  it('does NOT reset when the gate is closed for a fresh enhancer', async () => {
     const round = new HintRound();
     const { env: quietEnv } = makeHarness({ wiki: makeWiki(), confusionIndex: 0 });
     const signal = await runRound(round, quietEnv, createTurnVars());

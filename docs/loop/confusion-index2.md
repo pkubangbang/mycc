@@ -120,7 +120,7 @@ Child process (`src/context/teammate-worker.ts`) uses the same set.
 
 ### Main Process
 
-The thresholds and the whole trigger live in the stateless participant `hintRound`
+The thresholds and the whole trigger live in the stateless enhancer `hintRound`
 (`src/loop/hint-round.ts`), not in `collect.ts`:
 
 ```typescript
@@ -148,7 +148,7 @@ if (env.scope === 'main') {
 }
 ```
 
-The participant reads triologue / ctx / sequence from that `env` argument and
+The enhancer reads triologue / ctx / sequence from that `env` argument and
 runs the analysis under `escAware` (ESC during generation yields
 `{ kind: 'stop' }` so the caller returns STOP for centralized wrap-up). It never
 writes the conversation and never clears the confusion signal: the caller lands

@@ -641,7 +641,7 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
     const { firstSteerNote } = await collectMailsAndInput(env, replaceTopic);
 
     // 3. Hint round. Main scope only (children mail the lead for guidance
-    //    instead), and the PARTICIPANT never writes on its own: an 'inject'
+    //    instead), and the ENHANCER never writes on its own: an 'inject'
     //    outcome is landed here, so every conversation mutation of this pass
     //    happens inside the state machine.
     if (env.scope === 'main') {

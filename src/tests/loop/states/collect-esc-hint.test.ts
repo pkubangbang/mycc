@@ -14,7 +14,7 @@
  *
  * The hint round no longer routes through the Triologue facade
  * (Triologue.generateHintRound() is deleted). The feature is now the
- * HintRound participant in loop/hint-round.ts. This test therefore
+ * HintRound enhancer in loop/hint-round.ts. This test therefore
  * mocks `loop/hint-round.js` so `hintRound.run` is the seam
  * that decides 'stop' / 'inject' / 'continue'. The hint round NEVER signals
  * compaction — there is no 'compact' outcome (compaction is owned by
@@ -63,7 +63,7 @@ vi.mock('../../../context/worktree-store.js', () => ({
 }));
 
 // HintRound seam: hint-round.ts owns the WHOLE feature (gate + mechanism) as a
-// stateless participant, so we mock `run` — it is the seam that decides
+// stateless enhancer, so we mock `run` — it is the seam that decides
 // 'stop' / 'inject' / 'continue'. `hintRun` is hoisted so the vi.mock factory
 // (also hoisted) can reference it.
 const { hintRun } = vi.hoisted(() => ({ hintRun: vi.fn() }));
@@ -108,7 +108,7 @@ describe('handleCollect — ESC during hint generation', () => {
     vi.clearAllMocks();
     agentIO.setNeglectedMode(false);
     // Default: the hint round is a no-op that reports 'continue'. The
-    // participant owns the gate AND the confusion reset, so this test only
+    // enhancer owns the gate AND the confusion reset, so this test only
     // asserts how handleCollect reacts to the returned HintOutcome.
     hintRun.mockReset();
     hintRun.mockResolvedValue({ kind: 'continue' } as never);
@@ -128,7 +128,7 @@ describe('handleCollect — ESC during hint generation', () => {
     });
     const env = createMockMachineEnv({ triologue });
     env.ctx = ctx;
-    // ESC during hint generation surfaces from the participant as 'stop'; the
+    // ESC during hint generation surfaces from the enhancer as 'stop'; the
     // handler's only contract is to translate that into AgentState.STOP.
     hintRun.mockResolvedValue({ kind: 'stop' } as never);
 
@@ -189,7 +189,7 @@ describe('handleCollect — ESC during hint generation', () => {
     const result = await handleCollect(env, turn, chat);
 
     expect(result).toBe(AgentState.LLM);
-    // The gate + the confusion reset now live INSIDE the participant, so this
+    // The gate + the confusion reset now live INSIDE the enhancer, so this
     // handler test asserts only the wiring: the round ran once with the live
     // env + turn, and a 'continue' outcome lets the pass proceed to LLM.
     expect(hintRun).toHaveBeenCalledTimes(1);
@@ -197,9 +197,9 @@ describe('handleCollect — ESC during hint generation', () => {
     expect(resetFn).not.toHaveBeenCalled();
   });
 
-  it('should still run the participant (which owns the gate) when confusion is low', async () => {
+  it('should still run the enhancer (which owns the gate) when confusion is low', async () => {
     // OWNERSHIP: the confusion gate now lives INSIDE hintRound.run, so the
-    // handler no longer short-circuits. What it must do is CALL the participant
+    // handler no longer short-circuits. What it must do is CALL the enhancer
     // exactly once and let its 'continue' verdict proceed to LLM.
     vi.mocked(triologue.getMessagesRaw).mockReturnValue(makeMessages(8));
     const ctx = createMockContext({
@@ -227,7 +227,7 @@ describe('handleCollect — ESC during hint generation', () => {
 
   describe('hint-round failure (kind === "continue" after a failed analysis)', () => {
     // Helper to build an env wired for the failed branch: enough messages,
-    // high confusion, and a participant that reports 'continue' WITHOUT an
+    // high confusion, and an enhancer that reports 'continue' WITHOUT an
     // injected note (exactly what a bounded malformed-output failure yields).
     function makeFailedEnv() {
       vi.mocked(triologue.getMessagesRaw).mockReturnValue(makeMessages(8));
@@ -316,7 +316,7 @@ describe('handleCollect — ESC during hint generation', () => {
 
     const result = await handleCollect(env, turn, chat);
 
-    // The participant reports the text; the STATE MACHINE writes it. Both the
+    // The enhancer reports the text; the STATE MACHINE writes it. Both the
     // category and the body matter: collect-skill matches prior hints by the
     // '[hint]' prefix, so a renamed category would silently kill that dedup.
     expect(vi.mocked(triologue.note)).toHaveBeenCalledWith('HINT', '**Blocker:** stuck on the parser');
@@ -349,7 +349,7 @@ describe('handleCollect — ESC during hint generation', () => {
 
     await handleCollect(env, turn, chat);
 
-    // The scope gate lives at the call site since the participant became
+    // The scope gate lives at the call site since the enhancer became
     // stateless — this assertion is what keeps it there.
     expect(hintRun).not.toHaveBeenCalled();
   });

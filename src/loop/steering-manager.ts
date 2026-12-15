@@ -1,6 +1,12 @@
 /**
  * steering-manager.ts - the loop-owned steering queue for WebUI mid-task notes
  *
+ * LOOP ENHANCER. Like `HintRound` (see hint-round.ts), this is a loop enhancer:
+ * a collaborator the loop consults inside a step, constructed ONCE by the
+ * composition root and handed to the states that read it. It owns no binding
+ * to a state and no per-round state — only the process-wide queue and its
+ * monotonic revision.
+ *
  * WebUI mid-task steering (notes sent from the browser while the agent works)
  * used to live as an incidental field on ServeHub (`steeringQueue`). That
  * placement caused four defects:

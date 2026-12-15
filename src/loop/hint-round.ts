@@ -1,6 +1,15 @@
 /**
- * hint-round.ts - Hint round: a stateless PARTICIPANT that owns the WHOLE
- * feature (policy + mechanism) and receives its dependencies per call.
+ * hint-round.ts - Hint round: a LOOP-ENHANCER that owns the WHOLE feature
+ * (policy + mechanism) and receives its dependencies per call.
+ *
+ * LOOP ENHANCERS
+ * --------------
+ * A loop enhancer is a stateless participant OF THE LOOP — one collaborator a
+ * state consults inside its step, holding no `MachineEnv` binding and no
+ * cross-round state. `HintRound` (COLLECT's step-3 hint policy) and
+ * `SteeringManager` (the revisioned steering queue) are the two enhancers
+ * today; both are built once by the composition root and handed to the state
+ * that needs them, so the dependency surface stays visible at the call site.
  *
  * OWNERSHIP
  * ---------
@@ -10,19 +19,19 @@
  *                                   ├─ validateHintData
  *                                   └─ preFilterWikiSuggestion
  *
- * The participant holds NO reference to `MachineEnv`. `run()` takes the live
+ * The enhancer holds NO reference to `MachineEnv`. `run()` takes the live
  * env as an argument and threads it down to `generate()` / the wiki pre-filter,
  * so the dependency surface is visible at the call site and a test can drive
  * the feature with any env — no binding step, no module-level mutable state.
  *
- * The participant holds no cross-round state either: the only dedup signal is
+ * The enhancer holds no cross-round state either: the only dedup signal is
  * the cross-cutting confusion index on `ctx.core`, which other states
  * (llm/hook/prompt) also reset. A second composition therefore shares it
  * safely.
  *
  * The [HINT] note is NOT written here: `run()` reports it in the returned
  * `HintOutcome` and the CALLER (COLLECT) lands it on the triologue, so the
- * participant never writes the conversation — it only posts briefs, while the
+ * enhancer never writes the conversation — it only posts briefs, while the
  * confusion-index reset belongs to the CALLER once the note has landed.
  *
  * SCOPE
@@ -42,7 +51,7 @@
  *  - `{ kind: 'stop' }` — ESC during generation; the caller returns STOP for
  *                    centralized wrap-up.
  * `resetConfusionIndex()` is the CALLER's act, after the note lands — the
- * participant never touches it.
+ * enhancer never touches it.
  */
 
 import type { MachineEnv } from './state-machine.js';
@@ -243,7 +252,7 @@ function commonErrorPrefix(results: string[]): string | null {
 }
 
 /**
- * HintRound — stateless participant owning the whole hint-round feature.
+ * HintRound — stateless enhancer owning the whole hint-round feature.
  *
  * Entry point:
  *   run(env) — COLLECT step 3: gate → generate → handle the outcome.
@@ -1020,7 +1029,7 @@ function buildStateSections(env: MachineEnv): string[] {
 }
 
 /**
- * Process-wide participant. Owns the COLLECT step-3 hint-round policy AND
+ * Process-wide enhancer. Owns the COLLECT step-3 hint-round policy AND
  * mechanism (gate + state sections + ESC wiring + outcome handling + LLM
  * analysis), and reports whether a [HINT] note must be posted. Stateless:
  * the env arrives per call and the hint flow's only dedup is the
