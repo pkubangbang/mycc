@@ -6,14 +6,15 @@
  * --------------
  * A loop enhancer is a stateless participant OF THE LOOP — one collaborator a
  * state consults inside its step, holding no `MachineEnv` binding and no
- * cross-round state. `HintRound` (COLLECT's step-3 hint policy) and
- * `SteeringManager` (the revisioned steering queue) are the two enhancers
- * today; both are built once by the composition root and handed to the state
- * that needs them, so the dependency surface stays visible at the call site.
+ * cross-round state, and INSTALLED as an instance the composition root mounts
+ * on the env. `HintRound` (COLLECT's step-3 policy) and `SteeringManager` (the
+ * revisioned steering queue) are the two enhancers today; both arrive through
+ * `MachineEnv.hintRound` / `MachineEnv.steering`, never as a module singleton,
+ * so a test substitutes a fake by building an env instead of mocking a module.
  *
  * OWNERSHIP
  * ---------
- *     collect.ts → hintRound.run(env) → HintOutcome
+ *     collect.ts → env.hintRound.run(env) → HintOutcome
  *                     ├─ gate + breakdown + escAware + outcome  (policy)
  *                     └─ generate → retryLoop
  *                                   ├─ validateHintData
@@ -31,8 +32,10 @@
  *
  * The [HINT] note is NOT written here: `run()` reports it in the returned
  * `HintOutcome` and the CALLER (COLLECT) lands it on the triologue, so the
- * enhancer never writes the conversation — it only posts briefs, while the
- * confusion-index reset belongs to the CALLER once the note has landed.
+ * enhancer never writes the CONVERSATION — it only posts briefs, while the
+ * confusion-index reset belongs to the CALLER once the note has landed. It
+ * DOES emit its verdict on the observability channel (`hint_round`), which is
+ * a separate, read-only path: a trace is not a conversation write.
  *
  * SCOPE
  * -----

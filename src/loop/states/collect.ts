@@ -743,10 +743,13 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
     // `if (agentIO.getAuto()) return true;` guard — autonomous operation must
     // never block on a user) → we return COLLECT to re-enter the turn, which
     // regenerates the hint round (confusionIndex is still ≥ threshold since
-    // the failure was before resetConfusionIndex — EXCEPT a failure while
-    // LANDING the hint note in step 3: that reset has already run, so such a
-    // retry re-enters COLLECT without a hint round). In interactive mode the
-    // user is asked "Retry? [Y/n]" just like the LLM state does.
+    // the failure was before resetConfusionIndex). The ONE exception is a
+    // failure while LANDING the hint note in step 3: `resetConfusionIndex()`
+    // is the LAST statement of that try block, so it has NOT run either — the
+    // retry re-enters COLLECT with the signal intact and the hint round runs
+    // again, which is what keeps "the note never landed" from silently
+    // consuming the trigger. In interactive mode the user is asked
+    // "Retry? [Y/n]" just like the LLM state does.
     //
     // Circuit breaker: a per-turn counter (turn.collectTransientRetries,
     // reset to 0 on any clean COLLECT pass) caps consecutive retries at

@@ -18,6 +18,8 @@
 // Event Types
 // ============================================================================
 
+import type { HintAbortCause } from './hint-round.js';
+
 export const LOOP_EVENT_TYPES = [
   'state_transition',
   'llm_call',
@@ -167,7 +169,7 @@ export interface HintRoundPayload {
   attempts: number;
   focusOn: string;
   /** Present only on `aborted`: which of the three stops fired. */
-  abortCause?: 'esc' | 'neglected' | 'fault-during-esc';
+  abortCause?: HintAbortCause;
 }
 
 export type LoopEventPayload =
@@ -234,6 +236,12 @@ class LoopEventEmitter {
    *
    * No listeners: return before allocating an entry. With listeners, notify
    * them regardless of trace mode; retain entries only when tracing is enabled.
+   *
+   * A THROWING SUBSCRIBER CANNOT REACH THE CALLER. Observability is a channel,
+   * never control flow: without this guard a listener's exception would
+   * propagate out of whatever state emitted the event (e.g. `hint_round` is
+   * emitted from inside the hint round) and change which state runs next. Each
+   * subscriber is isolated, and the rest of the set still runs.
    */
   emit(event: LoopEventType, payload: unknown): void {
     const set = this.listeners.get(event);
@@ -242,7 +250,17 @@ class LoopEventEmitter {
     const entry: TraceEntry = { event, payload, timestamp: Date.now() };
     if (this.traceEnabled) this.trace.push(entry);
     for (const cb of set) {
-      cb(payload, entry);
+      try {
+        cb(payload, entry);
+      } catch (err) {
+        // Deliberately not re-thrown and not forwarded to agentIO: a broken
+        // subscriber must not be able to re-enter the emitter from here.
+        process.stderr.write(
+          `[loopEvents] a '${event}' subscriber threw and was isolated: ${
+            err instanceof Error ? err.message : String(err)
+          }\n`
+        );
+      }
     }
   }
 
