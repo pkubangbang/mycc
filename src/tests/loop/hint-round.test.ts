@@ -47,6 +47,8 @@ vi.mock('../../utils/llm-chat-minifier.js', () => ({
 import { HintRound, hintRound, detectRepeatedActions } from '../../loop/hint-round.js';
 import { retryChat } from '../../engine/chat-provider.js';
 import { createMockMachineEnv, createTurnVars } from './esc-test-helpers.js';
+import { captureLoopEvents } from './loop-events-helper.js';
+import { loopEvents } from '../../loop/loop-events.js';
 import type { TurnVars } from '../../loop/state-machine.js';
 import type { HintOutcome } from '../../loop/hint-round.js';
 import type { MachineEnv } from '../../loop/state-machine.js';
@@ -922,6 +924,109 @@ describe('Hint Round JSON Output', () => {
 
     expect(signalOf(signal)).toBe('continue');
     expect(retryChat).not.toHaveBeenCalled();
+  });
+
+  // The gate compares with `<`, so a value exactly ON the threshold must open
+  // it. Both cases below sit at the boundary rather than below it: they are the
+  // only tests that distinguish `<` from `<=`, and without them flipping the
+  // comparison in hint-round.ts would silently cost the user a whole round of
+  // HINT while the whole suite stayed green.
+  it('opens the gate at exactly the confusion threshold', async () => {
+    vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env, messages } = makeHarness({ wiki: makeWiki(), confusionIndex: 10 });
+
+    await runRound(round, env, createTurnVars());
+
+    expect(retryChat).toHaveBeenCalled();
+    expect(findHint(messages)).toBeDefined();
+  });
+
+  it('opens the gate at exactly the minimum message count', async () => {
+    vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env, messages } = makeHarness({
+      wiki: makeWiki(),
+      confusionIndex: 30,
+      messages: Array.from({ length: 6 }, (_, i) => ({ role: 'user', content: `m${i}` }))
+    });
+
+    await runRound(round, env, createTurnVars());
+
+    expect(retryChat).toHaveBeenCalled();
+    expect(findHint(messages)).toBeDefined();
+  });
+
+  // ---------------------------------------------------------------------------
+  // P01: the hint_round event. Every exit must be observable, INCLUDING the
+  // silent gate — that path is why the event exists.
+  // ---------------------------------------------------------------------------
+
+  it('emits hint_round with gateOpen:false when the gate closes', async () => {
+    // A DIRECT listener, not the trace buffer: `emit()` returns immediately
+    // when nothing is subscribed, and captureLoopEvents' cleanup() resets
+    // traceEnabled, so the buffer is the wrong instrument for a single case.
+    const seen: unknown[] = [];
+    const off = loopEvents.on('hint_round', (payload) => seen.push(payload));
+    try {
+      const { round, env } = makeHarness({ wiki: makeWiki(), confusionIndex: 9 });
+      await runRound(round, env, createTurnVars());
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ gateOpen: false, outcome: 'skipped', confusionIndex: 9 });
+    } finally {
+      off();
+    }
+  });
+  it('emits hint_round with outcome:injected and the focus on success', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const off = loopEvents.on('hint_round', (payload) => seen.push(payload as Record<string, unknown>));
+    try {
+      vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+      const { round, env } = makeHarness({ wiki: makeWiki() });
+      await runRound(round, env, createTurnVars());
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        gateOpen: true,
+        outcome: 'injected',
+        attempts: 1,
+        focusOn: 'intent-language syntax'
+      });
+    } finally {
+      off();
+    }
+  });
+
+  it('emits hint_round with outcome:failed and the spent attempt count', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const off = loopEvents.on('hint_round', (payload) => seen.push(payload as Record<string, unknown>));
+    try {
+      vi.mocked(retryChat).mockResolvedValue({ message: { content: 'not json' } } as never);
+      const { round, env } = makeHarness({ wiki: makeWiki() });
+      await runRound(round, env, createTurnVars());
+
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ outcome: 'failed', attempts: 3 });
+    } finally {
+      off();
+    }
+  });
+
+  it('emits hint_round with the abort cause when ESC wins', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const off = loopEvents.on('hint_round', (payload) => seen.push(payload as Record<string, unknown>));
+    try {
+      const { round, env } = makeHarness({
+        wiki: makeWiki(),
+        escAware: vi.fn(async (_fn: unknown, onCleanup: () => unknown) => onCleanup()) as never
+      });
+      const signal = await runRound(round, env, createTurnVars());
+
+      expect(signalOf(signal)).toBe('stop');
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ outcome: 'aborted', abortCause: 'esc' });
+    } finally {
+      off();
+    }
   });
 
   // ---------------------------------------------------------------------------

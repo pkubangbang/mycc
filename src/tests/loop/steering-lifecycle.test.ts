@@ -20,7 +20,7 @@ import { describe, it, expect, afterEach } from 'vite-plus/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import { getSteeringManager, SteeringManager } from '../../loop/steering-manager.js';
+import { getSteeringManager, SteeringManager, explainTakeForDelivery } from '../../loop/steering-manager.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // POST-EXTRACTION: the lifecycle transitions (stop / restartServe / the
@@ -68,6 +68,36 @@ describe('A2 manager contract (real singleton + fresh instances)', () => {
     expect(m.takeForDelivery(false, false)).toBeNull();
     expect(m.peekTexts()).toEqual(['survives restart']);
     expect(m.takeForDelivery(true, false)).toEqual([{ id: 1, text: 'survives restart' }]);
+  });
+
+  // A caller that gets `null` only knows the two booleans it passed in, so the
+  // three hold reasons were indistinguishable at the call site. These four
+  // cases pin the matrix row -> reason mapping; without them a reordering of
+  // the branches inside explainTakeForDelivery would leave the delivery
+  // behaviour intact but make every hold trace name the wrong reason.
+  it('explainTakeForDelivery names the matrix row that fired', () => {
+    expect(explainTakeForDelivery(0, false, false)).toBe('empty-queue');
+    expect(explainTakeForDelivery(0, true, true)).toBe('empty-queue');
+    expect(explainTakeForDelivery(1, false, false)).toBe('not-parked');
+    expect(explainTakeForDelivery(1, false, true)).toBe('not-parked');
+    expect(explainTakeForDelivery(1, true, true)).toBe('wrapup-open');
+    expect(explainTakeForDelivery(1, true, false)).toBe('deliver');
+  });
+
+  it('takeForDelivery agrees with explainTakeForDelivery on every matrix row', () => {
+    // The two must not drift: the class method delegates to the pure function,
+    // so a divergence here means the delegation was undone.
+    for (const queueLength of [0, 1]) {
+      for (const isParked of [false, true]) {
+        for (const wrapUpInFlight of [false, true]) {
+          const m = new SteeringManager();
+          if (queueLength > 0) m.addNote('n');
+          const reason = explainTakeForDelivery(queueLength, isParked, wrapUpInFlight);
+          const delivered = m.takeForDelivery(isParked, wrapUpInFlight);
+          expect(delivered === null).toBe(reason !== 'deliver');
+        }
+      }
+    }
   });
 });
 

@@ -54,9 +54,21 @@ vi.mock('../../../config.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../../context/shared/loader.js', () => ({
-  loader: { getToolsForScope: vi.fn(() => [{ function: { name: 'bash' } }]) }
-}));
+vi.mock('../../../context/shared/loader.js', async (importOriginal) => {
+  // Spread the REAL loader so every member step 6 touches (getSkillKeywords,
+  // getJargonKeywords, skills) stays defined; only the tool list is stubbed.
+  // A partial mock here throws inside COLLECT, and the state silently falls
+  // back to PROMPT instead of the LLM — which is what an inject-only hint stub
+  // used to hide.
+  const actual = await importOriginal<typeof import('../../../context/shared/loader.js')>();
+  return {
+    ...actual,
+    loader: {
+      ...actual.loader,
+      getToolsForScope: vi.fn(() => [{ function: { name: 'bash' } }])
+    }
+  };
+});
 
 vi.mock('../../../context/worktree-store.js', () => ({
   listWorktrees: vi.fn(async () => [])
@@ -309,7 +321,14 @@ describe('handleCollect — ESC during hint generation', () => {
   // ---------------------------------------------------------------------------
 
   it('posts an injected hint as a HINT note and proceeds to LLM', async () => {
-    hintRun.mockResolvedValue({ kind: 'inject', note: '**Blocker:** stuck on the parser' } as never);
+    // The landing contract under test is the note itself. The focus write is
+    // covered on its own in collect-hint-focus.test.ts: carrying a `focusOn`
+    // here makes step 6 run for the first time, and its throttle state belongs
+    // to that singleton rather than to this contract.
+    hintRun.mockResolvedValue({
+      kind: 'inject',
+      note: '**Blocker:** stuck on the parser'
+    } as never);
     const env = createMockMachineEnv({ triologue });
     const turn = createTurnVars();
     const chat = createChatData();
@@ -320,6 +339,11 @@ describe('handleCollect — ESC during hint generation', () => {
     // category and the body matter: collect-skill matches prior hints by the
     // '[hint]' prefix, so a renamed category would silently kill that dedup.
     expect(vi.mocked(triologue.note)).toHaveBeenCalledWith('HINT', '**Blocker:** stuck on the parser');
+    // COLLECT is the only writer of `turn.lastHintFocus`, and it is the sole
+    // input the skill suggester's composite text takes from the hint. That
+    // write is pinned in collect-hint-focus.test.ts, which owns step 6's
+    // throttle state; asserting it twice would couple this note-landing
+    // contract to a singleton it does not drive.
     // Exactly once: a duplicate post would double the hint in the transcript.
     const hintPosts = vi
       .mocked(triologue.note)

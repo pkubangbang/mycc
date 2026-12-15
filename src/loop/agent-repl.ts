@@ -26,6 +26,7 @@ import {
 import { Triologue } from './triologue.js';
 import { JsonlTranscriptWriter, asAppendablePiece, lastSeqInFile } from './triologue/transcript.js';
 import { agentIO } from './agent-io.js';
+import type { HintRoundPayload } from './loop-events.js';
 import { autoState } from './auto-state.js';
 import { runHealthCheck, displayStartupBanner } from './startup.js';
 import { loader } from '../context/shared/loader.js';
@@ -691,6 +692,22 @@ export async function main(): Promise<void> {
     const running = to !== 'prompt' && to !== 'await';
     // Best-effort: a plain terminal session has no hub, so this is a no-op.
     tryGetServeHub()?.setAgentRunning(running);
+  });
+
+  // ── Forward the hint round's verdict to the operator ──
+  // `loopEvents.emit` returns immediately when nothing is subscribed, so an
+  // event with no consumer is invisible even under `-v`. This is that
+  // consumer: the hint round runs several times per turn and was previously
+  // silent on every path except its own ad-hoc verbose lines.
+  loopEvents.on('hint_round', (payload) => {
+    const p = payload as HintRoundPayload;
+    const cause = p.abortCause ? ` abortCause=${p.abortCause}` : '';
+    agentIO.verbose(
+      'hint',
+      `hint_round gateOpen=${p.gateOpen} confusion=${p.confusionIndex} messages=${p.messageCount} outcome=${p.outcome} attempts=${p.attempts}${cause}${
+        p.focusOn ? ` focus=${JSON.stringify(p.focusOn)}` : ''
+      }`
+    );
   });
 
   // ── Run state machine (REPL loop) with resilient retry ──

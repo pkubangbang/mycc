@@ -664,7 +664,11 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
           );
           throw err;
         }
-        turn.lastHintFocus = hint.focusOn;
+        // `focusOn` is typed non-empty, but an outcome that omits it must not
+        // overwrite a focus a previous round already recorded: writing
+        // `undefined` here made "no focus reported" indistinguishable from
+        // "focus cleared", and it is indistinguishable again downstream.
+        if (hint.focusOn) turn.lastHintFocus = hint.focusOn;
         env.ctx.core.resetConfusionIndex();
       }
     }

@@ -377,6 +377,19 @@ export async function handlePrompt(env: MachineEnv, turn: TurnVars, _chat: ChatD
         // false, so the delivery row keeps rendering and the text cannot vanish.
         p0DeliveryJournaled = steeringMarks.journaled === steeringMarks.delivered;
       }
+      // The decision above is the ONLY thing standing between a steering
+      // delivery and a duplicated bubble, and it used to be silent: a report
+      // could not tell "it never delivered" from "it delivered but a journal
+      // write was partial". Both inputs and the resulting suppression are
+      // recorded here, at the instant they are final.
+      if (steeringMarks.delivered > 0) {
+        agentIO.verbose(
+          'steer',
+          `Delivery provenance: delivered=${steeringMarks.delivered} journaled=${
+            steeringMarks.journaled
+          } textMatch=${steeringMarks.text === p0Input} ⇒ suppressBubble=${p0Delivered && p0DeliveryJournaled}`
+        );
+      }
 
       // null = autonomous skip or EOF → proceed without user message
       if (p0Input === null) {

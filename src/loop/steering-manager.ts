@@ -122,6 +122,32 @@ export function joinSteeringNotes(notes: SteeringNote[]): string {
   return notes.map((n) => n.text).join('\n\n');
 }
 
+/** Why a parked-delivery attempt did (or did not) hand notes to the loop. */
+export type TakeForDeliveryReason = 'deliver' | 'empty-queue' | 'not-parked' | 'wrapup-open';
+
+/**
+ * Name the outcome of `takeForDelivery`'s decision, so a caller that gets
+ * `null` can say WHICH reason fired.
+ *
+ * Three of the five matrix rows return `null` and are indistinguishable at the
+ * call site — the caller only knows the two booleans it passed in. A held note
+ * therefore could not be explained after the fact ("was the queue empty, was
+ * the loop not parked, or was a wrap-up in flight?"), which is what the
+ * delivery trace needs to answer.
+ *
+ * `takeForDelivery` delegates to this so the matrix has one source of truth.
+ */
+export function explainTakeForDelivery(
+  queueLength: number,
+  isParked: boolean,
+  wrapUpInFlight: boolean
+): TakeForDeliveryReason {
+  if (queueLength === 0) return 'empty-queue';
+  if (!isParked) return 'not-parked';
+  if (wrapUpInFlight) return 'wrapup-open';
+  return 'deliver';
+}
+
 export class SteeringManager {
   /** Ordered notes; ids are monotonic within the process (never reset by clear()). */
   private notes: SteeringNote[] = [];
@@ -268,11 +294,9 @@ export class SteeringManager {
    * truncation would delete the just-appended query message.
    */
   takeForDelivery(isParked: boolean, wrapUpInFlight: boolean): SteeringNote[] | null {
-    if (this.notes.length === 0) return null;
-    if (!isParked || wrapUpInFlight) return null;
+    if (explainTakeForDelivery(this.notes.length, isParked, wrapUpInFlight) !== 'deliver') return null;
     return this.drainNotes();
   }
-
   /**
    * Stamp whether a queued note's own submission record is durable. Called by
    * the hub right after it journals the note; a no-op when the note already

@@ -21,7 +21,12 @@ import { agentIO } from '../loop/agent-io.js';
 import { PromptAbortError } from '../loop/agent-io.js';
 import { setResultCallback } from '../utils/letter-box.js';
 import { sendToParent } from '../utils/parent-ipc.js';
-import { getSteeringManager, joinSteeringNotes, type SteeringNote } from '../loop/steering-manager.js';
+import {
+  getSteeringManager,
+  joinSteeringNotes,
+  explainTakeForDelivery,
+  type SteeringNote
+} from '../loop/steering-manager.js';
 import { getQuestionCenter } from '../loop/question-center.js';
 import { getChatFlow } from '../loop/chat-flow.js';
 import { setWebUiUp } from '../loop/loop-events.js';
@@ -151,6 +156,14 @@ export class ServeHub implements HubHandler, ServeHubLike {
    * boolean) can tell you. pushSteer compares it across its journal write.
    */
   private journaledRecords = 0;
+
+  /**
+   * Signature of the last HELD steering verdict printed by the seam. The seam
+   * runs on every write, arm and wake, so an unchanged verdict would otherwise
+   * reprint the same line on each pass — the exact noise this observation
+   * exists to remove.
+   */
+  private lastHeldSignature = '';
 
   // ── Client set ──
   //
@@ -389,7 +402,21 @@ export class ServeHub implements HubHandler, ServeHubLike {
   }
 
   private clearSteering(): void {
-    getSteeringManager().clear();
+    // The reason is not cosmetic: `clear(reason)` promises the caller can
+    // record WHY a queue was dropped, and `lastClearReason` is how that record
+    // survives. A bare clear() left it permanently 'clear', indistinguishable
+    // from the default — so a stop-triggered wipe could never be told apart
+    // from any other wipe site. Reading the value back out is what turns the
+    // promise into something an operator can actually see.
+    const manager = getSteeringManager();
+    const pending = manager.snapshot().notes.length;
+    manager.clear('serve-stop');
+    if (pending > 0) {
+      agentIO.verbose(
+        'steer',
+        `Steering queue wiped (${manager.getLastClearReason()}): ${pending} note(s) discarded on serve teardown`
+      );
+    }
   }
 
   /**
@@ -880,13 +907,42 @@ export class ServeHub implements HubHandler, ServeHubLike {
    * instants re-running one pure check cannot collapse into a missed window.
    */
   private flushSteeringAtSeam(): void {
-    const deliverable = getSteeringManager().takeForDelivery(this.isInputBlocked(), isWrapUpInFlight());
+    const isParked = this.isInputBlocked();
+    const wrapUpInFlight = isWrapUpInFlight();
+    const deliverable = getSteeringManager().takeForDelivery(isParked, wrapUpInFlight);
     if (deliverable) {
       // No broadcast: takeForDelivery drained the manager, whose onChange
       // observer reports the new (empty) snapshot as 'steer-state'. `notes`
       // carries the drained notes so submitInput records, at the moment it
       // really resolves the parked wait, that they were DELIVERED.
       this.submitInput(joinSteeringNotes(deliverable), { fromSteering: true, notes: deliverable });
+      return;
+    }
+    // A HELD note is the case a report cannot explain on its own: the queue is
+    // non-empty, yet nothing was delivered. The guard therefore asks only
+    // whether notes are waiting — NOT whether the loop is parked, which would
+    // exclude the `wrapup-open` row (it requires isParked to be true by
+    // construction) and silently drop the one reason that means "a background
+    // wrap-up is landing", the most consequential of the three.
+    if (getSteeringManager().isNonEmpty()) {
+      const reason = explainTakeForDelivery(getSteeringManager().snapshot().notes.length, isParked, wrapUpInFlight);
+      // Both inputs are pull-style single-field reads taken at this instant and
+      // re-derived at the next seam, so their value here is the only evidence
+      // of why the note waited. The seam runs on EVERY write, arm and wake, so
+      // the line is emitted only when the verdict changes — otherwise a held
+      // queue would print the same reason on every pass.
+      const signature = `${reason}|${isParked}|${wrapUpInFlight}`;
+      if (signature !== this.lastHeldSignature) {
+        this.lastHeldSignature = signature;
+        agentIO.verbose(
+          'steer',
+          `Steering held (${reason}): isParked=${isParked} (inputResolver ${
+            isParked ? 'set' : 'null'
+          }) wrapUpOpen=${wrapUpInFlight} (wrapUpState.promise ${wrapUpInFlight ? 'set' : 'clear'})`
+        );
+      }
+    } else {
+      this.lastHeldSignature = '';
     }
   }
 

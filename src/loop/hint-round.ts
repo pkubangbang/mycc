@@ -60,6 +60,7 @@ import { retryChat, MODEL } from '../engine/chat-provider.js';
 import type { WikiModule, SearchResult } from '../types.js';
 import { minifyMessages } from '../utils/llm-chat-minifier.js';
 import { agentIO } from './agent-io.js';
+import { loopEvents, type HintRoundPayload } from './loop-events.js';
 import { isCancellation } from './cancellation.js';
 import { isCancellationError } from '../engine/chat-helpers.js';
 import { formatLocalDateTime } from '../utils/time.js';
@@ -74,6 +75,19 @@ const MIN_MESSAGES_FOR_HINT = 6;
 
 const ANALYSIS_INSTRUCTION = "Analyze the gap between the user's intent and current progress.";
 const MAX_HINT_ATTEMPTS = 3;
+
+/**
+ * Emit one `hint_round` verdict. Called on EVERY exit of `run()` — the gate's
+ * silent `continue`, ESC's `stop`, the exhausted-retry `continue`, and a real
+ * `inject` — so a trace always answers "what did this round decide, and on what
+ * inputs?", including when it decided not to run at all.
+ *
+ * `loopEvents.emit` is a Map lookup that returns immediately when no listener
+ * is attached, so the production path pays nothing for this.
+ */
+function emitHintRound(payload: HintRoundPayload): void {
+  loopEvents.emit('hint_round', payload);
+}
 
 /**
  * Similarity bar for the hint's wiki PRE-FILTER (0-1).
@@ -164,6 +178,15 @@ EXAMPLE D — cautious moves (single-tool turns, encourage batching):
 {"blocker":"no blockers","next_step":"You are making one tool call per turn. Batch independent calls — emit all the read_file / todo_pinning / issue_create calls with no data dependency on each other in a single response to save round-trips. Do not batch calls where one needs another's result, and keep brief and recap alone.","focus_on":"batching independent tool calls"}
 `;
 
+/**
+ * Why a hint round stopped, when it stopped. Three sources used to collapse
+ * into one `{kind:'stop'}`: the caller's ESC, neglected mode (an earlier ESC
+ * still standing), and a real fault that raced an ESC and was swallowed by the
+ * cancellation check. They call for different follow-ups, so the trace names
+ * which one fired.
+ */
+export type HintAbortCause = 'esc' | 'neglected' | 'fault-during-esc';
+
 /** Shape of the parsed hint data from the LLM response. */
 interface HintData {
   blocker: string;
@@ -171,6 +194,18 @@ interface HintData {
   focus_on: string;
   wiki_domain: string;
   wiki_query: string;
+  /**
+   * Why the wiki pre-filter dropped the suggestion, when it did.
+   *
+   * Without this, THREE different situations render identically inside the
+   * [HINT] note: the model proposed no search at all, it proposed one whose
+   * domain/query never matched a document, or the search itself threw. A reader
+   * of the note (the agent, deciding whether to search by hand) cannot tell
+   * "the knowledge base had nothing" from "the lookup broke".
+   *
+   * Absent = the suggestion survived (or none was proposed).
+   */
+  wikiMuted?: 'no-hit' | 'search-error';
 }
 
 /**
@@ -287,6 +322,18 @@ export class HintRound {
     const messageCount = triologue.getMessagesRaw().length;
 
     if (confusionIndex < CONFUSION_THRESHOLD || messageCount < MIN_MESSAGES_FOR_HINT) {
+      // The gate closes on most passes and used to say nothing, which is why
+      // "why was there no hint this round?" could only be answered by reading
+      // the source. Emitting on this path is the whole point of the event: the
+      // two inputs ride along so a report can tell which side missed.
+      emitHintRound({
+        gateOpen: false,
+        confusionIndex,
+        messageCount,
+        outcome: 'skipped',
+        attempts: 0,
+        focusOn: ''
+      });
       return { kind: 'continue' };
     }
 
@@ -299,23 +346,41 @@ export class HintRound {
         return await this.generate(env, abortController, pendingSkills);
       },
       () => {
-        // ESC pressed during hint generation — return 'aborted' so the
-        // caller returns STOP for centralized wrap-up (stop.ts handles
+        // ESC pressed during hint generation — report it in the same shape the
+        // enhancer's own exits use, so `run()` has ONE narrowing rule and the
+        // stop path still reaches STOP for centralized wrap-up (stop.ts handles
         // startWrapUp + auto-off + setNeglectedMode).
-        return 'aborted' as const;
+        return { status: 'aborted', abortCause: 'esc', attempts: 0 } as const;
       }
     );
 
-    // If aborted (ESC pressed), return STOP for centralized wrap-up.
-    // Neglected mode is NOT cleared here — stop.ts handles that.
-    if (result === 'aborted') {
+    // A stop, from any of the three sources: a fresh ESC during generation, a
+    // standing neglected mode (the pre-check in generate()), or a genuine fault
+    // that raced an ESC and was swallowed by the cancellation check. They share
+    // the same consequence — STOP, for centralized wrap-up — but they need
+    // different follow-ups, so the cause rides on the trace instead of being
+    // flattened into "aborted".
+    if (result.status === 'aborted') {
+      emitHintRound({
+        gateOpen: true,
+        confusionIndex,
+        messageCount,
+        outcome: 'aborted',
+        // The attempts actually spent before the abort. Reporting 0 here made
+        // an ESC on attempt 3 indistinguishable from one on attempt 1, which
+        // is precisely what this event exists to tell apart.
+        attempts: result.attempts,
+        focusOn: '',
+        abortCause: result.abortCause
+      });
       return { kind: 'stop' };
     }
     // Capture focus_on from a successful hint round (hint source for the
     // composite keyword extraction in collect-skill.ts step 6). Reported to
     // the caller, which records it only once the note has actually landed —
     // so a focus can never describe a hint the user never saw.
-    const focusOn = typeof result === 'object' && result.status === 'success' ? result.focusOn : '';
+    const success = result.status === 'success' ? result : null;
+    const focusOn = success ? success.focusOn : '';
     // If the hint analysis FAILED (malformed output exhausted the bounded
     // 3-attempt budget), NO hint was injected — so this must NOT be treated
     // as a successful intervention. Returning 'continue' here keeps the
@@ -327,7 +392,15 @@ export class HintRound {
     // output. The per-call burst is already bounded by MAX_HINT_ATTEMPTS in
     // generate(), so preserving the signal cannot spin an unbounded
     // malformed-output loop.
-    if (result === 'failed') {
+    if (result.status === 'failed') {
+      emitHintRound({
+        gateOpen: true,
+        confusionIndex,
+        messageCount,
+        outcome: 'failed',
+        attempts: result.attempts,
+        focusOn: ''
+      });
       ctx.core.brief(
         'warn',
         'loop',
@@ -338,6 +411,14 @@ export class HintRound {
     // 'aborted' and 'failed' returned above. The reset belongs to the CALLER,
     // which performs it after landing the note: clearing the signal is the
     // caller's verdict that the hint IS in the conversation.
+    emitHintRound({
+      gateOpen: true,
+      confusionIndex,
+      messageCount,
+      outcome: 'injected',
+      attempts: result.attempts,
+      focusOn
+    });
     return { kind: 'inject', note: result.note, focusOn };
   }
 
@@ -361,8 +442,14 @@ export class HintRound {
     env: MachineEnv,
     abortController: AbortController,
     pendingSkills?: string[]
-  ): Promise<'aborted' | 'failed' | { status: 'success'; focusOn: string; note: string }> {
-    if (agentIO.isNeglectedMode()) return 'aborted';
+  ): Promise<
+    | { status: 'aborted'; abortCause: HintAbortCause; attempts: number }
+    | { status: 'failed'; attempts: number }
+    | { status: 'success'; focusOn: string; note: string; attempts: number }
+  > {
+    // Neglected mode is its own abort source: an EARLIER ESC is still standing,
+    // so nothing was interrupted here and no LLM call was even attempted.
+    if (agentIO.isNeglectedMode()) return { status: 'aborted', abortCause: 'neglected', attempts: 0 };
 
     // Build compact conversation context for analysis
     const messages = env.triologue.getMessagesRaw();
@@ -441,16 +528,19 @@ export class HintRound {
     // request/parse/validation attempt; generate() owns the attempt cap.
     for (let attempt = 1; attempt <= MAX_HINT_ATTEMPTS; attempt++) {
       if (abortController.signal.aborted) {
-        return 'aborted';
+        return { status: 'aborted', abortCause: 'esc', attempts: attempt - 1 };
       }
       const outcome = await this.retryLoop(env, abortController, userPrompt, wikiDomainNames, pendingSkills);
       if (outcome !== 'retry') {
-        return outcome;
+        return outcome.status === 'aborted' ? outcome : { ...outcome, attempts: attempt };
       }
       agentIO.verbose('triologue', `Hint round attempt ${attempt}/${MAX_HINT_ATTEMPTS} needs retry`);
     }
-    agentIO.verbose('triologue', `Hint round exhausted ${MAX_HINT_ATTEMPTS} attempts; skipping hint`);
-    return 'failed';
+    // The failed branch used to return the bare string 'failed', which carried
+    // no attempt count — so a trace could not tell "the model never emitted
+    // JSON" from "it emitted JSON that failed validation three times". The
+    // count now rides on the outcome itself.
+    return { status: 'failed', attempts: MAX_HINT_ATTEMPTS };
   }
 
   /**
@@ -476,7 +566,11 @@ export class HintRound {
     userPrompt: string,
     wikiDomainNames: Set<string>,
     pendingSkills?: string[]
-  ): Promise<'aborted' | 'retry' | { status: 'success'; focusOn: string; note: string }> {
+  ): Promise<
+    | { status: 'aborted'; abortCause: HintAbortCause; attempts: number }
+    | 'retry'
+    | { status: 'success'; focusOn: string; note: string }
+  > {
     try {
       agentIO.verbose('triologue', 'Hint round request');
       const truncatedPrompt = `${userPrompt.split(ANALYSIS_INSTRUCTION)[0]}${ANALYSIS_INSTRUCTION}`;
@@ -532,7 +626,7 @@ export class HintRound {
       // before injecting so the interrupt still aborts the hint (the loop top
       // only guards the next iteration, not this note).
       if (abortController.signal.aborted) {
-        return 'aborted';
+        return { status: 'aborted', abortCause: 'esc', attempts: 0 };
       }
 
       // Format hint data for better readability
@@ -544,6 +638,16 @@ export class HintRound {
       if (hintData.wiki_domain && hintData.wiki_query) {
         hintLines.push(
           `**Wiki Search:** call \`wiki_get(domain="${hintData.wiki_domain}", query="${hintData.wiki_query}")\` to check the knowledge base for background on this blocker.`
+        );
+      } else if (hintData.wikiMuted) {
+        // The two muted cases need different next actions: "the base has
+        // nothing" means search by hand with different words, "the lookup
+        // broke" means retry or check the wiki wiring. Rendering neither (the
+        // old behaviour) made them look like "no search was ever proposed".
+        hintLines.push(
+          hintData.wikiMuted === 'search-error'
+            ? '**Wiki:** a knowledge-base search was attempted and FAILED (not a miss) — retry it, or check the wiki wiring.'
+            : '**Wiki:** the knowledge base returned no match for the suggested query — search by hand with different words.'
         );
       }
       if (pendingSkills && pendingSkills.length > 0) {
@@ -566,16 +670,19 @@ export class HintRound {
         // signal is aborted — so a genuine fault (a failed embedding call, a
         // corrupt wiki file) that races an ESC would be silently converted to
         // 'aborted' with no trace. The unwind is still right (the user asked to
-        // stop), but the lost error must be observable.
-        if (!isCancellationError(err)) {
+        // stop), but the lost error must be observable, and — crucially — a real
+        // fault must be distinguishable from the user's ESC and from neglected
+        // mode, which all end up as the same `{kind:'stop'}`.
+        const abortCause: HintAbortCause = isCancellationError(err) ? 'esc' : 'fault-during-esc';
+        if (abortCause === 'fault-during-esc') {
           agentIO.verbose(
             'hint',
-            `hint request rejected while ESC was pending; reporting 'aborted' and dropping: ${
+            `hint request rejected while ESC was pending; reporting '${abortCause}' and dropping: ${
               err instanceof Error ? `${err.name}: ${err.message}` : String(err)
             }`
           );
         }
-        return 'aborted';
+        return { status: 'aborted', abortCause, attempts: 0 };
       }
       throw err;
     }
@@ -638,6 +745,9 @@ export class HintRound {
       }
     } catch (err) {
       // A failed search must NOT fail the hint — mute the line and keep going.
+      // Record WHY, so the note can say the lookup broke instead of rendering
+      // the same "no wiki line" that a genuinely empty knowledge base produces.
+      hintData.wikiMuted = 'search-error';
       agentIO.verbose(
         'triologue',
         `Hint wiki pre-filter search failed; muting suggestion: ${err instanceof Error ? err.message : String(err)}`
@@ -662,6 +772,7 @@ export class HintRound {
       return;
     }
 
+    hintData.wikiMuted = 'no-hit';
     agentIO.verbose('triologue', `Hint wiki pre-filter found no relevant hit (bar=${threshold}); muting suggestion`);
     hintData.wiki_domain = '';
     hintData.wiki_query = '';

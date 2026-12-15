@@ -53,6 +53,7 @@ import type { MachineEnv, TurnVars } from '../state-machine.js';
 import { loader } from '../../context/shared/loader.js';
 import type { Skill, Message } from '../../types.js';
 import type { Triologue } from '../triologue.js';
+import { agentIO } from '../agent-io.js';
 import { extractKeywords, type KeywordExtractionResult } from '../keyword-extractor.js';
 import { scoreSkills, SKILL_SEMANTIC_TOPK, getSkillMatchThreshold, type RankedSkill } from '../skill-matcher.js';
 
@@ -136,6 +137,13 @@ export class SkillSuggester {
    * review P2 F1). Retired alongside the budget (spend / reset / new query).
    */
   private retryComposite = '';
+  /**
+   * The hint focus already reported as "not consumed" by the extraction gate.
+   * COLLECT runs on every pass of a turn while `turn.lastHintFocus` persists to
+   * the turn boundary, so without this the same focus is reported once per
+   * pass. One line per focus is the signal; a repeat adds only noise.
+   */
+  private lastFocusTrace = '';
 
   // ── State lifecycle ───────────────────────────────────────────────────
 
@@ -149,6 +157,7 @@ export class SkillSuggester {
     this.cooldown = 0;
     this.retryBudget = 0;
     this.retryComposite = '';
+    this.lastFocusTrace = '';
   }
 
   /**
@@ -533,6 +542,22 @@ export class SkillSuggester {
     // first extraction returned an empty freeformQuery. Both still require
     // an inactive cooldown and a meaningful composite.
     if ((!changed && !retrying) || this.cooldownActive() || compositeText.trim().length < 4) {
+      // A hint can spend a whole LLM round producing a focus that then leaves
+      // no trace here: `buildCompositeText` folds `turn.lastHintFocus` into the
+      // composite, and the gate above discards the pass silently. Record which
+      // gate closed, so "the focus was deferred" is distinguishable from "the
+      // focus was never consumed". This pass is NOT a death sentence: the focus
+      // stays on the turn until its boundary, so a later changed query or an
+      // expired cooldown still folds it in.
+      if (turn.lastHintFocus && this.lastFocusTrace !== turn.lastHintFocus) {
+        this.lastFocusTrace = turn.lastHintFocus;
+        const gate =
+          !changed && !retrying ? 'no-query-change' : this.cooldownActive() ? 'cooldown' : 'composite-too-short';
+        agentIO.verbose(
+          'skill',
+          `Hint focus not consumed this pass: reason=${gate} composite=${compositeText.trim().length} chars, retrying=${retrying}`
+        );
+      }
       return;
     }
 

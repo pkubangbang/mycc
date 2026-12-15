@@ -33,7 +33,8 @@ export const LOOP_EVENT_TYPES = [
   'serve_state',
   'crossroad_skipped',
   'crossroad_fired',
-  'crossroad_merged'
+  'crossroad_merged',
+  'hint_round'
 ] as const;
 
 export type LoopEventType = (typeof LOOP_EVENT_TYPES)[number];
@@ -146,6 +147,29 @@ export interface CrossroadMergedPayload {
   cutEnd: number;
 }
 
+/**
+ * One hint round's verdict, emitted on EVERY exit — including the silent gate.
+ *
+ * The gate closes most of the time and says nothing, which made "why was there
+ * no hint this round?" unanswerable after the fact. `gateOpen: false` carries
+ * the two inputs that decided it, so the two causes stay distinguishable
+ * (`confusionIndex < 10` vs `messageCount < 6`); a fired round carries the
+ * attempt count and what it produced.
+ */
+export interface HintRoundPayload {
+  /** true when the gate let the round run. */
+  gateOpen: boolean;
+  confusionIndex: number;
+  messageCount: number;
+  /** `skipped` = gate closed; `injected` = a note is coming; `failed` = every attempt was rejected; `aborted` = ESC won. */
+  outcome: 'skipped' | 'injected' | 'failed' | 'aborted';
+  /** LLM attempts spent (0 when the gate never opened). */
+  attempts: number;
+  focusOn: string;
+  /** Present only on `aborted`: which of the three stops fired. */
+  abortCause?: 'esc' | 'neglected' | 'fault-during-esc';
+}
+
 export type LoopEventPayload =
   | StateTransitionPayload
   | LlmCallPayload
@@ -161,7 +185,8 @@ export type LoopEventPayload =
   | ServeStatePayload
   | CrossroadSkippedPayload
   | CrossroadFiredPayload
-  | CrossroadMergedPayload;
+  | CrossroadMergedPayload
+  | HintRoundPayload;
 
 // ============================================================================
 // Callback Type
