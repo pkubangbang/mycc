@@ -14,8 +14,14 @@ description: >
   not reach a Vue textarea (use `click` + `keyboard inserttext`); `tmux
   send-keys ... Enter` needs ~1s of typing-then-send separation. Use for "test
   it live", "check it in the browser", "does the card render", "verify the
-  prompt", "run it end to end".
-keywords: [live, online, test, verify, webui, serve, agent-browser, tmux, psmux, send-keys, card, prompt, ask, permission, pathscope, e2e, smoke, screenshot, port, junction, auto, onesc]
+  prompt", "run it end to end". Also owns the EVIDENCE contract for proving a
+  UI change to a human: a full-page screenshot is routinely rejected as proof —
+  the accepted minimum is an a11y `snapshot` (structure) + per-property
+  computed-style/geometry measurements (numbers) + an element-cropped screenshot
+  (visual), reported as a "code change <-> measured value" table, with injected
+  state declared as injected. Use for "test it live", "check it in the browser",
+  "does the card render", "verify the prompt", "prove the change is live".
+keywords: [live, online, test, verify, webui, serve, agent-browser, tmux, psmux, send-keys, card, prompt, ask, permission, pathscope, e2e, smoke, screenshot, port, junction, auto, onesc, snapshot, a11y, measurement, computed-style, geometry, hover, proof, evidence, inject, reload, replay, running]
 ---
 
 # Verifying a mycc change on a live instance
@@ -109,6 +115,58 @@ agent-browser --session perm eval -b $b64
 
 ---
 
+## Proving a UI change to a human — the evidence contract
+
+A **full-page screenshot is not proof**. Two live sessions were rejected for
+exactly that: a whole-page shot shows the card is visible but not *what changed*,
+and a vision description cannot say "this CSS rule took effect".
+
+The accepted minimum is a **three-part kit**, reported together:
+
+| Part | Command | Proves |
+|---|---|---|
+| structure | `agent-browser --session X snapshot -i -s "<selector>"` | the element tree the user sees (e.g. one path string is really 5 `button` chips + `DENY`) |
+| numbers | `eval -b <base64>` reading `getBoundingClientRect()` + `getComputedStyle()` per element | the exact property values the CSS produced |
+| visual | `agent-browser --session X screenshot "<selector>" <path>` | the rendered look, cropped to the changed element |
+
+Report it as a **"code change ↔ measured value" table**, one row per change,
+with the recomputable number on the right. A bare number proves nothing
+visible; a bare picture proves nothing specific.
+
+Worked example (WebUI path-scope card):
+
+```
+gap: "6px 0px"
+adjacent chips: prev.right === next.left            (difference 0.00px)
+denyMarginLeft: "auto"  →  rowRight === denyRight   (difference 0.00px)
+denyHasDefaultClass: false
+resting state: .path-preview absent
+after hover:   preview text "…" , activeChain: "111000"
+screenshot selected element: .card-bubble:has(.path-chips) 444×109
+```
+
+Rules:
+
+- **Measure the resting state BEFORE the hover state**, then measure again after
+  `hover`. Measuring only once cannot distinguish "always rendered" from
+  "rendered on hover".
+- `--annotate` only numbers interactive elements; it can never mark "this CSS
+  changed" — a style change therefore always needs measurements, not annotation.
+- Prefer `screenshot <selector> <path>` over a full-page shot and explanation.
+- Copy the file into a served directory (`<workdir>/.mycc/public/`, e.g.
+  `http://localhost:<port>/proof.png`) — screenshots land in
+  `~/.agent-browser/tmp/screenshots/`, which `read_picture` refuses.
+
+### When the live state cannot produce the widget — declare the injection
+
+In `--auto` mode an ask-type card is settled at intake and never broadcasts, so
+`cards: 0` on a page proves nothing about the card. If a non-auto instance is
+unavailable, inject a card whose fields match the real wire type
+(`window.__myccDebug.inject(<AskWire payload>)`) so the real component renders.
+That is acceptable evidence **only when the report says so**: it proves the
+render/style/interaction layer, NOT the backend broadcast path — cite a prior
+end-to-end observation on a non-auto instance as the other half.
+
 ## Recipe 2 — CLI: `tmux` + `send-keys`
 
 ```
@@ -189,6 +247,28 @@ Extra traps for this recipe:
   and `read_picture` refuses that path — copy into `.mycc/public/` first.
 - Chained cleanup (`rm -rf dir && rm file`) trips the batch-delete gate; remove
   one explicit path per call.
+
+## Recipe 4 — WebUI card: decision persistence across reload
+
+A reload IS the history-replay test: `/history` replays the journaled card, the
+client re-renders it, then the socket replays `running:on`. Assert the whole
+order, not just the card:
+
+1. query bubble → card bubble with its recorded decision (`√ test.md`,
+   `√ <folder>`, `× DENIED`) → the tool result → the next pending card.
+2. the decision line sits directly below the chip row, with no blank preview row
+   and no divider (`path-preview.has-decision` collapsed, `card-decision--inline`).
+3. **no `停止` button** while the loop is parked on a pending card — i.e. the
+   phase stayed `card`.
+4. the pending card is still answerable: chips enabled, composer locked
+   (`发送` disabled, placeholder `请在卡片上回复…`).
+
+The class of bug this catches: a replay branch that forces `phase = 'working'`
+for *any* incoming `running:on`, clobbering a replayed `card` phase and lighting
+`停止` over a blocking ask. When a phase-sensitive branch is edited, the reload
+assertion is the regression test — the unit suite cannot import `main.ts`.
+Grace on reconnect already exists (`ASK_CARD_ABORT_GRACE_MS` = 2000), so a quick
+refresh must NOT abandon the pending card; if it does, that is a defect.
 
 ## Traps checklist
 

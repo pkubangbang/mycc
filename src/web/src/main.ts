@@ -830,15 +830,21 @@ if (!bootFlags.__myccPageListenersInstalled) {
 // INSIDE this async bootstrap — AFTER hydrateFromCache() but BEFORE
 // fetchHistory() — so the FIRST render already shows the hydrated/prior
 // chatlog instead of a blank screen (the instant-cache UX goal). The
-// highlighter is awaited FIRST so the first render's code blocks are already
-// syntax-highlighted. The WS connects last so live updates never overtake
+// highlighter initializes in the BACKGROUND (void, not awaited) — code
+// blocks in the first paint use the plain fallback and upgrade when Shiki
+// resolves. The WS connects last so live updates never overtake
 // the historical record. BOTH fetchConfig() and fetchHistory() act as GATES:
 // if either fails, the WS is NOT connected and a reconnect retry is
 // scheduled, while the cache-mounted UI stays visible (see the CONFIG-GATING
 // and WS-GATING invariants in the bootstrap body and in reconnect()).
 void (async () => {
   store.connectionStatus = 'reconnecting';
-  await ensureHighlighterReady();
+  // Highlighter init runs in the BACKGROUND, not awaited: mount depends only
+  // on synchronous state, and every async enrichment (highlight, history
+  // delta, WS) applies post-mount. highlightCode() already falls back to a
+  // plain <pre> while the highlighter is null, so the IndexedDB-hydrated log
+  // paints immediately and code blocks upgrade when Shiki resolves.
+  void ensureHighlighterReady();
   // Fetch config first: maxUploadMb + persistent feed the first render (the
   // StatusBar button label and the upload size guard), and sessionId (the
   // IndexedDB cache key) must be known BEFORE hydrateFromCache() so the
