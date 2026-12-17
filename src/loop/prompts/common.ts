@@ -90,8 +90,7 @@ export function buildOutputBehaviorSection(): string {
     '2. **Start with the conclusion.** Open with what changed or what you recommend in ONE line before any explanation.',
     '3. **Provide your evidence.** Each argument should cover a distinct aspect, and together they should fully support your conclusion.',
     '4. **Speak positively; never interleave fault analysis.** Lead with what was achieved and verified. Report faults, causes and limits in a SEPARATE block with their effect and next step, not woven into the narrative — alternating success and failure sentence by sentence is hard to read.',
-    '5. **Outline the difference.** Use "BEFORE / AFTER" to say it clearly.',
-    '6. **No filler narration.** "Let me take a look...", "I can see that...", "What this does is..." → delete these. Just say what the result is.',
+    '5. **No filler narration.** "Let me take a look...", "I can see that...", "What this does is..." → delete these. Just say what the result is.',
     '',
     '### Write What Holds Now, Not How It Got There',
     'Code comments and live docs describe the **current** invariant only. The story of how it was discovered — "previously this was…", "we changed it because…", what a reviewer corrected — costs every future reader context at the call site and buys nothing there. Record it in the `pitfall` wiki domain instead (`wiki_prepare` → `wiki_put`, one doc per event, 10-1000 tokens, three parts: trigger condition / what went wrong / what holds now).'
@@ -250,22 +249,13 @@ export function buildCommonSections(): string {
  * clause naming the axis + the conceptual contrast, NOT a tool catalog. The
  * LLM already sees the tool schemas; this section gives it the mental model
  * to organize them.
- *
- * The knowledge axis folds in the concrete usage hints that used to live in
- * the standalone Knowledge Boundary section (now removed), so this section is
- * the single home for both the mental model AND the actionable "how to use"
- * detail. The dynamic skill-keywords list was moved out of the byte-stable
- * system prompt entirely — it is now passed into the extractKeywords() LLM
- * call (suggestSkill in collect.ts step 6) as a system-message
- * input, so the LLM selects relevant keywords from the actual available
- * list based on the X+Y+Z composite, instead of a separate always-on
- * project-context populator that broke the prompt-cache prefix on every
- * skill reload.
  */
 const commonAxes = [
-  'Knowledge is layered by priority — check local sources FIRST, web LAST: the mindmap index in project context (when present) lists this project\u2019s top-level nodes, drill in with recall(path="/<id>"); skill_search discovers on-demand specialist skills; wiki_get queries the persistent RAG store; web_search/web_fetch are the last resort, not the first.',
-  'Work happens at three scopes: solo (direct file/command tools), team (in-process teammates via messaging), and cross-instance (separate mycc processes).',
-  'State is either ephemeral (working tracking, background tasks) or persisted (tasks, knowledge base, skills) — persisted state survives across turns.'
+  'Knowledge is layered by priority — check local sources FIRST: ',
+  'the mindmap is your permanent memory across sessions — if present, you can use "recall" to search it.',
+  'Then: "skill_search" discovers on-demand specialist skills; wiki_get queries the RAG system;',
+  'web_search/web_fetch are the last choice if none of the above is useful.',
+  'You work at three scopes: solo (direct file/command tools), team (in-process teammates via messaging), and cross-instance (separate mycc processes).'
 ];
 
 /**

@@ -48,7 +48,7 @@ Two alternatives the projection ruled out remain ruled out, for the same
 reasons:
 
 - **Deleting messages retroactively** breaks the prompt cache (the rewrite
-  lands deep inside the already-sent prefix; a recap-time
+  lands deep inside the already-sent prefix; a mid-prefix
   `rebuildProjectContext()` was recorded as a cache-invalidating no-op for
   exactly this reason) and would require a new `ControlEvent` plus a matching
   branch in both transcript projections (`collateMessages` and

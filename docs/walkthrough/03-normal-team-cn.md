@@ -210,7 +210,7 @@ issue_create({ title: "重构数学工具", blockedBy: [1] })
 
 每个代理独立运行，拥有自己的：
 - **Triologue**：独立的对话历史
-- **Mindmap**：独立实例（`.mycc/mindmap-{name}.json`）
+- **Mindmap**：共享（`.mycc/mindmap.json` + `.mycc/mindmap-patch.jsonl`），队友不持有实例，在 compact/clear 边界重新读盘
 - **困惑指数**：独立评分
 - **工具执行**：每个代理内顺序执行
 
@@ -502,11 +502,11 @@ brief({
 - **broadcast**：向所有队友的邮箱发送相同邮件。
 - **tm_await**：阻塞在“等待语义”所述的队友事件流上，通常前面配一个携带任务的 `mail_to`。
 
-### 独立的 Mindmap
+### 共享的 Mindmap
 
-每个代理有自己的 mindmap 实例：
+两个代理读同一份 per-project 记忆：
 - 领导：`.mycc/mindmap.json`
-- 队友：`.mycc/mindmap-{name}.json`
+- 队友：`.mycc/mindmap.json` + `.mycc/mindmap-patch.jsonl`（同一份，边界处重新读盘）
 
 这防止了知识访问上的竞态条件。如果队友需要共享知识，他们使用 **Wiki**（RAG）或 `mail_to`。
 

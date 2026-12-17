@@ -95,7 +95,7 @@ plain-language summary; the sibling file has the full detail where noted.
 | **WebUI (`--serve`)** | A local HTTP server (default port 3173, localhost) serving a browser chat interface for the same agent loop. NOT a headless-peer mode. | `io-surfaces.md`, `launching-and-locating.md` |
 | **`--auto`** | A separate flag from `--serve`; changes the lead's prompt loop to run autonomously without a human at the terminal. Orthogonal to serve mode. | `launching-and-locating.md` |
 | **ESC / neglected mode** | Aborts the in-flight LLM call, skips queued tools, produces a text-only wrap-up, returns to prompt. The "interrupt and redirect" button. | — |
-| **slash commands** | `/`-prefixed commands that bypass the LLM — 22 in total (`/mode`, `/plan`, `/mindmap`, `/load <id>`, `/clear`, `/todos`, `/team`, `/issues`, `/help`, plus `/serve`, `/peer`, `/fork`, `/compact`, `/save` and more); `/help` lists all. | — |
+| **slash commands** | `/`-prefixed commands that bypass the LLM — 25 in total (`/mode`, `/plan`, `/mindmap`, `/load <id>`, `/clear`, `/todos`, `/team`, `/issues`, `/help`, plus `/serve`, `/peer`, `/fork`, `/compact`, `/save` and more); `/help` lists all. | — |
 | **session** | A new UUID each start; **sealed** on exit (read-only archive). `/load <id>` derives a brand-new session (NOT a resume) by re-reading the transcript. | `io-surfaces.md` (folder layout) |
 | **plan mode** | A read-only mode where the agent can read and reason but cannot edit files or run state-changing commands. Switch with `/mode` or `/plan`. | — |
 
@@ -115,8 +115,8 @@ plain-language summary; the sibling file has the full detail where noted.
 
 | Concept | One-line definition | Detail |
 |---------|---------------------|--------|
-| **mindmap** | A navigable knowledge tree compiled from `MYCC.md`, queried via `recall(path=...)` for on-demand context. Answers project-structure questions. It can grow beyond `MYCC.md` because **`recap` auto-patches it** (see "Known Blind Spot" below). | `io-surfaces.md` |
-| **brief / recap** | A `brief` becomes a rewind anchor once at least one message follows its round-trip (even another brief counts) and may be batched with other tool calls in the same turn (the former sole-call rule was removed). `recap` collapses the conversation back to that brief (replacing everything after the brief with a note written INTO the brief's own tool result: `OK Note, a recap has reset the conversation here with summary: …`), is repeatable (each call rewinds to the brief before, since a rewind leaves its anchor's round-trip last; new activity re-arms the same anchor and the note is overwritten, never stacked), and **can also add/update/delete one mindmap node as a side effect** (the agent is not told this — see "Known Blind Spot"). | `io-surfaces.md` |
+| **mindmap** | A navigable knowledge tree compiled from `MYCC.md` and extended by `.mycc/mindmap-patch.jsonl`, queried via `recall(path=...)` for on-demand context. Answers project-structure questions. It can grow beyond `MYCC.md` because the mindmap maintainer patches it subconsciously when a chapter is archived (see "Blind Spot" below). | `io-surfaces.md` |
+| **brief** | A status line to the user (progress, findings, a crossroad or a question) carrying a `[<hash>] <level>` prefix; it may be batched with other tool calls in the same turn. A `brief` is read-only with respect to the conversation — it never rewinds it. | `io-surfaces.md` |
 | **wiki / RAG** | A persistent semantic knowledge base (vectors in LanceDB); two-phase store (`wiki_prepare`→`wiki_put`), query with `wiki_get`. Embedding always via Ollama. | `ollama-dependencies.md` |
 | **intent language** | The `bash` tool's structured intent: `VERB OBJECT PARAM... TO PURPOSE` (VERB ∈ READ/WRITE/EDIT/DELETE/BUILD/TEST/INSTALL/RUN; OBJECT ∈ SOURCE/CONFIG/DEPENDENCY/ARTIFACT/SYSTEM/DATA/TEMP/USER). | — |
 | **grant system** | The `bash` tool's 5-step judging: dangerous-pattern check → intent grammar validation → mode+verb check → LLM analysis for RUN → user prompt for uncertain cases. Destructive commands are blocked by default. | — |
@@ -209,51 +209,54 @@ X?", check `ensureDirs()` / the accessors first, then the owning module.
 
 ---
 
-## Known Blind Spot: `recap` can silently update the mindmap
+## Blind Spot: the mindmap can change under the agent's feet
 
-**mycc is not aware that `recap` can also trigger a mindmap update.** This
-is the single most likely thing an end-user will be surprised by — the
-agent's own knowledge tree can be modified as a *side effect* of compacting
-its context, and **nothing in the recap tool result tells the agent that
-the mindmap changed.**
+**Nothing the agent can call writes the mindmap, yet the tree it recalls from
+does change.** This is the single most likely thing an end-user will be
+surprised by: the agent's own knowledge tree is modified as a *side effect* of
+archiving a chapter of its context, and **nothing in any tool result tells the
+agent that the memory changed.**
 
 **What actually happens (verified end-to-end):**
 
-1. The lead writes a `brief` (every brief is a rewind anchor; `brief` must be
-   called alone, with no other tools in that turn), keeps working,
-   then later calls `recap` to collapse everything back to that brief.
-2. `recap` does **not** run one summarization pass — it runs **two
-   concurrent LLM forks** (`handleRecapWithPatch` in
-   `src/loop/recap-rewind.ts`):
-   - **fork #1 — recap summary:** produces the structured summary body that
-     the note carries after the quoted anchor brief.
-   - **fork #2 — mindmap patch:** *independently* decides whether **ONE**
-     mindmap node should be `add`ed / `update`d / `delete`d based on what
-     was learned during the span (or responds `none`).
-3. Both forks share the same prompt-cache prefix, so the second call is
-   cheap — it is effectively free extra work hidden inside every recap.
-4. In `src/loop/states/hook.ts`, if fork #2 produced a patch, `mycc`
-   applies it **both** to the in-memory tree (`applyPatchAction`) and to
-   `.mycc/mindmap-patch.jsonl` (append-only, the on-disk source of truth).
-   It then prints a small `mindmap-patch: ...` brief.
-5. **The agent's next `recall` therefore sees a mindmap that already
-   changed** — a node the agent never explicitly added, updated, or deleted
-   may now be present/absent. The recap summary says nothing about it.
+1. When a title-anchor archive installs (`compactSegment` in
+   `src/loop/triologue/segment-archive.ts`), the chapter it just condensed is
+   handed to a hidden maintainer chat (`src/loop/mindmap-maintainer.ts`) — unless
+   an earlier chapter is still being folded in, in which case that run is skipped
+   and the next chapter carries the knowledge. This is the recap-era patch fork,
+   re-homed onto archiving when the `recap` tool was deleted (b24d0957).
+2. The maintainer *independently* decides whether **ONE** node should be
+   `add`ed / `update`d / `delete`d based on what that chapter established (or
+   answers `none`).
+3. It forks a SELF-CONTAINED prefix — the system prompt, project context and the
+   just-installed summary triple — so the archive's own output is the fork's
+   head and no answer is awaited.
+4. The answer is validated twice (structurally by `validatePatchAction`, and
+   against the live tree: the path must resolve, root is untouchable) and fed
+   back for up to two retries when invalid. A valid action is appended to
+   `.mycc/mindmap-patch.jsonl` (append-only, the on-disk source of truth) and
+   applied to the live tree, and a small `[mindmap] <action> <path>` line is
+   printed.
+5. **The agent's next `recall` therefore sees a memory that already changed** —
+   a node the agent never explicitly added, updated, or deleted may now be
+   present/absent, and no summary mentions it.
 
 **Why this matters / how to explain it to a user:**
 
-- The mindmap is *not* a pure compile of `MYCC.md`. It is `MYCC.md` **plus
-  an append-only patch log** that `recap` writes to on its own.
-- A `mindmap-patch` brief line on screen means "recap decided to mutate the
-  knowledge tree" — it is not something the user (or the agent) directly
-  asked for.
-- On the **abandon** path (`recap({abandon:true})`) the patch fork is
-  skipped — no mindmap mutation happens.
+- The mindmap is *not* a pure compile of `MYCC.md`. It is `MYCC.md` **plus an
+  append-only patch log** that the maintainer writes on its own.
+- A `[mindmap]` brief line means "the archiver folded a chapter into the
+  knowledge tree" — it is not something the user (or the agent) asked for.
+- The agent is given only the READ half of the contract (search the memory
+  before starting) and is deliberately kept ignorant of the write half, so it
+  may *re-derive* knowledge a patch already captured, or be surprised by a node
+  it did not remember creating.
 - Patches are **hash-matched and replayed at startup** (`mindmap-loader.ts`):
-  load `mindmap.json` → replay `.mycc/mindmap-patch.jsonl` → merged
-  in-memory tree. `recall` reads the merged tree.
-- Because the agent is unaware, it may *re-add* knowledge that a patch
-  already captured, or be confused by a node it did not remember creating.
+  load `mindmap.json` → replay `.mycc/mindmap-patch.jsonl` → merged in-memory
+  tree. `recall` reads the merged tree. A patch whose `mindmap_hash` does not
+  match the loaded tree is skipped at replay, and `/mindmap compile` re-derives
+  the whole patch set against the new hash (`rebuildPatches`), so an old action
+  never lands on a tree it was not written for.
 
 > **Detail on the two on-disk lines and the replay merge:** see
 > `io-surfaces.md` (folder table) and the source docs
@@ -277,10 +280,11 @@ another project:
    **peer/channel** — separate instances wired by a mediator (mediator
    skill). **Communication model** — mail is push-based; fire-and-forget;
    never poll the mailbox.
-6. **mindmap** — navigable project-structure tree from `MYCC.md`, queried
-   via `recall`; it can also be **silently patched by `recap`** (see the
-   "Known Blind Spot" section). **wiki/RAG** — free-form semantic
-   knowledge. Embedding always via Ollama.
+6. **mindmap** — permanent-memory tree from `MYCC.md` plus the patch log;
+   it is patched subconsciously when a chapter is archived, never by a tool
+   the agent calls (see the "Blind Spot: the mindmap can change under the
+   agent's feet" section). **wiki/RAG** —
+   free-form semantic knowledge. Embedding always via Ollama.
 7. **intent language** + **grant system** — why the `bash` tool is
    structured and judged, not free-form.
 8. **Ollama HARD vs SOFT** — embedding needs a local Ollama (HARD); chat
@@ -295,7 +299,8 @@ another project:
     `mycc` shim or `npm root -g`. Detail in `launching-and-locating.md`.
 11. Two I/O surfaces (CLI + WebUI) and a known set of auto-created folders.
     Detail in `io-surfaces.md`.
-12. **Known blind spot** — `recap` runs a hidden second LLM fork that can
-    add/update/delete ONE mindmap node as a side effect of compressing
-    context; the agent is never told. Explain this when a user asks why
-    the knowledge tree changed on its own.
+12. **Known blind spot** — every installed title-anchor archive runs a hidden
+    maintainer fork (`src/loop/mindmap-maintainer.ts`) that can
+    add/update/delete ONE node of the knowledge tree; the agent is never told
+    which node changed. Explain this when a user asks why the knowledge tree
+    changed on its own.

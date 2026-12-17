@@ -5,10 +5,10 @@ description: >
   triologue, livelog, backlog, letterbox, finale, tailslug, context populator,
   and brief() — plus
   the surrounding mechanics (TP constraint, compact/microCompact/autoCompact,
-  ESC and neglected mode, wrap-up, recap). Use when one of these words appears
+  ESC and neglected mode, wrap-up). Use when one of these words appears
   in a user message, a log line, a doc or a source file and you need to know
   what it means in THIS project before touching the conversation code.
-keywords: [triologue, livelog, backlog, letterbox, finale, tailslug, whisper, prompt line, transcript, compact, summary, neglected, esc, wrap-up, recap, brief, populator, projectContext, system prompt, tool result, triologue*, livelog*, backlog*, letterbox*, finale*, tailslug*, ctx-populator*, brief()*]
+keywords: [triologue, livelog, backlog, letterbox, finale, tailslug, whisper, prompt line, transcript, compact, summary, neglected, esc, wrap-up, brief, populator, projectContext, system prompt, tool result, triologue*, livelog*, backlog*, letterbox*, finale*, tailslug*, ctx-populator*, brief()*]
 ---
 
 # mycc Jargon — Conversation State
@@ -80,12 +80,10 @@ prompt, because the system prompt is recomposed every pass.
 
 The status/checkpoint tool. Its result carries a `[<hash>] OK` line, the user
 sees the message, and it is the durable record of the stretch that follows it.
-It is also a **recap anchor**: `recap` collapses the conversation back to a
-`brief`, replacing everything after it with a note inside that brief's own tool
-result. The note is overwritten, never stacked.
 
-`recap` runs two concurrent LLM forks — the summary and a mindmap patch — so a
-recap can silently add/update/delete ONE mindmap node.
+The title-anchor archiver (`compactSegment`) also refreshes this project's
+mindmap for you as a side effect. You never write or maintain the memory, and
+you must not try to.
 
 ## Context budget
 

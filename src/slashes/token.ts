@@ -44,7 +44,7 @@
  *
  *   This command builds the SAME prompt llm.ts builds (same builder, same
  *   workDir, same hasTeam, same plan/normal branch) and passes the same
- *   `loader.getToolsForScope('main')` schema, so its total matches the real
+ *   `loader.getToolsForScope(LEAD_SCOPE)` schema, so its total matches the real
  *   call. If the prompt assembly or the tool scope changes, change it HERE in
  *   the same commit — a report that quietly measures a different payload is
  *   worse than no report.
@@ -54,6 +54,7 @@
  */
 
 import type { SlashCommand } from '../types.js';
+import { LEAD_SCOPE } from '../types.js';
 import { loader } from '../context/shared/loader.js';
 import { buildNormalModePrompt, buildPlanModePrompt, isInPlanMode } from '../loop/prompts/lead.js';
 import chalk from 'chalk';
@@ -122,10 +123,10 @@ export const tokenCommand: SlashCommand = {
     }
 
     // /token runs in the lead's main loop, so the tool set the next LLM call
-    // will send is the 'main' scope schema.
+    // will send is the LEAD_SCOPE schema.
     let tools: unknown[];
     try {
-      tools = loader.getToolsForScope('main');
+      tools = loader.getToolsForScope(LEAD_SCOPE);
     } catch {
       tools = [];
     }

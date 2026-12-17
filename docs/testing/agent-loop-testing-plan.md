@@ -29,7 +29,7 @@ Each LLM call enters `LLM → HOOK`. From HOOK (and from LLM/TOOL/COLLECT), the 
 | Symbol | Path | Meaning |
 |--------|------|---------|
 | **T** | HOOK→TOOL→COLLECT | Tool calls executed, normal tool round |
-| **H** | HOOK→COLLECT | Hook-blocked / deferred messages / crossroad / recap / plan-mode brief reflection → re-enter COLLECT |
+| **H** | HOOK→COLLECT | Hook-blocked / deferred messages / crossroad / plan-mode brief reflection → re-enter COLLECT |
 | **W** | HOOK→STOP→COLLECT | No tools + team question/mail/timeout → STOP awaits → COLLECT |
 
 **Exits (end the loop):**
@@ -37,7 +37,7 @@ Each LLM call enters `LLM → HOOK`. From HOOK (and from LLM/TOOL/COLLECT), the 
 | Symbol | Path | Meaning |
 |--------|------|---------|
 | **E** | LLM→PROMPT | ESC during LLM, empty retries exhausted, or transient error user-declined |
-| **X** | HOOK→PROMPT | ESC during recap, or HOOK catch error |
+| **X** | HOOK→PROMPT | ESC during a hook-blocked step, or HOOK catch error |
 | **P** | HOOK→TOOL→PROMPT | ESC during tool execution |
 | **S** | HOOK→STOP→PROMPT | No tools + all-done / no teammates / neglected wrap-up |
 | **CE** | COLLECT→PROMPT | ESC during hint round in COLLECT, or COLLECT catch error (zero-LLM exit) |

@@ -41,10 +41,29 @@ import { TpAutoFixer } from './triologue/tp-fix.js';
 import { MessageStore } from './triologue/store.js';
 import { PendingToolLedger } from './triologue/pending-tools.js';
 import { runAutoCompact as doRunAutoCompact } from './triologue/compact.js';
-import type { Role, MisorderWarning, ToolAlignmentWarning, TriologueOptions } from './triologue/types.js';
+import type {
+  Role,
+  MisorderWarning,
+  ToolAlignmentWarning,
+  TriologueBaseOptions,
+  ResolvedTriologueBaseOptions
+} from './triologue/types.js';
 import { type PieceKind } from './triologue/transcript.js';
 
 export type { Role, MisorderWarning, ToolAlignmentWarning, TriologueOptions } from './triologue/types.js';
+
+/**
+ * What the lite facade accepts: the shared BASE, without the lead-only
+ * wrap-up/hint thresholds and without the maintainer's memory dependencies. A
+ * teammate chapter is never archived (`mycc_title` is scope ['main'] and this
+ * facade has no SegmentArchiver), so those options would be a silent no-op.
+ *
+ * Declared as `TriologueBaseOptions` rather than an `Omit` of the lead type: a
+ * field reaches the lite facade only by being added to the base, never by
+ * being left out of a subtraction — so a caller that pre-types an object as
+ * `TriologueOptions` can no longer hand the extra fields over and have them
+ * silently dropped.
+ */
 
 /**
  * A note / user submission held back because tool_calls are still
@@ -62,13 +81,7 @@ export class TriologueLite {
   private ledger: PendingToolLedger = new PendingToolLedger();
   /** Submissions deferred while tool_calls are outstanding (see deferInput). */
   private deferredInputs: DeferredInput[] = [];
-  private options: TriologueOptions & {
-    tokenThreshold: number;
-    onMisorder: (warning: MisorderWarning) => void;
-    onToolMisalign: (warning: ToolAlignmentWarning) => void;
-    onCompact: (transcriptPath: string) => void;
-    onMessage: (msg: Message, getTriologue: () => Message[]) => void;
-  };
+  private options: ResolvedTriologueBaseOptions;
 
   /**
    * Private per-piece dispatcher for the onMessage contract.
@@ -131,7 +144,7 @@ export class TriologueLite {
     }
   });
 
-  constructor(options: TriologueOptions = {}) {
+  constructor(options: TriologueBaseOptions = {}) {
     const tokenThreshold = options.tokenThreshold ?? 50000;
     this.options = {
       tokenThreshold,

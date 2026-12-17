@@ -211,7 +211,7 @@ Importer:  [COLLECT] → [LLM] → [HOOK] → [TOOL] → [STOP] → [PROMPT]
 
 Each agent runs independently, with its own:
 - **Triologue**: Separate conversation history
-- **Mindmap**: Separate instance (`.mycc/mindmap-{name}.json`)
+- **Mindmap**: Shared per project — both read `.mycc/mindmap.json` plus `.mycc/mindmap-patch.jsonl`; a teammate holds none on its core and re-reads from disk at each compact/clear boundary
 - **Confusion index**: Independent scoring
 - **Tool execution**: Sequential within each agent
 
@@ -503,11 +503,11 @@ Three layers of processes:
 - **broadcast**: Sends the same mail to all teammates' mailboxes.
 - **tm_await**: blocks on the teammate event stream described in "Await Semantics"; usually preceded by a `mail_to` that carries the task.
 
-### Separate Mindmaps
+### Shared Mindmap
 
-Each agent has its own mindmap instance:
-- Lead: `.mycc/mindmap.json`
-- Teammate: `.mycc/mindmap-{name}.json`
+Both agents read the same per-project memory:
+- Lead: `.mycc/mindmap.json` + `.mycc/mindmap-patch.jsonl` (loads once, applies patches live)
+- Teammate: the same two files (holds none on its core; re-reads at each compact/clear boundary)
 
 This prevents race conditions on knowledge access. If teammates need to share knowledge, they use the **Wiki** (RAG) or `mail_to`.
 

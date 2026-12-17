@@ -135,7 +135,7 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
         timestamp: number }
       { ...messageFields, kind: 'user'|'steer', user_origin: true,
         timestamp: number }
-      { kind: 'clear'|'compact'|'recap'|'rollback', timestamp: number }
+      { kind: 'clear'|'compact'|'segment-archive'|'rollback', timestamp: number }
 
   - `kind:'new'`  — an appended livelog message (tool result, assistant,
     TP-bridge, hook note, post-wrap-up assistant, post-compact summary
@@ -152,12 +152,12 @@ Instead of `mail/` + `sessions/` + `transcripts/` folders, now we only have `ses
     Both stamp `user_origin:true`. These records are the SINGLE source of
     truth for WebUI right-side user bubbles — the serve-only `user.jsonl`
     side file was DELETED.
-  - `kind:'clear'|'compact'|'recap'|'rollback'` — a journaled truncation /
-    boundary marker with NO message fields (role is absent; the event name
-    IS the kind — conflated, no `event` field). `clear` resets the read-time
-    RESTORATION view (honors /clear); `compact`/`recap`/`rollback` are
-    boundary markers that do NOT cut either projection (the durable history
-    stays the documented superset of the live LLM context).
+  - `kind:'clear'|'compact'|'segment-archive'|'rollback'` — a journaled
+    truncation / boundary marker with NO message fields (role is absent; the
+    event name IS the kind — conflated, no `event` field). `clear` resets the
+    read-time RESTORATION view (honors /clear); `compact`/`segment-archive`/
+    `rollback` are boundary markers that do NOT cut either projection (the
+    durable history stays the documented superset of the live LLM context).
   - `user_origin: true` — present only on genuine user-input pieces
     (`'new'` on a real submit, `'user'`, `'steer'`). Read-time
     `readTranscript` SHAPE-VALIDATES user journal records

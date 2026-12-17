@@ -74,8 +74,8 @@ transient analysis output, the only `.mycc/` dirs writable in plan mode.
 
 | Path | Written by | Purpose |
 |------|-----------|---------|
-| `.mycc/mindmap.json` | mindmap compile (`src/mindmap/load.ts`) | compiled knowledge tree from `MYCC.md` |
-| `.mycc/mindmap-patch.jsonl` (+ `.bak`) | mindmap patch (`src/mindmap/patch-jsonl.ts`) | incremental mindmap edits. **Written automatically by `recap`** (one add/update/delete per recap, via a hidden second LLM fork) — *not* only when the agent explicitly edits the mindmap. Replayed over `mindmap.json` at startup. See the "Known Blind Spot" section in `SKILL.md`. |
+| `.mycc/mindmap.json` | mindmap compile (`src/mindmap/compile.ts`, via `save_mindmap_atomic`) — `/mindmap patch` never writes this file | compiled knowledge tree from `MYCC.md` |
+| `.mycc/mindmap-patch.jsonl` | mindmap maintainer (`src/loop/mindmap-maintainer.ts`, appended via `src/mindmap/patch-jsonl.ts`) | incremental mindmap edits. **Written subconsciously when a title-anchor archive installs** — at most one add/update/delete per archived chapter, decided by a hidden LLM fork; a chapter that archives while an earlier fold is still running is skipped, and the next chapter carries that knowledge. No agent-facing tool writes it. Replayed over `mindmap.json` at startup. |
 | `.mycc/conditions.json` (+ `.backup`) | `skill_compile` (`src/hook/conditions.ts`) | compiled hookish skill `when` conditions |
 | `.mycc/skill-index-cache.json` | `src/context/parent/wiki-skill-index.ts` | per-project hash cache that lets an unchanged skill set skip wiki re-indexing |
 | `.mycc/public/` | agent (`src/serve/serve-hub.ts`) | agent-authored static assets served by `--serve` |
@@ -125,8 +125,9 @@ concluding a session is missing.
 - **The mindmap on disk is two lines, merged only in memory.** At startup
   mycc loads `.mycc/mindmap.json` (the `MYCC.md` base) and then replays
   every action in `.mycc/mindmap-patch.jsonl` on top. `recall` reads the
-  merged in-memory tree. Because `recap` appends to that patch log on its
-  own, **the knowledge tree can change without the agent (or user) asking**
+  merged in-memory tree. Because the mindmap maintainer appends to that patch
+  log on its own (whenever a title-anchor archive installs), **the knowledge
+  tree can change without the agent (or user) asking**
   — a documented blind spot; see `SKILL.md`.
 - **`.mycc/imgcache/` and `.mycc/longtext/`** hold transient analysis
   artifacts, not project source — they are safe to clean up.

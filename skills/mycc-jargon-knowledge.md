@@ -38,7 +38,7 @@ Use the singular domain name `pitfall`. The plural would miss every entry.
 
 | Surface | What it holds | How it is read |
 |---|---|---|
-| **mindmap** | A tree compiled one-way from `MYCC.md` into `.mycc/mindmap.json`, patched by an append-only `mindmap-patch.jsonl` | `recall(path=…)`; `[M]` = from MYCC.md, `[P]` = patched |
+| **mindmap** | A tree compiled one-way from `MYCC.md` into `.mycc/mindmap.json`; it is the agent's permanent memory and is refreshed for the agent without its involvement | `recall(path=…)`; `[M]` = from MYCC.md, `[P]` = added by earlier work |
 | **wiki / RAG** | Free-form semantic knowledge in LanceDB vectors | `wiki_prepare` → `wiki_put`; `wiki_get` |
 | **domain** | A registered wiki category (e.g. `skills`, `pitfall`, `math-theorem`, this project's own) | passed as the `domain` argument; never invent one |
 | **longtext** | Oversized tool results dumped to `.mycc/longtext/` instead of flooding the context | summarized by `read_read(file, focus)` |

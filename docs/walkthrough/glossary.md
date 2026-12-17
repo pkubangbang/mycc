@@ -36,7 +36,7 @@
 | 30 | MachineEnv | 机器环境 | Lifetime data tier: Triologue, AgentContext, HookExecutor, InputProvider. |
 | 31 | Mail | 邮件 | File-based async messaging between agents via JSONL files. |
 | 32 | markPromptBoundary | 标记提示边界 | Method that clears per-turn events, defining a turn boundary. |
-| 33 | Meta-Tool | 元工具 | the plan-mode brief reflection — handled in HOOK state, not TOOL, because they need triologue access. `checkpoint` was removed: every `brief` is the rewind anchor. |
+| 33 | Meta-Tool | 元工具 | the plan-mode brief reflection — handled in HOOK state, not TOOL, because they need triologue access. `checkpoint` and the rewind tool were removed; a `brief` never rewinds. |
 | 34 | Mindmap | 思维导图 | Tree-structured knowledge system compiled from MYCC.md. |
 | 35 | Neglected Mode | 被忽略模式 | See ESC. |
 | 36 | PassData | 传递数据 | Per-pass data tier: tool calls, assistant content, hook results, crossroad continuation. |

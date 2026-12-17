@@ -15,7 +15,13 @@ import { getLongtextDir, ensureDirs } from '../config.js';
 import { agentIO } from './agent-io.js';
 import { TpAutoFixer } from './triologue/tp-fix.js';
 import { loopEvents } from './loop-events.js';
-import type { Role, MisorderWarning, ToolAlignmentWarning, TriologueOptions } from './triologue/types.js';
+import type {
+  Role,
+  MisorderWarning,
+  ToolAlignmentWarning,
+  TriologueOptions,
+  ResolvedTriologueOptions
+} from './triologue/types.js';
 import { type PieceKind } from './triologue/transcript.js';
 import { truncateAndRecount } from './triologue/truncate.js';
 
@@ -27,6 +33,7 @@ import { PendingToolLedger } from './triologue/pending-tools.js';
 import { runAutoCompact as doRunAutoCompact } from './triologue/compact.js';
 import { WrapUpManager } from './triologue/wrap-up.js';
 import { SegmentArchiver } from './triologue/segment-archive.js';
+import { generatePatchAction } from './mindmap-maintainer.js';
 import { abortWrapUpCapsule } from './wrap-up-state.js';
 
 /**
@@ -76,15 +83,9 @@ export class Triologue {
    * journal and the livelog drift.
    */
   private deferredInputs: DeferredInput[] = [];
-  private options: TriologueOptions & {
-    tokenThreshold: number;
-    resultThreshold: number;
-    hintThreshold: number;
-    onMisorder: (warning: MisorderWarning) => void;
-    onToolMisalign: (warning: ToolAlignmentWarning) => void;
-    onCompact: (transcriptPath: string) => void;
-    onMessage: (msg: Message, getTriologue: () => Message[]) => void;
-  };
+  private options: Required<Pick<TriologueOptions, 'getMindmap' | 'getTools' | 'getWorkDir'>> &
+    TriologueOptions &
+    ResolvedTriologueOptions;
 
   /**
    * Wrap-up management (see triologue/wrap-up.ts): marks the message index
@@ -118,7 +119,8 @@ export class Triologue {
    */
   private segmentArchiver = new SegmentArchiver({
     getRawMessages: () => this.store.getRaw(),
-    getFullMessages: () => this.store.getFullMessages(),
+    getProjectContextMessages: () => this.store.getProjectContextMessages(),
+    getSystemMessages: () => this.store.getSystemMessages(),
     sliceMessages: (from, to) => this.store.sliceRange(from, to),
     lastUserQuery: () => this.store.lastUserQuery,
     messageAt: (index) => this.store.at(index),
@@ -126,7 +128,20 @@ export class Triologue {
     onCompact: (p) => this.options.onCompact(p),
     enqueueCompaction: (run) => this.enqueueCompaction(run),
     compactionEpoch: () => this.compactionEpoch,
-    installCompacted: (compacted, tailFrom) => this.installCompacted(compacted, tailFrom)
+    installCompacted: (compacted, tailFrom) => this.installCompacted(compacted, tailFrom),
+    // The subconscious memory maintainer: the facade only reads the loaded
+    // mindmap and hands the fork a SELF-CONTAINED prefix (system + project
+    // context + the summary triple) — the conversation tail is never sent,
+    // because at trigger time it ends on the mycc_title tool result.
+    // See mindmap-maintainer.ts and SegmentArchiver.runMaintainer.
+    getMindmap: () => this.options.getMindmap(),
+    getTools: () => this.options.getTools(),
+    getWorkDir: () => this.options.getWorkDir(),
+    // A patch can add a top-level node, and the injected index lists exactly the
+    // top-level children: without this rebuild the agent never learns the node
+    // exists until the next compact boundary.
+    rebuildProjectContext: () => this.rebuildProjectContext(),
+    maintainMindmap: generatePatchAction
   });
 
   /**
@@ -232,7 +247,15 @@ export class Triologue {
       onMisorder: options.onMisorder ?? ((...args) => this.defaultOnMisorder(...args)),
       onToolMisalign: options.onToolMisalign ?? ((...args) => this.defaultOnToolMisalign(...args)),
       onCompact: options.onCompact ?? ((...args) => this.defaultOnCompact(...args)),
-      onMessage: options.onMessage ?? (() => {})
+      onMessage: options.onMessage ?? (() => {}),
+      // The memory maintainer's inputs have no safe default: a fork run over a
+      // guessed tool schema would MISS the prompt cache (the whole point of
+      // reusing the main loop's prefix) and a guessed workDir would append
+      // patches into the wrong project. With getMindmap absent the maintainer
+      // is simply inert — see SegmentArchiver.maintainMemory.
+      getMindmap: options.getMindmap ?? (() => null),
+      getTools: options.getTools ?? (() => []),
+      getWorkDir: options.getWorkDir ?? (() => process.cwd())
     };
   }
 
@@ -279,10 +302,13 @@ export class Triologue {
    * compact() and clear() so dynamic context (README, mindmap, hooks) stays
    * fresh across those boundaries without external rebuild calls.
    *
-   * Cache invariant: this only runs at compact/clear time, where the
+   * Cache invariant: this normally runs only at compact/clear time, where the
    * conversation prefix already changes, so rebuilding projectContext adds no
-   * additional cache penalty. It must NOT be called mid-conversation (that
-   * would invalidate the cached prefix every turn).
+   * cache penalty. It must NOT be called every turn. THE ONE EXCEPTION: when a
+   * maintainer patch lands on the live tree, persistPatch rebuilds once so the
+   * new node reaches the injected index — one cache miss per landed patch, paid
+   * deliberately, because a memory the agent cannot see is memory it never
+   * reads.
    */
   rebuildProjectContext(): void {
     this.store.rebuildProjectContext();

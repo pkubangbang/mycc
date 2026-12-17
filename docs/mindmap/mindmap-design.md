@@ -28,7 +28,7 @@ The resources are usually files and can only be the target, not source.
 Notice this structure has an intuitive mapping with the markdown file, so we
 intend to `compile` a markdown file into a mindmap.
 
-**Furthermore, a mindmap can serve as a persistent memory for the LLM agent**.
+**Furthermore, a mindmap is the LLM agent's permanent memory**: the one structure that survives sessions and context compaction, so what a previous agent learned about this project is still there for the next one. The memory is READ with the agent-facing `recall` tool; it is WRITTEN only subconsciously — when a chapter of work is archived, a hidden maintainer chat (`src/loop/mindmap-maintainer.ts`) decides whether ONE node should change and appends the validated action to the patch log. No agent-facing tool writes the memory; the agent is told only that the memory is refreshed for it, without its involvement, and that it must not maintain it — it is never told when a patch lands, what changed, or that a patch log exists.
 
 ## Type Declarations
 
@@ -105,12 +105,19 @@ compile_mindmap(md: filePath, cwd?: dirPath) -> JSON
 
 Given a mindmap, update a node's text with optional feedback and trigger cascading updates
 onwards/downwards.
-Returns the information of the targeting node.
+Returns the information of the targeting node, or `null` when the id does not resolve
+or names the root.
 
 The signature of `patch_mindmap` is:
 ```
-patch_mindmap(mindmap: Mindmap, id: string, text: string, feedback?: string) -> Node
+patch_mindmap(mindmap: Mindmap, id: string, text: string, feedback?: string) -> Node | null
 ```
+
+`/mindmap patch` no longer goes through it: a patched node must reach the durable
+record (`.mycc/mindmap-patch.jsonl`) or the edit is silently reverted at the next
+load, so the command appends one `update` line and applies it live with
+`applyTextPatchLocally` — the same live shape replay produces (text set,
+`summary` cleared, `is_patch` set).
 
 ### 3. summarize_node
 
@@ -119,7 +126,7 @@ Returns the summary of the targeting node.
 
 The signature of `summarize_node` is:
 ```
-summarize_node(mindmap: Mindmap, id: string) -> string
+summarize_node(mindmap: Mindmap, id: string) -> Promise<string | null>
 ```
 
 ### 4. get_node (internal helper)
@@ -173,6 +180,12 @@ Lastly, fix the metadata recorded in the Mindmap properties, and return the JSON
 then update all the summaries of its descendants (direct or indirect) from the bottom up,
 then update the summary of itself and all its ancestors up to the root node.
 Finally, fix the metadata in the Mindmap, then return the summary of the targeting node.
+
+This cascade belongs to `patch_mindmap` (and to `summarize_node`). `/mindmap patch`
+does NOT take it: it appends one `update` line to the patch log and applies it with
+`applyTextPatchLocally` — text set, `summary` cleared, `is_patch` set — so a patched
+node carries no summary for as long as its `update` line is in the log: no compile
+or summary pass restores it (a compile re-emits the line and replay clears it again).
 
 ### A-N-C-E Context Algorithm
 
@@ -244,20 +257,22 @@ Would create a Link with `target_type: 'file'` and `file_path: './other.md'`.
 
 ## Process Isolation
 
-Each agent process has its own independent mindmap instance. This is critical for the multi-agent architecture.
+The compiled tree and its patch log are **per PROJECT**, not per process. Each agent process holds its own in-memory copy of the same two files — unless the lead compiled to a custom output, which installs only in the lead.
 
 ### Isolation Boundaries
 
 | Process | Mindmap Instance | Storage Location |
 |---------|------------------|------------------|
-| Lead (main) | Independent | `.mycc/mindmap.json` |
-| Teammate A | Independent | `.mycc/mindmap-{name}.json` |
-| Teammate B | Independent | `.mycc/mindmap-{name}.json` |
+| Lead (main) | Loads once, applies patches live | `.mycc/mindmap.json` + `.mycc/mindmap-patch.jsonl` |
+| Teammate | Holds none; re-reads at each compact/clear | the same two files |
+
+The teammate reads through `loadMindmapWithPatches`, so both processes see the
+same tree, `[P]` nodes included; only the lead maintains it.
 
 ### Why Isolation Matters
 
-1. **Different Perspectives**: Each agent may need different knowledge summaries
-2. **No Race Conditions**: Updates don't conflict between processes
+1. **One writer**: only the lead maintains the memory, so no two processes rewrite the same node.
+2. **Live vs re-read**: the lead applies a patch live; a teammate re-reads both files at each boundary, so it converges without a write path of its own.
 3. **Clean Shutdown**: Agent failures don't corrupt other agents' state
 4. **Worktree Independence**: Teammates working in different worktrees have separate contexts
 
@@ -272,7 +287,7 @@ If knowledge sharing is needed between agents:
 
 | Aspect | Wiki | Mindmap |
 |--------|------|---------|
-| Scope | Project-level, shared | Process-level, isolated |
+| Scope | Project-level, shared | Project-level, shared (one writer: the lead) |
 | Storage | LanceDB (vector database) | JSON file + JSONL patches |
 | Query | Semantic search | Path traversal (recall) |
 | Use case | General knowledge retrieval | MYCC.md navigation |
@@ -307,7 +322,7 @@ Summaries are generated by the Explorer Agent (`explorer-agent.ts`) using a depe
 
 ### Patch Rebuild
 
-After compilation, `/mindmap compile` also performs a **patch rebuild**: the in-memory merged tree (mindmap.json + patches) is traversed BFS to produce a clean, minimal `mindmap-patch.jsonl` (dedup, stale-removal). MYCC.md-deleted nodes are preserved as `add` patches so trimmed content survives as patch-added knowledge.
+After compilation, `/mindmap compile` also performs a **patch rebuild** — but only when a merged tree is loaded on the core, that merged tree came from the SAME source document, AND the output is the default `.mycc/mindmap.json`, since a freshly compiled tree carries no `is_mycc` flag and there is nothing to preserve: the in-memory merged tree (mindmap.json + patches) is traversed BFS to produce a clean `mindmap-patch.jsonl` carrying one line per surviving node; actions whose node no longer resolves are dropped, and MYCC.md-deleted nodes are preserved as `add` patches so trimmed content survives as patch-added knowledge. One project has one log, so a compile to a custom output would stamp it with the other file's hash, and a compile of a DIFFERENT document would stamp that document's nodes as this project's memory — both operands are therefore compared as resolved paths, not as the tokens the user typed. In any skip case the log is neither rebuilt nor rewritten (writing an empty action list would truncate it).
 
 ### Startup Behavior
 
@@ -316,25 +331,32 @@ After compilation, `/mindmap compile` also performs a **patch rebuild**: the in-
 │                      mycc start                              │
 ├─────────────────────────────────────────────────────────────┤
 │  1. Check for .mycc/mindmap.json                            │
-│     ├─ Exists? ──> Validate hash against MYCC.md           │
-│     │              ├─ Valid? ──> Load mindmap               │
-│     │              └─ Invalid? ──> Warn user, use fallback │
-│     └─ Missing? ──> Warn user to run /mindmap compile       │
+│     ├─ Exists? ──> Replay the hash-gated patches, validate  │
+│     │              ├─ Valid?   ──> Load: N nodes           │
+│     │              └─ Invalid? ──> Warn "(outdated). Loading anyway." and load │
+│     └─ Missing? ──> Warn "No mindmap found. LLM will read MYCC.md directly." │
 │                                                              │
 │  2. Prepare agent context                                   │
-│     ├─ Load root node summary                               │
-│     └─ Add "use recall tool" instruction                   │
+│     ├─ Inject the top-level index (max 32: titles + recall paths) │
+│     └─ State the duty: search this memory before starting    │
 │                                                              │
 │  3. Agent uses recall to navigate knowledge on-demand       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
+The patches are replayed unconditionally; each LINE is gated on its own
+`mindmap_hash`, and a tree that fails validation is still installed (the warning
+says so). Nothing starts the agent with "minimal context" and nothing repairs
+the memory automatically.
+
 ### Fallback Behavior
 
-If mindmap validation fails at startup:
-- Agent receives minimal context (just root node if available)
-- Warning message suggests running `/mindmap compile`
-- Agent continues but may lack full project knowledge
+There is no separate fallback: a mindmap whose hash no longer matches is still
+loaded (patches replayed line by line, each gated on its own `mindmap_hash`) and
+the console warns `[mindmap] Validation failed (outdated). Loading anyway.`.
+A missing mindmap warns `[mindmap] No mindmap found. LLM will read MYCC.md
+directly.` Nothing repairs the memory automatically; the user can run
+`/mindmap compile`.
 
 ## Workflows
 
@@ -418,6 +440,7 @@ This gives the LLM immediate, actionable drill-down paths for any important term
 | patch_mindmap | ✅ Complete | Node update with cascading summaries (`patch.ts`) |
 | Link population | ✅ Complete | Explorer agent marks files/URLs/terms during compilation |
 | /mindmap commands | ✅ Complete | compile, get, patch, validate, rebuild-patches (`src/slashes/mindmap.ts`) |
-| **Terminology Hoisting** | ✅ Complete | `mark_term` tool in explorer agent, `term`-type links, recall displays Key Terms || Patch system (JSONL) | ✅ Complete | Append-only `mindmap-patch.jsonl`, replay at load, BFS rebuild on compile (`patch-jsonl.ts`) |
+| **Terminology Hoisting** | ✅ Complete | `mark_term` tool in explorer agent, `term`-type links, recall displays Key Terms |
+| Patch system (JSONL) | ✅ Complete | Append-only `mindmap-patch.jsonl`, replay at load, BFS rebuild on compile (merged tree + default output only; `patch-jsonl.ts`) |
 
 Legend: ✅ Complete
