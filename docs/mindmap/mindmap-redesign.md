@@ -233,7 +233,7 @@ No file watch. No automatic compile. Same as current behavior.
 
 | File | Purpose |
 |------|---------|
-| `src/mindmap/patch-jsonl.ts` | `validatePatchAction()`, `appendPatch()`, `readAllPatches()`, `writePatches()` (full rewrite for rebuild), `rebuildPatches()`, `clearPatches()`, `getPatchPath()` |
+| `src/mindmap/patch-jsonl.ts` | `validatePatchAction()`, `appendPatch()`, `readAllPatches()`, `writePatches()` (full rewrite for rebuild), `rebuildPatches()`, `getPatchPath()` |
 | `src/mindmap/mindmap-patcher.ts` | THE authority for structural writes: `segmentFor()`, `idFor()`, `isDuplicate()` (title equality, narrowed to title + text when `text` is passed — replay passes it, the archiver's pre-write gate does not; see 2.6 step 3), `indexOf()`, `readdress()`, `renumber()`. Shared by `applyPatchAction` (replay + live apply) and the archiver's pre-write gate, so neither writer re-derives the addressing rules. |
 
 ---
@@ -591,7 +591,7 @@ The implementation was completed in this order, all files now exist in `src/`:
 
 1. **`src/mindmap/types.ts`** — `is_mycc: boolean` and `is_patch: boolean` on `Node` (in-memory only); `MindmapPatchAction` interface
 2. **`src/mindmap/load.ts`** — Sets `is_mycc = true, is_patch = false` on every node during `load_mindmap` / `load_mindmap_from_json`; strips flags before serialization
-3. **`src/mindmap/patch-jsonl.ts`** — `validatePatchAction()`, `appendPatch()`, `readAllPatches()`, `writePatches()`, `rebuildPatches()`, `clearPatches()`, `getPatchPath()`
+3. **`src/mindmap/patch-jsonl.ts`** — `validatePatchAction()`, `appendPatch()`, `readAllPatches()`, `writePatches()`, `rebuildPatches()`, `getPatchPath()`
 4. **`src/mindmap/patch.ts`** — `applyPatchAction()` (pure in-memory, no LLM, sets `is_mycc`/`is_patch` flags)
 5. **`src/engine/chat-provider.ts`** — `forkChat()`, the side-chat primitive the maintainer fork builds on.
 6. **`src/slashes/mindmap.ts`** — `/mindmap compile` rebuilds the patch log after compiling (only with a merged tree loaded and the default output); `/mindmap rebuild-patches` does it standalone

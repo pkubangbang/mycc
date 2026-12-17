@@ -65,7 +65,6 @@ export {
   appendPatch,
   readAllPatches,
   writePatches,
-  clearPatches,
   rebuildPatches,
   validatePatchAction,
   canonicalPathOf

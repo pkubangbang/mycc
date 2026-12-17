@@ -180,21 +180,6 @@ export function writePatches(actions: MindmapPatchAction[], patchPath: string): 
 }
 
 /**
- * Clear the patch JSONL file (write empty content).
- *
- * No production caller: nothing is ever baked into `mindmap.json`. A compile
- * PRESERVES patched text by re-emitting an `update` line (`rebuildPatches`), and the
- * reload replays it — which clears the node's summary again.
- *
- * @param patchPath - Path to the JSONL file
- */
-export function clearPatches(patchPath: string): void {
-  if (fs.existsSync(patchPath)) {
-    fs.writeFileSync(patchPath, '', 'utf-8');
-  }
-}
-
-/**
  * Rebuild the patch JSONL from the in-memory merged tree (BFS traversal).
  *
  * Produces a minimal, consistent patch set:
