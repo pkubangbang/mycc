@@ -275,9 +275,17 @@ watch(
               :disabled="q.mode !== 'insert' && !props.runnable"
               @click="expand(q)"
             >
+              <!-- A row shows a title line when it has one: the slash text of a
+                   send row, the template's title for an insert row. Only a
+                   TITLE-LESS insert row promotes its description to the title
+                   slot and previews the text it writes — the choice is made
+                   HERE, on the data, and never on how many spans happened to
+                   render. -->
               <span v-if="q.mode !== 'insert'" class="mq-query">{{ q.text }}</span>
               <span v-else-if="q.title" class="mq-query">{{ q.title }}</span>
-              <span class="mq-desc">{{ q.description }}</span>
+              <span class="mq-desc" :class="{ 'mq-titleless': q.mode === 'insert' && !q.title }">
+                {{ q.description }}
+              </span>
               <span v-if="q.mode === 'insert' && !q.title" class="mq-desc mq-preview">{{ q.text }}</span>
               <span v-if="q.editor" class="mq-chevron" aria-hidden="true">›</span>
             </button>
@@ -446,7 +454,11 @@ watch(
    monospace command style, so the description stays muted beneath it. A title-
    less insert row instead promotes its description to the row title and shows
    a single-line preview of the long text it writes into the composer. */
-.mq-row-insert .mq-desc:only-of-type {
+/* A title-less insert row promotes its description to the row's title slot and
+   previews the text it writes into the composer. `.mq-titleless` is bound from
+   the DATA (insert mode with no title), not from the span count: `:only-of-type`
+   also matched a titled row's lone description and restyled it. */
+.mq-titleless {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
