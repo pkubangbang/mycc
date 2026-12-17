@@ -154,6 +154,8 @@ export interface MockMachineEnvOptions {
   sessionFilePath?: string;
   /** Inject the steering queue under test; defaults to a fresh empty manager. */
   steering?: SteeringManager;
+  /** Inject the hint-round tracker under test; defaults to a fresh instance. */
+  hintRound?: HintRound;
 }
 
 /**

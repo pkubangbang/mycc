@@ -47,7 +47,6 @@ vi.mock('../../utils/llm-chat-minifier.js', () => ({
 import { HintRound, detectRepeatedActions } from '../../loop/hint-round.js';
 import { retryChat } from '../../engine/chat-provider.js';
 import { createMockMachineEnv, createTurnVars } from './esc-test-helpers.js';
-import { captureLoopEvents } from './loop-events-helper.js';
 import { loopEvents } from '../../loop/loop-events.js';
 import type { TurnVars } from '../../loop/state-machine.js';
 import type { HintOutcome } from '../../loop/hint-round.js';
