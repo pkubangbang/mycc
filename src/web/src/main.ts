@@ -12,14 +12,17 @@
  * while the Web UI is running is safe — the WebSocket stays connected and
  * the chat history is not lost.
  *
- * "NEVER hot-replaced" is a property of Vite's HMR, not something this file
- * enforces: nothing under src/web calls `import.meta.hot.accept()`, so Vite
- * has no way to hot-swap a module and always performs a FULL RELOAD when any
- * file changes. That reload gives this module a fresh `window`, a fresh Pinia
- * and a fresh socket, which is why editing during a session is safe — the chat
- * history is re-fetched rather than duplicated. If an `accept()` handler is
- * ever added below this entry, that guarantee is lost and the module-scope
- * state (socket, store, render cursor) would need explicit hand-lining.
+ * "NEVER hot-replaced" is the DEFAULT, not a property of this file: Vite can
+ * hot-swap only a module that opts in with `import.meta.hot.accept()`, and the
+ * ONLY such opt-in under src/web is `magic-queries.ts`, which accepts
+ * `magic-queries.json` so a catalog edit re-parses the rows in place instead of
+ * reloading the page. Every other module (including this entry) declines, so
+ * editing one costs a FULL RELOAD: a fresh `window`, a fresh Pinia and a fresh
+ * socket, which is why editing during a session is safe — the chat history is
+ * re-fetched rather than duplicated. Adding `accept()` to ANY module that owns
+ * module-scope state (this entry, the store, the socket, the render cursor)
+ * would cost exactly that guarantee: the state would then need explicit
+ * hand-lining across the swap.
  */
 
 import { createApp } from 'vue';

@@ -1,8 +1,8 @@
 /**
  * magic-queries.test.ts — the 魔法查询 catalog: two row kinds over one JSON.
  *
- * `src/web/src/magic-queries.ts` reads `magic-queries.json`. A row's `mode` is
- * the contract this file pins:
+ * `src/web/src/magic-queries.ts` reads `magic-queries.json` through a static
+ * import. A row's `mode` is the contract this file pins:
  *
  *   - `send`   (default) — the text is a slash command; it must start with `/`
  *     or it would leave the composer as a chat message.
@@ -253,6 +253,28 @@ describe('flattenMagicQueries', () => {
   });
 });
 
+describe('the catalog is a module, not served data', () => {
+  it('magic-queries.ts imports the JSON so Vite parses it into the module graph', () => {
+    // `.json` is resolved by rolldown's viteJsonPlugin (registered
+    // unconditionally by vite's resolvePlugins), which turns the file into a JS
+    // module whose edit is an ordinary module-graph invalidation. Serving the
+    // catalog over HTTP instead would place it OUTSIDE that graph: the dev
+    // server could never invalidate it and an edit would never reach the page.
+    const moduleSource = readFileSync(
+      fileURLToPath(new URL('../../web/src/magic-queries.ts', import.meta.url)),
+      'utf8'
+    );
+    expect(moduleSource).toMatch(/^\s*import\s+\w+\s+from\s+'\.\/magic-queries\.json'/m);
+    expect(moduleSource).not.toContain('fetch(');
+  });
+
+  it('the serve stack does not hand the catalog out as a static file', () => {
+    // A served copy would be a second, independent source of the same rows.
+    const stackSource = readFileSync(fileURLToPath(new URL('../../serve/serve-web-stack.ts', import.meta.url)), 'utf8');
+    expect(stackSource).not.toMatch(/app\.get\('\/magic-queries\.json'/);
+  });
+});
+
 describe('the shipped catalog', () => {
   it('parses to categories that each carry an id and a title', () => {
     expect(MAGIC_QUERY_CATEGORIES.length).toBeGreaterThan(0);
@@ -302,6 +324,34 @@ describe('the shipped catalog', () => {
     ]);
     expect(row?.text).toContain('5 名只读审查者');
     expect(row?.text).toContain('全部放行');
+  });
+
+  it('ships the requirements-analysis template as a titled insert row', () => {
+    const rows = flattenMagicQueries(MAGIC_QUERY_CATEGORIES);
+    const row = rows.find((q) => q.title === '需求分析');
+    expect(row).toBeDefined();
+    expect(row?.mode).toBe('insert');
+    expect(row?.text.startsWith('/')).toBe(false);
+    // The prompt's eleven section headers, in order — same shape as the review
+    // template, so a dropped section must fail here, not at run time. The
+    // document template follows the clerk charter because S6 points FORWARD to
+    // it ("the next section"), so the charter stays adjacent to the role it
+    // describes.
+    expect(row?.text.match(/【[^】]+】/g)).toEqual([
+      '【交付去向】',
+      '【资料】',
+      '【任务】',
+      '【流程】',
+      '【书记员】',
+      '【文档模板】',
+      '【权限与禁止】',
+      '【输出格式】',
+      '【证据锚点】',
+      '【停止点】',
+      '【自检】'
+    ]);
+    expect(row?.text).toContain('书记员');
+    expect(row?.text).toContain('需求分析书');
   });
 });
 

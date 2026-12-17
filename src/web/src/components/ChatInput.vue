@@ -34,7 +34,7 @@ import AttachmentManager from './chat-input/AttachmentManager.vue';
 import InputNoticeBar from './chat-input/InputNoticeBar.vue';
 import MagicQueryDialog from './chat-input/MagicQueryDialog.vue';
 import QuestionDock from './QuestionDock.vue';
-import { MAGIC_QUERY_CATEGORIES } from '../magic-queries';
+import { MAGIC_QUERY_CATEGORIES, magicQueryCatalog } from '../magic-queries';
 import type { MagicQuery, MagicQueryCategory } from '../magic-queries';
 
 const props = defineProps<{ state: ChatState }>();
@@ -193,8 +193,21 @@ const BUILTIN_GROUPS: ReadonlyArray<{ id: string; title: string; rows: string[] 
   { id: 'git', title: 'Git 与提交', rows: ['/auto-commit'] }
 ];
 
-const MAGIC_QUERY_GROUPS: MagicQueryCategory[] = (() => {
-  const groups: MagicQueryCategory[] = MAGIC_QUERY_CATEGORIES.map((category) => ({
+/**
+ * The catalog the dialog renders: the JSON rows with the built-in rows merged
+ * into their groups.
+ *
+ * `context` takes `/compact` + `/clear` (they act on the conversation) and
+ * `program` takes `/reload`; `git` takes `/auto-commit`. A skeleton group these
+ * rows name does not exist (the JSON is author-editable) is APPENDED rather than
+ * dropped, so a built-in can never disappear on a JSON edit; a built-in whose
+ * group is absent from the skeleton still lands in one.
+ */
+const MAGIC_QUERY_GROUPS = computed<MagicQueryCategory[]>(() => {
+  // Read the LIVE catalog ref: an HMR update of magic-queries.json swaps
+  // `magicQueryCatalog.value`, and this computed re-merges without a page
+  // reload. `MAGIC_QUERY_CATEGORIES` is only the initial value.
+  const groups: MagicQueryCategory[] = magicQueryCatalog.value.map((category) => ({
     ...category,
     queries: [...category.queries]
   }));
@@ -209,7 +222,7 @@ const MAGIC_QUERY_GROUPS: MagicQueryCategory[] = (() => {
     }
   }
   return groups;
-})();
+});
 
 function closeMagicQuery(): void {
   magicQueryOpen.value = false;

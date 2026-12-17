@@ -2,10 +2,16 @@
  * magic-queries.ts — the 魔法查询 catalog, grouped by category.
  *
  * The DATA lives in `magic-queries.json` next to this file, so adding or
- * retiring a row is a JSON edit that needs no component change. This module is
- * the only place that reads it: it validates the shape once at module load and
- * exposes the result as `MAGIC_QUERY_CATEGORIES`, which the composer shell
- * hands to <MagicQueryDialog> and the dialog renders group by group.
+ * retiring a row is a JSON edit that needs no component change. It is imported
+ * as a MODULE, and that import is load-bearing: Vite resolves `.json` through
+ * rolldown's `viteJsonPlugin` (registered unconditionally in
+ * `vite/src/node/plugins/index.ts`), which parses the file into a JS module
+ * whose edit is an ordinary module-graph invalidation. The catalog must stay on
+ * that path — serving it as raw data over HTTP puts it OUTSIDE the module
+ * graph, where the dev server cannot invalidate it and an edit is never picked
+ * up. This module is the only place that reads the catalog: it validates the
+ * shape once at module load and the composer shell hands the result to
+ * <MagicQueryDialog>, which renders group by group.
  *
  * A row has exactly two effects, and `mode` names which one:
  *   • `send`   (default) — the text goes out through the ordinary input path
@@ -17,7 +23,12 @@
  *     therefore must not start with `/` (that would make it a command).
  *
  * DOM-free and dependency-free: unit-tested in node.
+ *
+ * The catalog ships as MODULE DATA and is re-read in place on an edit through
+ * the HMR boundary at the bottom of this file — not through a fetch, and not by
+ * a full page reload.
  */
+import { shallowRef } from 'vue';
 
 /** How a row's click lands. */
 export type MagicQueryMode = 'send' | 'insert';
@@ -131,6 +142,32 @@ import catalog from './magic-queries.json';
 
 /** The catalog the dialog lists. Order = category order in the JSON. */
 export const MAGIC_QUERY_CATEGORIES: MagicQueryCategory[] = parseMagicQueryCategories(catalog);
+
+/**
+ * The live catalog ref. A consumer reads `.value` and re-renders when it
+ * changes; the JSON's own HMR update below is the only writer.
+ */
+export const magicQueryCatalog = shallowRef<MagicQueryCategory[]>(MAGIC_QUERY_CATEGORIES);
+
+// HMR BOUNDARY FOR THE CATALOG.
+//
+// Without an `accept`, a change to `magic-queries.json` is answered by Vite's
+// only remaining option: a FULL page reload (nothing under src/web self-accepts).
+// The catalog is DATA, so it does not need that — accepting the JSON update
+// here swaps the parsed rows in place, leaving the mounted app, the socket and
+// the conversation untouched.
+//
+// The callback form receives the updated module. Vite's dev module graph
+// invalidates this module too (`magic-queries.ts` imports the JSON), so the
+// accept is registered on the JSON dependency and this module re-executes with
+// the new rows — `shallowRef` keeps identity stable for the consumers that
+// already captured it.
+if (import.meta.hot) {
+  import.meta.hot.accept('./magic-queries.json', (updated) => {
+    const next = (updated as { default?: unknown } | undefined)?.default;
+    magicQueryCatalog.value = parseMagicQueryCategories(next);
+  });
+}
 
 /** Whether the catalog has nothing to show at all. */
 export const MAGIC_QUERIES_EMPTY = flattenMagicQueries(MAGIC_QUERY_CATEGORIES).length === 0;
