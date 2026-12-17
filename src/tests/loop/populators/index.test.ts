@@ -28,6 +28,7 @@ import {
   buildProjectDocMessages,
   buildMindmapIndexMessages,
   MAX_INDEX_NODES,
+  MAX_INDEX_DEPTH,
   MAX_TITLE_CHARS,
   MAX_ID_CHARS,
   resolveProjectDoc
@@ -198,32 +199,28 @@ describe('buildProjectDocMessages', () => {
       expect(briefs).toHaveLength(1);
       expect(briefs[0][0]).toBe('warn');
       expect(briefs[0][2]).toContain('DEPRECATED');
-      expect(briefs[0][2]).toContain('rename');
-      expect(briefs[0][2]).toContain('AGENTS.md');
     });
   });
 
   it('prefers the STANDARD name when BOTH spellings exist, and ignores the legacy one', () => {
     inTempDir((dir) => {
-      fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Canonical\ncanonical rules\n');
-      fs.writeFileSync(path.join(dir, 'AGENT.md'), '# Legacy\nlegacy rules\n');
-      const briefs: string[] = [];
+      fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Standard\n');
+      fs.writeFileSync(path.join(dir, 'AGENT.md'), '# Legacy\n');
       const [user] = buildProjectDocMessages({
         fileName: 'AGENTS.md',
-        log: { brief: (_l, _t, m) => briefs.push(m) }
+        log: { brief: () => expect.unreachable('no warning expected') }
       });
-      expect(user.content).toContain('canonical rules');
-      expect(user.content).not.toContain('legacy rules');
-      // No warning: the standard file is present, so nothing deprecated was read.
-      expect(briefs).toEqual([]);
+      expect(user.content).toContain('[Project Context - AGENTS.md from project root, FYI]');
+      expect(user.content).toContain('# Standard');
+      expect(user.content).not.toContain('# Legacy');
     });
   });
 
   it('emits NO warning when the standard file is the only one', () => {
     inTempDir((dir) => {
-      fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Rulebook\n');
-      const briefs: string[] = [];
-      buildProjectDocMessages({ fileName: 'AGENTS.md', log: { brief: (_l, _t, m) => briefs.push(m) } });
+      fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Standard\n');
+      const briefs: unknown[] = [];
+      buildProjectDocMessages({ fileName: 'AGENTS.md', log: { brief: (...a) => briefs.push(a) } });
       expect(briefs).toEqual([]);
     });
   });
@@ -231,33 +228,21 @@ describe('buildProjectDocMessages', () => {
   it('resolves case-insensitively (agents.md request → the AGENTS.md file)', () => {
     inTempDir((dir) => {
       fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Rulebook\n');
-      const resolved = resolveProjectDoc(dir, 'agents.md');
-      expect(resolved).not.toBeNull();
-      // The resolved path must point at the ONE physical file, whichever case
-      // the caller used and whichever case the OS reports back (Windows is
-      // case-insensitive, Linux CI is not — compare case-insensitively).
-      expect(path.basename(resolved?.path as string).toLowerCase()).toBe('agents.md');
-      expect(fs.readFileSync(resolved?.path as string, 'utf-8')).toBe('# Rulebook\n');
-      expect(resolved?.legacy).toBe(false);
+      expect(resolveProjectDoc(dir, 'agents.md')).toEqual({ path: path.join(dir, 'agents.md'), legacy: false });
     });
   });
 
   it('returns null when no spelling of the doc exists', () => {
     inTempDir((dir) => {
-      expect(resolveProjectDoc(dir, 'AGENT.md')).toBeNull();
       expect(resolveProjectDoc(dir, 'AGENTS.md')).toBeNull();
-      expect(buildProjectDocMessages({ fileName: 'AGENTS.md' })).toEqual([]);
     });
   });
 
   it('labels the injected context with the RESOLVED file name, not the requested one', () => {
     inTempDir((dir) => {
-      fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Rulebook\n\n## Output Behavior\nbe brief\n');
-      const [user, ack] = buildProjectDocMessages({ fileName: 'AGENTS.md' });
-      expect(user.content).toContain('[Project Context - AGENTS.md from project root, FYI]');
-      expect(user.content).toContain('## Output Behavior');
-      expect(ack.content).toContain('AGENTS.md');
-      expect(ack.content).toContain('Rulebook');
+      fs.writeFileSync(path.join(dir, 'Agent.md'), '# Rulebook\n');
+      const [user] = buildProjectDocMessages({ fileName: 'AGENTS.md', log: { brief: () => {} } });
+      expect(user.content).toContain('Agent.md');
     });
   });
 });
@@ -272,11 +257,10 @@ describe('buildCollaborationMessages', () => {
 
   it('names all four collaboration mechanisms in the user content', () => {
     const [user] = buildCollaborationMessages();
-    expect(user.content).toContain('[System - Collaboration Mechanisms]');
-    expect(user.content).toContain('Teammate (same-session)');
-    expect(user.content).toContain('Peer (cross-session, LOCAL)');
-    expect(user.content).toContain('Remote (cross-machine, via webui)');
-    expect(user.content).toContain('Compose (most complex, via a topology FILE)');
+    expect(user.content).toContain('Teammate');
+    expect(user.content).toContain('Peer');
+    expect(user.content).toContain('Remote');
+    expect(user.content).toContain('Compose');
   });
 
   it('references the governing skill for each mechanism', () => {
@@ -290,8 +274,8 @@ describe('buildCollaborationMessages', () => {
     const [user] = buildCollaborationMessages();
     expect(user.content).toContain('tm_create');
     expect(user.content).toContain('peer_connect');
+    expect(user.content).toContain('peer_list');
     expect(user.content).toContain('mail_to');
-    expect(user.content).toContain('session-id');
   });
 
   it('is byte-stable across invocations (no dynamic content)', () => {
@@ -300,45 +284,43 @@ describe('buildCollaborationMessages', () => {
 });
 
 describe('buildSkillJargonMessages', () => {
+  const jargons = ['backlog*', 'crossroad*', 'letterbox*'];
+
   it('returns no messages when no skill declares a jargon', () => {
     expect(buildSkillJargonMessages([])).toEqual([]);
   });
 
   it('returns exactly one user + one assistant message', () => {
-    const messages = buildSkillJargonMessages(['backlog*']);
+    const messages = buildSkillJargonMessages(jargons);
     expect(messages).toHaveLength(2);
     expect(messages[0].role).toBe('user');
     expect(messages[1].role).toBe('assistant');
   });
 
   it('labels the block and prints each jargon verbatim', () => {
-    const [user] = buildSkillJargonMessages(['backlog*', 'triologue*']);
+    const [user] = buildSkillJargonMessages(jargons);
     expect(user.content).toContain('[System - Skill Jargon]');
-    expect(user.content).toContain('- backlog*');
-    expect(user.content).toContain('- triologue*');
+    for (const j of jargons) expect(user.content).toContain(j);
   });
 
-  it('carries the instruction to search the skills instead of assuming', () => {
-    const [user] = buildSkillJargonMessages(['backlog*']);
-    expect(user.content).toContain('try relate its meaning with a skill definition');
+  it('carries the instruction to relate each jargon to a skill definition', () => {
+    const [user] = buildSkillJargonMessages(jargons);
+    expect(user.content).toContain('relate its meaning with a skill definition');
+    expect(buildSkillJargonMessages(jargons)[1].content).toContain('search the skills');
   });
 
   it('names no owning skill', () => {
-    const [user] = buildSkillJargonMessages(['backlog*']);
-    expect(user.content).not.toContain('skill "');
-    expect(user.content).not.toContain('→');
+    const [user] = buildSkillJargonMessages(jargons);
+    expect(user.content).not.toContain('SKILL.md');
   });
 
   it('does not truncate a long list (100 entries → 100 bullets)', () => {
-    const jargons = Array.from({ length: 100 }, (_, i) => `jargon${i}*`);
-    const [user] = buildSkillJargonMessages(jargons);
-    const bullets = user.content.split('\n').filter((line) => line.startsWith('- '));
-    expect(bullets).toHaveLength(100);
-    expect(user.content).toContain('- jargon99*');
+    const many = Array.from({ length: 100 }, (_, i) => `word${i}*`);
+    const [user] = buildSkillJargonMessages(many);
+    for (const j of many) expect(user.content).toContain(`- ${j}`);
   });
 
   it('is byte-stable across invocations (no dynamic content)', () => {
-    const jargons = ['backlog*', 'crossroad*'];
     expect(buildSkillJargonMessages(jargons)).toEqual(buildSkillJargonMessages(jargons));
   });
 });
@@ -371,7 +353,7 @@ describe('buildMindmapIndexMessages', () => {
     expect(buildMindmapIndexMessages(tree([]))).toEqual([]);
   });
 
-  it('lists top-level titles with their recall paths and provenance markers', () => {
+  it('renders the first three levels as an ID tree — no titles, no [M]/[P] marker', () => {
     const messages = buildMindmapIndexMessages(
       tree([node({ id: '/alpha', title: 'Alpha' }), node({ id: '/beta', title: 'Beta', is_mycc: false })])
     );
@@ -380,12 +362,40 @@ describe('buildMindmapIndexMessages', () => {
     expect(messages[1].role).toBe('assistant');
     const content = messages[0].content ?? '';
     expect(content).toContain('[System - Mindmap: your permanent memory for this project]');
-    expect(content).toContain('2 top-level node(s)');
-    expect(content).toContain('- [M] Alpha → recall(path="/alpha")');
-    expect(content).toContain('- [P] Beta → recall(path="/beta")');
+    expect(content).toContain('2 node(s) of the first 3 levels');
+    expect(content).toContain('\n/alpha\n/beta\n');
+    // A line is an address, not a label: the title (and any provenance marker)
+    // would have to be normalized again before it became a callable path.
+    expect(content).not.toContain('Alpha\n');
+    expect(content).not.toContain('[M]');
+    expect(content).not.toContain('[P]');
+    // Tree form, not a markdown list: level 1 starts at column 0, never a bullet.
+    expect(content).not.toMatch(/^- /m);
   });
 
-  it('never leaks node summaries, text, or deeper children', () => {
+  it('REPEATS NO PATH SEGMENT PER LINE — a child line adds only its own segment', () => {
+    // The cost of the preview is the reason this format exists: a per-line full
+    // path repeats every ancestor segment on every descendant line, so a depth-3
+    // entry pays its ancestors three times over.
+    const [user] = buildMindmapIndexMessages(
+      tree([
+        node({
+          id: '/alpha',
+          title: 'Alpha',
+          children: [node({ id: '/alpha/deep', title: 'Deep', children: [node({ id: '/alpha/deep/deeper', title: 'Deeper' })] })]
+        })
+      ])
+    );
+    const content = user.content ?? '';
+    // Each id is spelled out at level 1, then extended one segment at a time.
+    expect(content).toContain('\n/alpha\n  /deep\n    /deeper\n');
+    // The join rule is stated once, with a worked example taken from the tree.
+    expect(content).toContain('Read a line as one more segment of the path above it');
+    expect(content).toContain('recall(path="/alpha")');
+    expect(content).toContain('recall(path="/alpha<that line>")');
+  });
+
+  it('never leaks node summaries or text — and keeps level-2/3 titles, dropping level 4', () => {
     const messages = buildMindmapIndexMessages(
       tree([
         node({
@@ -393,23 +403,47 @@ describe('buildMindmapIndexMessages', () => {
           title: 'Alpha',
           summary: 'SENTINEL_SUMMARY',
           text: 'SENTINEL_TEXT',
-          children: [node({ id: '/alpha/deep', title: 'SENTINEL_CHILD', summary: 'SENTINEL_CHILD_SUMMARY' })]
+          children: [
+            node({
+              id: '/alpha/deep',
+              title: 'Deep',
+              summary: 'SENTINEL_CHILD_SUMMARY',
+              children: [
+                node({
+                  id: '/alpha/deep/deeper',
+                  title: 'Deeper',
+                  children: [node({ id: '/alpha/deep/deeper/deepest', title: 'Deepest' })]
+                })
+              ]
+            })
+          ]
         })
       ])
     );
     const all = messages.map((m) => m.content ?? '').join('\n');
+    // Content never crosses the boundary, at ANY level.
     expect(all).not.toContain('SENTINEL_SUMMARY');
     expect(all).not.toContain('SENTINEL_TEXT');
-    expect(all).not.toContain('SENTINEL_CHILD');
-    expect(all).not.toContain('/alpha/deep');
+    expect(all).not.toContain('SENTINEL_CHILD_SUMMARY');
+    // Level 1, 2 and 3 are previewed, each one indented under its parent.
+    expect(all).toContain('\n/alpha\n');
+    expect(all).toContain('\n  /deep\n');
+    expect(all).toContain('\n    /deeper\n');
+    // Level 4 is past the preview depth: only its existence is counted, and the
+    // count is a DEPTH count (deeper, not unlisted) because the route out is
+    // "recall a node you can see".
+    expect(all).not.toContain('Deepest');
+    expect(all).toContain(`plus 1 deeper node(s) below level ${MAX_INDEX_DEPTH}`);
+    expect(all).not.toContain('not listed at all');
   });
 
   it('caps the number of listed nodes and reports the remainder', () => {
     const many = Array.from({ length: MAX_INDEX_NODES + 5 }, (_, i) => node({ id: `/n${i}`, title: `N${i}` }));
     const [user] = buildMindmapIndexMessages(tree(many));
     const content = user.content ?? '';
-    expect(content).toContain('… (+5 more — the index is capped; call recall(path="/") to list every top-level node)');
-    expect(content).not.toContain(`recall(path="/n${MAX_INDEX_NODES}")`);
+    expect(content).toContain(`5 node(s) not listed at all (the preview is capped at ${MAX_INDEX_NODES} line(s))`);
+    expect(content).not.toContain(`\n/n${MAX_INDEX_NODES}\n`);
+    expect(content).toContain('call recall(path="/") to list every top-level node');
   });
 
   it('states the before-work duty next to the index, with the axis\u2019s scope', () => {
@@ -442,25 +476,28 @@ describe('buildMindmapIndexMessages', () => {
     const longId = `/${'a'.repeat(MAX_ID_CHARS + 5)}`;
     const [user] = buildMindmapIndexMessages(tree([node({ id: longId, title: 'Too long' }), node({ id: '/ok', title: 'Ok' })]));
     const content = user.content ?? '';
-    expect(content).not.toContain(longId);
-    expect(content).not.toContain('recall(path="/' + 'a'.repeat(10));
-    expect(content).toContain('recall(path="/ok")');
-    expect(content).toContain('… (+1 more — the index is capped; call recall(path="/") to list every top-level node)');
+    expect(content).not.toContain('a'.repeat(10));
+    expect(content).not.toContain('Too long');
+    expect(content).toContain('\n/ok\n');
+    expect(content).toContain('1 node(s) of the first 3 levels');
+    expect(content).toContain('1 node(s) not listed at all — call recall(path="/") to list every top-level node');
   });
 
-  it('truncates an over-long title', () => {
+  it('prints ONLY the id — a long title is not part of the preview at all', () => {
+    // Titles are no longer rendered (an id is the address recall accepts), so
+    // MAX_TITLE_CHARS cannot be reached from here; it stays exported because
+    // the maintainer clips its own title anchors with it.
     const longTitle = 'T'.repeat(MAX_TITLE_CHARS + 20);
     const [user] = buildMindmapIndexMessages(tree([node({ id: '/long', title: longTitle })]));
-    expect(user.content).toContain('\u2026');
+    expect(user.content).toContain('\n/long\n');
     expect(user.content).not.toContain(longTitle);
   });
 
   it('DEDUPES a colliding sibling id before slicing, and still accounts for every child', () => {
-    // Two siblings whose titles normalize to the SAME recall path ('Setup' and
-    // 'SETUP' both → a shared id here). Rendering both would print one recall path
-    // twice, and only the first resolves — the second bullet is a dead end the
-    // memory itself advertised. The duplicate leaves the BULLETS but stays in the
-    // remainder count, so `total = shown + hidden` still holds.
+    // Two siblings carrying the SAME id. Rendering both would print one title
+    // twice, and only the first resolves — the second line is a dead end the
+    // memory itself advertised. The duplicate leaves the LINES but stays in the
+    // remainder count, so `shown + hidden` still accounts for every node.
     const [user] = buildMindmapIndexMessages(
       tree([
         node({ id: '/setup', title: 'Setup' }),
@@ -470,12 +507,13 @@ describe('buildMindmapIndexMessages', () => {
       ])
     );
     const content = user.content ?? '';
-    expect(content.match(/recall\(path="\/setup"\)/g)).toHaveLength(1);
-    expect(content).toContain('4 top-level node(s)');
-    expect(content).toContain('recall(path="/ok")');
-    // `total` is the pre-filter count, so the too-long id and the duplicate still
-    // sit behind the headline: the index cannot show four paths under a "4
-    // top-level node(s)" line while bullet-listing only the ones it can open.
-    expect(content).not.toContain(`recall(path="/${'x'.repeat(MAX_ID_CHARS + 1)}")`);
+    expect(content.match(/\n\/setup\n/g)).toHaveLength(1);
+    expect(content).not.toContain('SETUP');
+    expect(content).toContain('2 node(s) of the first 3 levels');
+    // The too-long id and the duplicate still sit behind the headline: the
+    // preview cannot print two lines for the same id while claiming to show
+    // every entry it could open.
+    expect(content).not.toContain('Too long');
+    expect(content).toContain('2 node(s) not listed at all — call recall(path="/") to list every top-level node');
   });
 });

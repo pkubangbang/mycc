@@ -15,7 +15,13 @@ export { buildPlatformCalendarMessages } from './platform-calendar.js';
 export { buildNodeModulesReminderMessages } from './node-modules-reminder.js';
 export { buildWikiDomainsMessages } from './wiki-domains.js';
 export { buildSkillJargonMessages } from './skill-jargon.js';
-export { buildMindmapIndexMessages, MAX_INDEX_NODES, MAX_TITLE_CHARS, MAX_ID_CHARS } from './mindmap-index.js';
+export {
+  buildMindmapIndexMessages,
+  MAX_INDEX_NODES,
+  MAX_INDEX_DEPTH,
+  MAX_TITLE_CHARS,
+  MAX_ID_CHARS
+} from './mindmap-index.js';
 export { buildCollaborationMessages } from './collaboration.js';
 export {
   buildProjectDocMessages,
