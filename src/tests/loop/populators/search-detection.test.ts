@@ -43,6 +43,18 @@ describe('describeBestSearchTool', () => {
     expect(line).toContain('no grep tool');
   });
 
+  it('warns that the default walk hides git-ignored content, and names -uuu', () => {
+    // The backlog lives under .mycc/sessions/*.jsonl, which .gitignore excludes:
+    // a plain `rg` from the repo root finds 0 hits where `rg -uuu` finds 32. The
+    // verdict must say so, or a model reads "no matches" as "nothing there".
+    const line = describeBestSearchTool({ rg: true, git: true }, true);
+    expect(line).toContain('respects .gitignore by default');
+    expect(line).toContain('./mycc/sessions/*.jsonl');
+    expect(line).toContain('rg -uuu');
+    expect(line).toContain('binary');
+    expect(line).toContain('rg -uuu "pattern" ./mycc/sessions');
+  });
+
   it('locates files with grep, never by piping into rg', () => {
     const line = describeBestSearchTool({ rg: true, git: true }, false);
     // A pipe into rg is the idiom a non-native `rg` wrapper breaks (it drops

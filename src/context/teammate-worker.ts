@@ -23,8 +23,9 @@ import {
   buildSkillJargonMessages,
   buildToolAlternativesMessages,
   buildMindmapIndexMessages
-} from '../loop/prompt-populators.js';
-import { try_load_mindmap } from '../mindmap/index.js';
+} from '../loop/populators/index.js';
+import { loadMindmapWithPatches } from '../loop/mindmap-loader.js';
+import { get_default_mindmap_path } from '../mindmap/index.js';
 import { loadDomains } from './parent/wiki-utils.js';
 import { getTokenThreshold, getSessionContext, getSessionDir, setSessionContext, isVerbose } from '../config.js';
 import { TriologueLite } from '../loop/triologue-lite.js';
@@ -204,9 +205,23 @@ function createPersistentTriologue(name: string, assignedPath?: string): Triolog
   // instead of being told to call recall("/") blind. The teammate never loads
   // a mindmap onto its own core, so the tree is read from disk at each
   // rebuild boundary (compact/clear) — where the conversation prefix already
-  // changes, so re-reading costs no prompt cache. A zero-message no-op when
-  // the project has no mindmap.json.
-  triologue.registerProjectContextPopulator(() => buildMindmapIndexMessages(try_load_mindmap(ctx.core.getWorkDir())));
+  // changes, so re-reading costs no prompt cache. The read goes through
+  // loadMindmapWithPatches so the maintainer's [P] nodes are included: reading
+  // mindmap.json alone would show a teammate a memory the lead no longer has.
+  // Presence-gated: loadMindmapWithPatches THROWS when mindmap.json is absent,
+  // and a populator failure surfaces as a red error on every rebuild.
+  triologue.registerProjectContextPopulator(() => {
+    const workDir = ctx.core.getWorkDir();
+    const mindmapPath = get_default_mindmap_path(workDir);
+    if (!fs.existsSync(mindmapPath)) return [];
+    // The loader's diagnostics go to ctx.core.verbose, NOT console.log: the
+    // child's stdout is a pipe its parent never drains, so a console write here
+    // would reach nobody — and once the pipe fills it would block this very
+    // rebuild inside its own populator.
+    return buildMindmapIndexMessages(
+      loadMindmapWithPatches(mindmapPath, workDir, (m) => ctx.core.verbose('mindmap', m))
+    );
+  });
   // wiki domains — surfaces the live registered domain names so the teammate
   // passes a real domain to wiki_get instead of inventing one. Read through
   // loadDomains() at each rebuild boundary, keeping the prompt-cache prefix

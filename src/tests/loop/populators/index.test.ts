@@ -1,20 +1,18 @@
 /**
- * prompt-populators.test.ts
+ * index.test.ts
  *
- * Unit test for buildPlatformCalendarMessages() in src/loop/prompt-populators.ts.
+ * Contract tests for the project-context populators under src/loop/populators/,
+ * imported through that directory's barrel (index.ts) — the specifier every
+ * registration site uses.
  *
- * These (## Platform, ## Calendar) sections used to be inlined into the system
- * prompt (prompts/common.ts buildCommonSections and the lead.ts plan-mode
- * base prompt) — rebuilt on
- * every LLM call, so the volatile content (date, PIDs) invalidated the
- * prompt-cache prefix every turn. They now live in a projectContext populator
- * registered at startup and rebuilt only at compact/clear boundaries (commit
- * ab73acc registry pattern), keeping the system prompt byte-stable.
- *
- * This test pins the populator's contract: it returns exactly one user +
- * one assistant message whose user content carries the ## Platform and
- * ## Calendar sections (with the current date), i.e. the info still reaches the
- * LLM in full via projectContext even though it is no longer in the system prompt.
+ * The buildPlatformCalendarMessages cases pin the ## Platform / ## Calendar
+ * contract: those two sections used to be inlined into the system prompt
+ * (prompts/common.ts buildCommonSections and the lead.ts plan-mode base prompt)
+ * and rebuilt on every LLM call, so the volatile content (date, PIDs)
+ * invalidated the prompt-cache prefix every turn. They now live in a
+ * projectContext populator registered at startup and rebuilt only at
+ * compact/clear boundaries, keeping the system prompt byte-stable — and the
+ * info still reaches the LLM in full via projectContext.
  */
 
 import { describe, it, expect } from 'vite-plus/test';
@@ -31,9 +29,10 @@ import {
   buildMindmapIndexMessages,
   MAX_INDEX_NODES,
   MAX_TITLE_CHARS,
+  MAX_ID_CHARS,
   resolveProjectDoc
-} from '../../loop/prompt-populators.js';
-import type { Mindmap, Node } from '../../mindmap/types.js';
+} from '../../../loop/populators/index.js';
+import type { Mindmap, Node } from '../../../mindmap/types.js';
 
 describe('buildPlatformCalendarMessages', () => {
   it('returns a user + assistant message pair', () => {
@@ -321,7 +320,7 @@ describe('buildSkillJargonMessages', () => {
 
   it('carries the instruction to search the skills instead of assuming', () => {
     const [user] = buildSkillJargonMessages(['backlog*']);
-    expect(user.content).toContain('search the skills');
+    expect(user.content).toContain('try relate its meaning with a skill definition');
   });
 
   it('names no owning skill', () => {
@@ -380,7 +379,7 @@ describe('buildMindmapIndexMessages', () => {
     expect(messages[0].role).toBe('user');
     expect(messages[1].role).toBe('assistant');
     const content = messages[0].content ?? '';
-    expect(content).toContain('[System - Mindmap]');
+    expect(content).toContain('[System - Mindmap: your permanent memory for this project]');
     expect(content).toContain('2 top-level node(s)');
     expect(content).toContain('- [M] Alpha → recall(path="/alpha")');
     expect(content).toContain('- [P] Beta → recall(path="/beta")');
@@ -409,8 +408,44 @@ describe('buildMindmapIndexMessages', () => {
     const many = Array.from({ length: MAX_INDEX_NODES + 5 }, (_, i) => node({ id: `/n${i}`, title: `N${i}` }));
     const [user] = buildMindmapIndexMessages(tree(many));
     const content = user.content ?? '';
-    expect(content).toContain('(+5 more)');
+    expect(content).toContain('… (+5 more — the index is capped; call recall(path="/") to list every top-level node)');
     expect(content).not.toContain(`recall(path="/n${MAX_INDEX_NODES}")`);
+  });
+
+  it('states the before-work duty next to the index, with the axis\u2019s scope', () => {
+    const [user] = buildMindmapIndexMessages(tree([node({ id: '/alpha', title: 'Alpha' })]));
+    const content = user.content ?? '';
+    // The duty must be SCOPED exactly like the system prompt's knowledge axis:
+    // one umbrella clause, no enumeration of its own, so the two can never
+    // contradict each other about which questions the memory answers.
+    expect(content).toContain('Before anything that touches this project, search this memory first');
+    expect(content).toContain('search this memory first');
+  });
+
+  it('keeps the maintenance mechanism out of the agent-visible text', () => {
+    // The memory is refreshed by a fork the main loop must not know about: no
+    // patch file, no fork, no maintainer, no "rebuilt from" wording may reach
+    // the context. The read half IS allowed — it says the memory is refreshed
+    // by background tasks, out of the agent's hands (it IS rewritten in the
+    // live context when a patch lands, so "outside your context" would be
+    // false).
+    const messages = buildMindmapIndexMessages(tree([node({ id: '/alpha', title: 'Alpha' })]));
+    const all = messages.map((m) => m.content ?? '').join('\n');
+    expect(all).toContain('refreshed by background tasks');
+    expect(all).not.toMatch(/jsonl|\bpatch\b|mindmap_patch|appendPatch|\bfork\b|rebuilt from|maintainer|MINDMAP MEMORY/i);
+  });
+
+  it('DROPS an over-long id and counts it in the remainder, never clips it', () => {
+    // A clipped path (`recall(path="/abc…")`) resolves to nothing: the entry
+    // would look navigable and fail at the call. The id must roll into the
+    // remainder count instead.
+    const longId = `/${'a'.repeat(MAX_ID_CHARS + 5)}`;
+    const [user] = buildMindmapIndexMessages(tree([node({ id: longId, title: 'Too long' }), node({ id: '/ok', title: 'Ok' })]));
+    const content = user.content ?? '';
+    expect(content).not.toContain(longId);
+    expect(content).not.toContain('recall(path="/' + 'a'.repeat(10));
+    expect(content).toContain('recall(path="/ok")');
+    expect(content).toContain('… (+1 more — the index is capped; call recall(path="/") to list every top-level node)');
   });
 
   it('truncates an over-long title', () => {
@@ -418,5 +453,29 @@ describe('buildMindmapIndexMessages', () => {
     const [user] = buildMindmapIndexMessages(tree([node({ id: '/long', title: longTitle })]));
     expect(user.content).toContain('\u2026');
     expect(user.content).not.toContain(longTitle);
+  });
+
+  it('DEDUPES a colliding sibling id before slicing, and still accounts for every child', () => {
+    // Two siblings whose titles normalize to the SAME recall path ('Setup' and
+    // 'SETUP' both → a shared id here). Rendering both would print one recall path
+    // twice, and only the first resolves — the second bullet is a dead end the
+    // memory itself advertised. The duplicate leaves the BULLETS but stays in the
+    // remainder count, so `total = shown + hidden` still holds.
+    const [user] = buildMindmapIndexMessages(
+      tree([
+        node({ id: '/setup', title: 'Setup' }),
+        node({ id: '/setup', title: 'SETUP' }),
+        node({ id: `/${'x'.repeat(MAX_ID_CHARS + 1)}`, title: 'Too long' }),
+        node({ id: '/ok', title: 'Ok' })
+      ])
+    );
+    const content = user.content ?? '';
+    expect(content.match(/recall\(path="\/setup"\)/g)).toHaveLength(1);
+    expect(content).toContain('4 top-level node(s)');
+    expect(content).toContain('recall(path="/ok")');
+    // `total` is the pre-filter count, so the too-long id and the duplicate still
+    // sit behind the headline: the index cannot show four paths under a "4
+    // top-level node(s)" line while bullet-listing only the ones it can open.
+    expect(content).not.toContain(`recall(path="/${'x'.repeat(MAX_ID_CHARS + 1)}")`);
   });
 });

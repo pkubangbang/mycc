@@ -1,6 +1,6 @@
 # Plan — Jargon keywords in skill files (`backlog*`) + mycc jargon skill set
 
-> **Status:** Implemented — `loader.getSkillJargons()` (`src/context/shared/loader.ts`) and `buildSkillJargonMessages()` (`src/loop/prompt-populators.ts`) publish the merged jargon list to the lead and every teammate at each projectContext rebuild. The five built-in jargon skills ship as flat files `skills/mycc-jargon-{loop,triologue,team,runtime,knowledge}.md`, not as `skills/<name>/SKILL.md` directories.
+> **Status:** Implemented — `loader.getSkillJargons()` (`src/context/shared/loader.ts`) and `buildSkillJargonMessages()` (`src/loop/populators/skill-jargon.ts`) publish the merged jargon list to the lead and every teammate at each projectContext rebuild. The five built-in jargon skills ship as flat files `skills/mycc-jargon-{loop,triologue,team,runtime,knowledge}.md`, not as `skills/<name>/SKILL.md` directories.
 
 ## 1. What is being added
 
@@ -60,7 +60,7 @@ method runs only at projectContext rebuild boundaries (compact/clear), so recomp
 cheaper than owning a cache plus its reset points. JSDoc states the invariant that holds now
 (what a jargon is; that it is published as vocabulary only).
 
-### Step 2 — `src/loop/prompt-populators.ts` — one exported builder
+### Step 2 — `src/loop/populators/skill-jargon.ts` — one exported builder
 
 ```ts
 export function buildSkillJargonMessages(jargons: string[]): Message[]

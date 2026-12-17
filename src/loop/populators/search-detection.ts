@@ -89,7 +89,12 @@ export function describeBestSearchTool(tools: SearchTools, win: boolean): string
       `search: \`rg -n "pattern" [path] --glob "!**/node_modules/**"\`. To locate a file by ` +
       `name: \`rg --files | grep pattern\`. There is no grep tool; rg is faster and respects ` +
       `.gitignore, so reach for it first instead of walking directories. rg searches files ` +
-      `only — to filter stdin use \`grep\`, \`sed\` or \`awk\` instead of piping into rg.`
+      `only — to filter stdin use \`grep\`, \`sed\` or \`awk\` instead of piping into rg. ` +
+      `Because it respects .gitignore by default, git-ignored content is INVISIBLE to a plain ` +
+      `rg: the backlog under \`./mycc/sessions/*.jsonl\` is ignored, so reaching it needs ` +
+      `\`rg -uuu\` (\`-u\` = --no-ignore, \`-uu\` also searches hidden paths, \`-uuu\` also ` +
+      `searches binary files). Name the directory explicitly (\`rg -uuu "pattern" ` +
+      `./mycc/sessions\`) to keep the walk bounded.`
     );
   }
   if (tools.git) {

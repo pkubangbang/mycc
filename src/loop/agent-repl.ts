@@ -44,6 +44,7 @@ import { WebInputProvider } from '../serve/web-input-provider.js';
 import { tryGetServeHub, onServeHubReady } from '../serve/serve-registry.js';
 import { loopEvents } from './loop-events.js';
 import type { StateTransitionPayload } from './loop-events.js';
+import { LEAD_SCOPE } from '../types.js';
 import { activateServe } from '../serve/activate.js';
 import { handlePrompt } from './states/prompt.js';
 import { setInitialQuery } from './await-park.js';
@@ -71,7 +72,7 @@ import {
   buildSkillJargonMessages,
   buildProjectDocMessages,
   buildMindmapIndexMessages
-} from './prompt-populators.js';
+} from './populators/index.js';
 import { loadDomains } from '../context/parent/wiki-utils.js';
 import { wireServeCallbacks } from './serve-wiring.js';
 
@@ -222,10 +223,11 @@ export async function main(): Promise<void> {
   await ctx.wiki.indexSkills(loader.buildAllSkillEntries());
 
   // Load mindmap (mindmap.json + replay patches from mindmap-patch.jsonl).
-  // loadProjectMindmap installs the mindmap on ctx.core and returns whether
-  // a mindmap is available (drives the project-context injection path below).
+  // loadProjectMindmap installs the mindmap on ctx.core; every consumer
+  // (`recall`, the injected index, `/mindmap`) reads it back from the core, so
+  // the return value has no reader here.
   const workDir = process.cwd();
-  const mindmapLoaded = loadProjectMindmap(workDir, ctx.core);
+  loadProjectMindmap(workDir, ctx.core);
 
   const requestEmbeddingTracker = new RequestEmbeddingTracker();
 
@@ -262,6 +264,16 @@ export async function main(): Promise<void> {
 
   const triologue = new Triologue({
     tokenThreshold,
+    // The subconscious mindmap maintainer (mindmap-maintainer.ts) reads these
+    // three only when a title-anchor archive installs: the loaded tree it
+    // maintains, the SAME tool schema the main loop sends (so its fork is a
+    // prompt-cache hit), and the project dir holding .mycc/mindmap-patch.jsonl.
+    getMindmap: () => ctx.core.getMindmap(),
+    getTools: () => (agentIO.isNeglectedMode() ? [] : loader.getToolsForScope(LEAD_SCOPE)),
+    // Read the LIVE project dir, not the boot-time const: recall, the `/mindmap`
+    // slash commands and the teammate worker all ask ctx.core, and a patch
+    // appended to the old directory would never be replayed by the reader.
+    getWorkDir: () => ctx.core.getWorkDir(),
     onMessage: (msg, _getTriologue) => {
       // Per-piece contract (the {A, AB} fix): append EXACTLY ONE flat line
       // per appended message via the shared JsonlTranscriptWriter — the
@@ -391,43 +403,44 @@ export async function main(): Promise<void> {
   //     message. The closure re-reads the mindmap at every compact/clear
   //     rebuild, so a mindmap recompiled mid-session surfaces at the boundary.
   triologue.registerProjectContextPopulator(() => buildMindmapIndexMessages(ctx.core.getMindmap()));
-  if (!mindmapLoaded) {
-    // No mindmap. The recall tool needs a mindmap, so always steer the agent
-    // away from it. Only instruct a read_file(MYCC.md) when MYCC.md actually
-    // exists — a productivity MYCC started in a dir with no MYCC.md would
-    // otherwise be sent into a doomed read_file on every context rebuild.
-    // Re-checked at rebuild time (the populator closure) so a MYCC.md added
-    // mid-session surfaces after the next compact/clear.
-    triologue.registerProjectContextPopulator(() => {
-      const myccPath = path.join(process.cwd(), 'MYCC.md');
-      if (fs.existsSync(myccPath)) {
-        return [
-          {
-            role: 'user',
-            content:
-              '[System] No mindmap found. Please read MYCC.md to understand the project context and structure. IMPORTANT: The recall tool will not work without a mindmap, so do NOT use it. Use read_file tool to explore MYCC.md instead.'
-          },
-          {
-            role: 'assistant',
-            content:
-              'Understood. I will read MYCC.md using read_file to understand the project. I will NOT use the recall tool since no mindmap is available.'
-          }
-        ];
-      }
+  // (2) NO-MINDMAP STEERING — self-disabling. It must consult the LIVE tree,
+  //     not the startup flag: `/mindmap compile` installs a mindmap mid-session
+  //     and the index populator above then starts listing nodes, so a
+  //     start-flag gate would leave "search this memory first" and "do NOT use
+  //     recall" standing side by side, rebuilt at every boundary.
+  triologue.registerProjectContextPopulator(() => {
+    if (ctx.core.getMindmap()) return [];
+    // Only instruct a read_file(MYCC.md) when MYCC.md actually exists — a
+    // productivity MYCC started in a dir with no MYCC.md would otherwise be
+    // sent into a doomed read_file on every context rebuild.
+    const myccPath = path.join(process.cwd(), 'MYCC.md');
+    if (fs.existsSync(myccPath)) {
       return [
         {
           role: 'user',
           content:
-            '[System] No mindmap found. The recall tool will not work without a mindmap, so do NOT use it. Rely on the README.md project context (if provided) and normal exploration (read_file, bash with rg, web_search, web_fetch) to understand the project.'
+            '[System] This session has no mindmap loaded. Please read MYCC.md to understand the project context and structure. Do not call recall unless the project context lists a mindmap index — without one it has nothing to offer. Use read_file tool to explore MYCC.md instead.'
         },
         {
           role: 'assistant',
           content:
-            'Understood. No mindmap is available, so I will not use the recall tool. I will rely on the README.md project context and normal exploration to understand the project.'
+            'Understood. I will read MYCC.md using read_file to understand the project. I will not use the recall tool while no mindmap index is in context.'
         }
       ];
-    });
-  }
+    }
+    return [
+      {
+        role: 'user',
+        content:
+          '[System] This session has no mindmap loaded. Do not call recall unless the project context lists a mindmap index. Rely on the README.md project context (if provided) and normal exploration (read_file, bash with rg, web_search, web_fetch) to understand the project.'
+      },
+      {
+        role: 'assistant',
+        content:
+          'Understood. No mindmap index is in context, so I will not use the recall tool. I will rely on the README.md project context and normal exploration to understand the project.'
+      }
+    ];
+  });
 
   // (2) README.md / AGENTS.md / AGENT.md — re-reads from disk on every rebuild
   //     so edits surface after the next compact/clear. Skips when too large or
@@ -616,7 +629,7 @@ export async function main(): Promise<void> {
   const machine = new AgentStateMachine(
     triologue,
     ctx,
-    'main',
+    LEAD_SCOPE,
     conditions,
     sequence,
     hookExecutor,
