@@ -1,15 +1,19 @@
 ---
 name: plan-quality
 description: >
-  Strengthens a plan BEFORE you present it, in three passes: (1) check the
+  Strengthens a plan BEFORE you present it, in four passes: (1) check the
   "pitfall" wiki domain for traps already stepped into, and adjust
   assumptions against history (the domain may not exist yet — guidance is
-  compatibility-aware); (2) present a large plan section-by-section with
-  per-section confirmation instead of a wall of text; (3) for each part, run
-  a design review — can the work be done at a higher level (simpler), and
-  how do the parts interact (ordering, shared state, contract shifts)? Use
-  this whenever you are in plan mode and about to give a plan. Fires as a
-  mandatory hook: it replaces the stop with a `skill_load` of itself
+  compatibility-aware), then stay SILENT about the wiki you read — it shaped
+  the plan, it must not narrate the plan; (2) present a large plan
+  section-by-section with per-section confirmation instead of a wall of text,
+  keeping every section self-contained (no reference back to a wiki document
+  or an earlier message); (3) for each part, run a design review — can the work
+  be done at a higher level (simpler), and how do the parts interact (ordering,
+  shared state, contract shifts)? (4) ground every dependency in reality — a
+  name, a signature or a path you actually read, never a "probably exists"
+  guess. Use this whenever you are in plan mode and about to give a plan.
+  Fires as a mandatory hook: it replaces the stop with a `skill_load` of itself
   (session-scoped `skill_load#plan-quality` guard), because the LLM has a
   known planning-overconfidence blind-spot and will not voluntarily seek
   planning help (recorded in the pitfall domain, commit c9c4f7b).
@@ -17,7 +21,8 @@ keywords: [plan, quality, pitfall, presentation, section, confirm, stop,
   hook, reminder, blind-spot, overconfidence, wiki, domain, feedback,
   assumption, verify, before-plan, plan_on, knowledge, check, validate,
   counter-example, trap, lesson, scope, correlation, interaction,
-  simplification, design-review]
+  simplification, design-review, silence, citation, self-contained,
+  dependency, grounded, guess, chunk, 500, token]
 when: "when mycc stops in plan mode (about to give a plan, no pending tool calls), if this skill has not been loaded yet this session, replace the stop with a skill_load of this skill so the plan is strengthened before it is given"
 ---
 
@@ -28,22 +33,28 @@ when: "when mycc stops in plan mode (about to give a plan, no pending tool calls
 When mycc is in plan mode and about to give a plan (it has stopped with no
 pending tool calls), this hook replaces the stop with a `skill_load` of this
 skill, so the guidance arrives before the plan is given. The skill
-strengthens the plan in three ways:
+strengthens the plan in four ways:
 
 1. **Watch out for known pitfalls** — search the "pitfall" wiki domain for
    traps already stepped into, so basic assumptions are verified against
    history. The "pitfall" domain may not exist yet, so this is
    compatibility-aware (suggest `/domain add pitfall` if missing). It also
    covers collecting user feedback to maintain the pitfall domain over time.
+   Whatever the search returned is used and then **dropped from the output**:
+   the plan speaks in its own voice (see Part 2).
 2. **Present the plan well** — if the plan content is large, describe it
    section by section and let the user confirm each part, rather than
-   dumping a wall of text.
+   dumping a wall of text; every section carries its own background.
 3. **Review each part for scope and correlation** — for every part of the
    change, run a design train-of-thought: (a) *scope* — can the work be
    done at a higher level so the design is much simplified? (b)
    *correlation* — how do the changes in this part interact with the
    changes in the other parts? Report any non-trivial finding as a note on
    that section (see Part 3).
+4. **Ground every dependency in reality** — each step a later step depends
+   on names something that was actually read; a plausible-but-unverified
+   name is a guess and must be checked or removed before the plan is given
+   (see Part 4).
 
 ## Why a Hook, Not a Voluntary Skill
 
@@ -163,10 +174,52 @@ real corrections, not to nag.
 How the plan is presented matters as much as its content. A large plan
 dumped as a wall of text is hard for the user to review and confirm.
 
+### Stay silent about what you read
+
+The pitfall search (Part 1), the files you opened to check a signature, and
+any wiki document you consulted are **scaffolding, not content**. Once they
+have done their job, the plan reads as if they never happened:
+
+- **No provenance narration.** Do not write "the wiki says…", "per the
+  pitfall entry on…", "I loaded the plan-quality skill and it advised…",
+  "the knowledge base records that…". The user asked for a plan, not a
+  research log.
+- **The finding, not the source.** What a pitfall taught becomes a plain
+  requirement of the plan ("paths must be absolute after `chdir`"), stated
+  in the plan's own voice. Its origin is a detail the plan does not need.
+- **Silence is not concealment.** An assumption that a pitfall *contradicts*
+  is reworked in Part 1; if the user should still know the old assumption
+  was wrong, say what the plan now does and why it must be that way — never
+  "a past incident says so".
+- **The same rule for the search's failure modes.** A missing or empty
+  "pitfall" domain produces one short offer to create it (Part 1, Outcome A)
+  and then nothing more: no second reminder, no "I could not check history"
+  caveat woven into the plan.
+
+### Every reply must carry the plan's full background
+
+The user may read only ONE message of this conversation — the latest. So
+each reply that presents the plan must be **self-contained**:
+
+- **Restate the context it depends on.** Objective, the constraint that
+  shapes it, and the state of the work so far — inside the plan text, not by
+  pointing at an earlier message ("as I said above", "the wiki covers this",
+  "per the earlier section", "see the analysis from before").
+- **When the plan is split across replies, each part repeats the frame.** The
+  one-line goal plus what is already settled is re-stated at the top of every
+  section message, so a reader who arrives at section 3 still knows what
+  project and goal it belongs to. Redundancy here is cheaper than a
+  misdirected confirmation.
+- **A confirmation question names what is being confirmed**, not just "does
+  this look right?" — "Section 2 adds the retry helper and rewires the PDF
+  step to it; does that split look right?".
+
 ### If the plan is small
 
-If the plan has only 1–2 short sections, present it in one block and ask
-for overall confirmation:
+If the *whole* plan fits in one reply under the ~500-token budget, present
+it in one block and ask for overall confirmation. Self-containment still
+applies: this single reply must carry the full background itself, because
+it may be the only message the user reads.
 
 > Here's my plan:
 > 1. ... (short)
@@ -176,14 +229,15 @@ for overall confirmation:
 
 ### If the plan is large
 
-If the plan has many sections or any section is lengthy, **describe it
+If the whole plan does **not** fit in one reply under that budget — many
+sections, or any section long enough to crowd out the rest — **describe it
 section by section** and let the user **confirm each part** before moving
 on. This keeps the user engaged, surfaces objections early, and avoids
 investing in a plan direction the user would reject.
 
-Pattern:
+Pattern (one section per reply, each opening with the frame):
 
-> I'll walk through the plan section by section.
+> Goal: <one line>; settled so far: <one line>.
 >
 > **Section 1 — <title>**
 > <description of this part, including what will be done and why>
@@ -199,6 +253,29 @@ After all sections are confirmed, give a brief recap of the agreed plan and
 proceed (e.g. call `plan_off` to exit plan mode and start execution, per
 the plan-mode workflow).
 
+### The ~500-token budget is the single rule behind both cases
+
+The two patterns above are the same rule seen from both sides: **one reply
+should stay around 500 tokens**, so a plan that fits is presented at once and
+a plan that does not is presented in slices. Consequences:
+
+- **A single section that is itself over ~500 tokens** is a sign it is really
+  two sections, or that the work inside it is not yet decomposed (see Part 3,
+  Question 1). Split it before presenting, rather than truncating it.
+- **A slice is one section**, plus — only when the second cannot be read
+  without it — the section that must land first.
+- **No recap of what was already shown.** State the agreed frame in the
+  one line above and move on; never re-paste a confirmed section. (That
+  frame is background, not the section text again.)
+- **~500 tokens is a review budget, not a hard truncation.** A section that
+  cannot be split and lands at 600 tokens is presented whole; what is
+  forbidden is a reply whose length makes the reader skim instead of review.
+
+**Only when the user asks for the complete plan in one piece** ("give me
+the whole thing", "no section-by-section, just the full plan") present it in
+a single reply, however long. Their request is explicit and the wall of text
+is then what they asked for.
+
 ### Why section-by-section
 
 - **Early objection surfacing** — the user can reject a flawed direction
@@ -211,7 +288,8 @@ the plan-mode workflow).
 ## Part 3: Review Each Part for Scope and Correlation
 
 Before and while presenting the plan, run a **design train-of-thought** on
-each part of the change. This is the skill's third strengthening pass and
+each part of the change. This is the skill's third strengthening pass (after
+the pitfall check and the presentation rules) and
 it targets the two failure modes an overconfident planner slips into most
 easily: **over-complication** (solving at too low a level) and **ignored
 interactions** (treating each part as independent when it is not).
@@ -306,6 +384,77 @@ findings the user should weigh in on.
   to accept, adjust, or reject at the section checkpoint, instead of the
   interaction biting during execution.
 
+## Part 4: Every Dependency Rests on Reality
+
+A plan is a chain of dependencies: step 3 calls the helper step 2 writes,
+step 4 rewires the caller that step 3 changed, the test pins the export the
+refactor introduced. A chain is only as strong as the **weakest named link**,
+and a link is weak exactly when it was *guessed* — a plausible function name,
+a signature that "almost certainly" takes two arguments, a file that "must
+exist somewhere". Such a guess reads as authoritative in the plan and
+collapses during execution; the plan must not carry one.
+
+### Sort every dependency before writing it down
+
+While drafting each step, list what that step **depends on** being true, and
+classify each item:
+
+- **Verified** — you READ it this session: the call site, the signature, the
+  export list, the file's actual location. Name it concretely (file + symbol).
+  This may go into the plan as a fact.
+- **Derivable** — follows from something verified by a rule you can state
+  (a new export needed by a verified call site; a type the compiler will
+  demand). State the rule in one clause; it is as good as verified.
+- **Guessed** — plausible but unchecked: "there's probably a util for this",
+  "`foo()` likely accepts an options object", "the config lives under `.mycc/`".
+  This is **the only unsafe kind**, and it never goes into the plan as written.
+
+### A guess is resolved, never softened
+
+Hedged wording is not a fix — "should be available", "likely already exists",
+"or something similar" hands the uncertainty to the executor who then has to
+discover the truth anyway, only after the user approved a plan built on it.
+For each guessed item, do exactly one of:
+
+1. **Check it** (one focused read or `rg -n` for the symbol/path) and replace
+   the guess with the verified fact.
+2. **Design it away** — if the dependency is there only because the plan
+   reached a level too low, hoist the logic into something this plan owns
+   (Part 3, Question 1), and the unknown disappears.
+3. **Turn it into an explicit step, and name it as an assumption** — when it
+   genuinely cannot be checked at planning time (a third-party API behind a
+   network the session lacks, a value only known at runtime), make "verify X,
+   and if it differs, do Y" the FIRST step of that section, with the branch
+   spelled out, and say on that section that the assumption is unverified.
+   That sentence is what makes the section acceptable; an unknown promoted to
+   a step but left looking like a fact is the defect this part forbids.
+
+### Report the residue
+
+After the first two moves, a section may still lean on something unverified
+that the third move turned into an explicit step. Say so **on that section**,
+in the plan's own voice and without provenance noise: "this section assumes
+the PDF library is already a dependency; I did not confirm it, so step 1
+checks `package.json` first". The user then confirms a plan whose uncertainty
+they can see, instead of discovering it in execution.
+
+A guess that was neither checked, designed away, nor promoted to a named
+assumption has no residue to report — it must simply not be in the plan.
+
+### Why this pass
+
+- **Guesses masquerade as facts** — a plan's declarative prose gives every
+  sentence the same confidence, so the one guessed identifier is
+  indistinguishable from the ten verified ones.
+- **The cost lands on the wrong party** — the planner could have spent one
+  read to settle it; the executor instead burns a turn, and the user's
+  approval was given on false premises.
+- **It composes with the other passes** — scope review (Part 3) often is the
+  cheapest way to *delete* a guessed dependency rather than verify it, and
+  the honest residue is exactly what a self-contained section (Part 2) must
+  state outright.
+
+
 ## Example
 
 **Scenario:** The agent is planning a feature that involves generating PDFs
@@ -322,13 +471,23 @@ PDF generation, verification).
    - Suppose the "pitfall" domain exists and returns the "Edge headless PDF"
      pitfall documenting the absolute-path trap and CJK word-break issue.
    - The agent adjusts its plan to use absolute paths and
-     `word-break: keep-all`.
-4. **Part 2:** The plan is large (3 sections), so the agent presents it
-   section by section:
+     `word-break: keep-all` — and drops the pitfall from the plan's wording:
+     the section reads "assets are referenced by absolute path, since the
+     renderer's working directory is not the file's", not "a pitfall said
+     paths must be absolute".
+4. **Part 2:** The plan is large (3 sections) and does not fit under
+   ~500 tokens, so the agent presents it one slice per reply. Every slice
+   opens with the same frame (objective + what is already settled) so it
+   stands alone:
+   > Goal: render an HTML report to PDF on Windows; settled so far: sections
+   > 1–0 confirmed, nothing executed yet.
+   >
    > **Section 1 — HTML render** ... (using absolute paths for assets)
    > Does this look right?
-   
+
    The user confirms. The agent continues to Section 2, then Section 3.
+   Nothing in any slice says "the pitfall entry warned us": the pitfall
+   shaped the plan, and the plan speaks for itself.
 5. **Part 3:** Before presenting, the agent runs the scope/correlation
    review on each section. Suppose it finds two non-trivial items:
    - *Scope (Section 1 vs Section 2):* both HTML render and PDF generation
@@ -343,11 +502,22 @@ PDF generation, verification).
    The agent attaches these as notes on the relevant sections as it
    presents them (see the Part 3 note format), and the user confirms each
    section with the notes in view.
-6. After all sections are confirmed, the agent recaps and calls `plan_off`.
+6. **Part 4:** Section 2 names the headless-browser launcher and the PDF
+   library it will call. The launcher is verified (`rg -n` found the export
+   and its signature); the PDF library is **guessed** — the agent has not
+   read `package.json`. Rather than hedge ("a PDF library should be
+   available"), the section's first step becomes "read `package.json`; if no
+   PDF library is present, add it with `pnpm add`, then continue" — the
+   unknown is now an explicit branch the user can see.
+7. After all sections are confirmed, the agent recaps and calls `plan_off`.
 
-If instead the "pitfall" domain did not exist, the agent would tell the
-user, offer `/domain add pitfall`, then proceed to present the plan
-section by section.
+If instead the "pitfall" domain did not exist, the agent would offer
+`/domain add pitfall` once and then present the plan exactly as above,
+with no further mention of the missing history.
+
+If the plan were long and the user said "just give me the whole plan", the
+agent would present every section in one reply instead of one slice at a
+time — the size limit yields to an explicit request.
 
 ## Notes
 

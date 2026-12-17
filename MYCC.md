@@ -221,7 +221,7 @@ mycc ships with the following built-in skills (in `skills/` directory):
 | `self-learning` | Bloom's 2-Sigma tutor — guides the LLM to teach the user, with `todo_create`/`todo_update` integration for progress tracking |
 | `mycc-self-awareness` | Meta-knowledge about mycc itself — capabilities, architecture, and how to interact with the system |
 | `coordination` | Multi-agent coordination workflows — named patterns (Divide-and-Conquer, Pipeline, Peer Review, Funnel, Debate…) that define who talks to whom, plus spawn/issue/enforcement rules |
-| `plan-quality` | Strengthens a plan before it is presented: pitfall check, section-by-section confirmation, scope/correlation design review |
+| `plan-quality` | Strengthens a plan before it is presented: pitfall check, section-by-section confirmation, scope/correlation design review, and every dependency grounded in a read fact |
 | `environment-detection` | Multi-platform directory detection with PowerShell/Bash/CMD cheatsheets |
 | `add-tool` | Step-by-step guide for adding custom tools to the project |
 | `create-skill` | Meta-skill for creating new skills with templates (process, reference, lesson, hookish) |
