@@ -105,7 +105,23 @@ onMounted(() => {
   textareaEl.value?.focus();
 });
 
-defineExpose({ bandHeight: () => bandHeight.value });
+/**
+ * Put the caret at the END of the text and focus the textarea.
+ *
+ * The shell calls this after inserting a magic-query template, so the user's
+ * next keystroke continues the inserted text and Enter submits it as typed.
+ * The textarea is never disabled, so `focus()` cannot be undone by the
+ * send→running gap.
+ */
+function focusText(): void {
+  const el = textareaEl.value;
+  if (!el) return;
+  el.focus();
+  const end = el.value.length;
+  el.setSelectionRange(end, end);
+}
+
+defineExpose({ bandHeight: () => bandHeight.value, focusText });
 
 // ── Mode-label visibility (NORMAL / PLAN under 发送) ──
 //

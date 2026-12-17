@@ -22,7 +22,7 @@
  * Capability-props invariant: no child receives `state: ChatState`; each takes
  * only the derived values it renders.
  */
-import { ref, watch, computed } from 'vue';
+import { ref, watch, computed, nextTick } from 'vue';
 import type { ChatState } from '../types';
 import { chatApi } from '../main';
 import { beginDrag, anchoredHeight } from '../composer-height';
@@ -34,7 +34,8 @@ import AttachmentManager from './chat-input/AttachmentManager.vue';
 import InputNoticeBar from './chat-input/InputNoticeBar.vue';
 import MagicQueryDialog from './chat-input/MagicQueryDialog.vue';
 import QuestionDock from './QuestionDock.vue';
-import type { MagicQuery } from './chat-input/MagicQueryDialog.vue';
+import { MAGIC_QUERY_CATEGORIES } from '../magic-queries';
+import type { MagicQuery, MagicQueryCategory } from '../magic-queries';
 
 const props = defineProps<{ state: ChatState }>();
 
@@ -43,7 +44,7 @@ const fileInput = ref<HTMLInputElement | null>(null);
 /** The rendered band, read by the drag handler (see onInputHandleMove). A
  *  component `ref` gives the INSTANCE, which is why ComposerBox exposes
  *  `bandHeight()` — the same clamped number it binds as `--band-h`. */
-const composerBoxRef = ref<{ bandHeight: () => number } | null>(null);
+const composerBoxRef = ref<{ bandHeight: () => number; focusText: () => void } | null>(null);
 /** Composer band height in px — the single owned value, handed to
  *  <ComposerBox> as `height`. ComposerBox clamps it once; the drag handle below
  *  is the only writer. */
@@ -129,7 +130,8 @@ function onMagicQueryClick(): void {
 }
 
 /**
- * The 魔法查询 list. Order matters: entries escalate in destruction.
+ * The built-in 魔法查询 rows, declared HERE because they are part of the
+ * composer's own contract, not authored content:
  *
  *   • `/compact` — summarizes the conversation and replaces it with a short
  *     recap, freeing the context budget for new turns.
@@ -141,29 +143,73 @@ function onMagicQueryClick(): void {
  *   • `/auto-commit` — takes arguments, so the row EXPANDS into an editor
  *     instead of firing once (see MagicQueryDialog.vue). Every button in that
  *     editor sends a slash command (`on` / `off` / `off --all`).
+ *
+ * They are NOT in `magic-queries.json`: the JSON is the EMPTY grouping skeleton
+ * for rows that are still to be designed. Its `context` / `git` groups are where
+ * a row of those kinds will be added; each built-in above stays here, in the
+ * code that owns it, and is rendered by the dialog under the heading of the
+ * group it is merged into (see `MAGIC_QUERY_GROUPS`).
+ *
+ * A row is a PROMPT: its slash text goes out through the ordinary input path
+ * (PROMPT → SLASH), so whether a command can run on this backend stays the
+ * slash handler's own call.
  */
-const MAGIC_QUERIES: MagicQuery[] = [
+const BUILTIN_MAGIC_QUERIES: MagicQuery[] = [
   {
-    query: '/compact',
+    text: '/compact',
     description:
       '压缩上下文：把当前对话总结成一段简短纪要，释放上下文预算；可追加一个关注点，如 “/compact 输入框布局”。'
   },
   {
-    query: '/clear',
+    text: '/clear',
     description: '清空会话：抹掉当前对话、待办与议题，重开一个全新会话（不重载代码）。'
   },
   {
-    query: '/reload',
+    text: '/reload',
     description:
       '重载程序：用磁盘上的最新代码重启 lead（复用 coordinator、清空对话）。改了 mycc 源码后用它生效；Web UI 会自动重连。'
   },
   {
-    query: '/auto-commit',
+    text: '/auto-commit',
     description: '自动提交白名单：展开后可“添加 / 移除 / 全部移除”分支；全部移除即禁止所有自动提交。',
     // Takes arguments, so the row expands into an editor instead of sending.
     editor: 'auto-commit'
   }
 ];
+
+/**
+ * The catalog the dialog renders: the JSON skeleton with the built-in rows
+ * merged into their groups.
+ *
+ * `context` takes `/compact` + `/clear` (they act on the conversation) and
+ * `program` takes `/reload`; `git` takes `/auto-commit`. A skeleton group these
+ * rows name does not exist (the JSON is author-editable) is APPENDED rather than
+ * dropped, so a built-in can never disappear on a JSON edit; a built-in whose
+ * group is absent from the skeleton still lands in one.
+ */
+const BUILTIN_GROUPS: ReadonlyArray<{ id: string; title: string; rows: string[] }> = [
+  { id: 'context', title: '上下文与会话', rows: ['/compact', '/clear'] },
+  { id: 'program', title: '程序与运行', rows: ['/reload'] },
+  { id: 'git', title: 'Git 与提交', rows: ['/auto-commit'] }
+];
+
+const MAGIC_QUERY_GROUPS: MagicQueryCategory[] = (() => {
+  const groups: MagicQueryCategory[] = MAGIC_QUERY_CATEGORIES.map((category) => ({
+    ...category,
+    queries: [...category.queries]
+  }));
+  for (const { id, title, rows } of BUILTIN_GROUPS) {
+    let group = groups.find((entry) => entry.id === id);
+    if (!group) {
+      group = { id, title, queries: [] };
+      groups.push(group);
+    }
+    for (const query of BUILTIN_MAGIC_QUERIES) {
+      if (rows.includes(query.text)) group.queries.push(query);
+    }
+  }
+  return groups;
+})();
 
 function closeMagicQuery(): void {
   magicQueryOpen.value = false;
@@ -186,6 +232,23 @@ function closeMagicQuery(): void {
 function runMagicQuery(query: string): void {
   if (!canSlash.value) return;
   chatApi.sendMagicQuery(query);
+}
+
+/**
+ * Insert one 魔法查询 template into the composer.
+ *
+ * The row's text is a PROMPT TEMPLATE, not a command: it is written into the
+ * composer for the user to finish editing and submit themselves, so nothing is
+ * sent and the slash gate does not apply. A typed draft is never destroyed —
+ * the template is appended below it, separated by one blank line. Writing
+ * `text` is enough: the `text ↔ state.inputText` watcher carries it into the
+ * store, so there is no new state and no new WS frame. The caret is moved to the
+ * end on the next tick, after the textarea has re-rendered with the longer text.
+ */
+function insertMagicQuery(t: string): void {
+  const base = text.value.trimEnd();
+  text.value = base ? `${base}\n\n${t}` : t;
+  void nextTick(() => composerBoxRef.value?.focusText());
 }
 
 // ── Send gate + warning banner (single source of truth) ──
@@ -526,11 +589,12 @@ function fmtTime(at: number): string {
     <!-- Teleported to <body> by ModalShell; sits here only for prop wiring. -->
     <MagicQueryDialog
       :open="magicQueryOpen"
-      :queries="MAGIC_QUERIES"
+      :categories="MAGIC_QUERY_GROUPS"
       :runnable="canSlash"
       :auto-commit-branches="props.state.autoCommitBranches"
       :load-auto-commit="chatApi.requestAutoCommitList"
       :run-query="runMagicQuery"
+      :insert-text="insertMagicQuery"
       @close="closeMagicQuery"
     />
     <AttachmentManager

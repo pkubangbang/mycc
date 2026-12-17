@@ -30,28 +30,21 @@
  * argument is not enough — it PRINTS, so the dialog asks with a dedicated read),
  * and kept current by the broadcast every writer now fires.
  *
+ * The rows arrive GROUPED, one <section> per category, in catalog order. The
+ * grouping is the catalog's, not the dialog's: the shell passes the categories
+ * straight from `magic-queries.ts`. An empty category still renders its heading
+ * with an explicit "（暂无）", so a group with no rows yet reads as empty rather
+ * than as never having existed.
+ *
  * Still a pure capability-props view: no ChatState, no direct socket access —
- * the shell owns `runQuery`, `loadAutoCommit` and the list prop.
+ * the shell owns `runQuery`, `loadAutoCommit` and the catalog prop.
  *
  * Built on ModalShell (our own modal, not <dialog>) so background scroll,
  * focus containment and focus restore behave the same on every engine.
  */
 import { ref, watch } from 'vue';
 import ModalShell from '../common/ModalShell.vue';
-
-/** A row in the magic-query dialog. */
-export interface MagicQuery {
-  /** The slash command text sent through the normal input path. */
-  query: string;
-  /** One-line human explanation shown next to the query. */
-  description: string;
-  /**
-   * Present when the command takes ARGUMENTS: the row expands into an editor
-   * instead of submitting immediately. The name selects the editor shape, so
-   * a second argument-taking command does not need a boolean of its own.
-   */
-  editor?: 'auto-commit';
-}
+import type { MagicQuery, MagicQueryCategory } from '../../magic-queries';
 
 /** Separator + suffix of an allow-list entry, mirroring auto-state.ts. */
 const AUTO_ADD_SEPARATOR = ':';
@@ -60,8 +53,9 @@ const AUTO_ADD_SUFFIX = 'autoAdd';
 const props = defineProps<{
   /** Whether the modal is open. */
   open: boolean;
-  /** Queries to list, in display order. */
-  queries: MagicQuery[];
+  /** Categories to list, in catalog order. A category with no rows still
+   *  renders, under its heading, as explicitly empty. */
+  categories: MagicQueryCategory[];
   /** Whether a row may be executed right now. The wand button is disabled
    *  under the same condition, but the dialog can outlive a state change
    *  (e.g. auto mode engages while it is open), so the gate is repeated here.
@@ -76,6 +70,9 @@ const props = defineProps<{
   /** Ask the backend for the live list now (the editor's seed). */ loadAutoCommit: () => void;
   /** Send one composed slash command — the ONLY write path. */
   runQuery: (query: string) => void;
+  /** Write `text` into the composer and focus it. The shell owns the composer
+   *  text, so an insert row hands its paragraph over instead of sending it. */
+  insertText: (text: string) => void;
 }>();
 
 const emit = defineEmits<{
@@ -114,22 +111,33 @@ watch(
 );
 
 function expand(q: MagicQuery): void {
-  // The ONLY gate: the PROMPT-stage slash window. What a backend can serve is
-  // the slash handler's call, not this dialog's.
+  // An INSERT row writes the composer and executes nothing, so the PROMPT-stage
+  // slash window does not apply to it — the textarea is never disabled either.
+  // It is handled FIRST: gating it on `runnable` would grey out a row whose
+  // only effect is editable text.
+  if (!q.editor && q.mode === 'insert') {
+    // Close before inserting, the same order as close-before-run: the modal
+    // must not sit over the composer the user is about to edit.
+    emit('close');
+    props.insertText(q.text);
+    return;
+  }
+  // The ONLY gate for a SEND row: the PROMPT-stage slash window. What a backend
+  // can serve is the slash handler's call, not this dialog's.
   if (!props.runnable) return;
   if (!q.editor) {
     // Close BEFORE running: the row sends a prompt, so PROMPT → SLASH runs it
     // and leaves the page at PROMPT — but staying open would strand the user in
     // a modal over a composer that has already moved on.
     emit('close');
-    props.runQuery(q.query);
+    props.runQuery(q.text);
     return;
   }
-  if (expanded.value === q.query) {
+  if (expanded.value === q.text) {
     collapse();
     return;
   }
-  expanded.value = q.query;
+  expanded.value = q.text;
   addText.value = '';
   addHint.value = '';
   rows.value = props.autoCommitBranches ? [...props.autoCommitBranches] : [];
@@ -236,7 +244,7 @@ function closeAll(): void {
  * keyboard whenever focus sat inside a row.
  */
 function onRowEscape(q: MagicQuery): void {
-  if (expanded.value === q.query) {
+  if (expanded.value === q.text) {
     collapse();
     return;
   }
@@ -254,92 +262,108 @@ watch(
 
 <template>
   <ModalShell :open="props.open" title="魔法查询" :max-width="560" @close="closeAll">
-    <ul class="mq-list">
-      <li v-for="q in props.queries" :key="q.query" class="mq-item" @keydown.esc.stop="onRowEscape(q)">
-        <button v-if="expanded !== q.query" class="mq-row" :disabled="!props.runnable" @click="expand(q)">
-          <span class="mq-query">{{ q.query }}</span>
-          <span class="mq-desc">{{ q.description }}</span>
-          <span v-if="q.editor" class="mq-chevron" aria-hidden="true">›</span>
-        </button>
-
-        <!-- Expanded editor: every action below IS a slash command. -->
-        <div v-else class="mq-editor">
-          <div class="mq-editor-head">
-            <span class="mq-query">{{ q.query }}</span>
-            <button class="mq-link" @click="collapse">收起</button>
-          </div>
-
-          <div class="mq-add">
-            <label class="mq-add-label" for="mq-add-input">添加：</label>
-            <input
-              id="mq-add-input"
-              v-model="addText"
-              class="mq-add-input"
-              @input="addHint = ''"
-              type="text"
-              placeholder="分支名，可加 :autoAdd"
-              :disabled="!props.runnable"
-              @keydown.enter.prevent="addBranch"
-            />
+    <div class="mq-groups">
+      <section v-for="category in props.categories" :key="category.id" class="mq-group" :data-category="category.id">
+        <h3 class="mq-group-title">{{ category.title }}</h3>
+        <div v-if="category.queries.length === 0" class="mq-empty mq-group-empty">（暂无）</div>
+        <ul class="mq-list">
+          <li v-for="q in category.queries" :key="q.text" class="mq-item" @keydown.esc.stop="onRowEscape(q)">
             <button
-              class="mq-add-ok"
-              :disabled="!props.runnable || props.autoCommitBranches === null || !addText.trim()"
-              @click="addBranch"
+              v-if="expanded !== q.text"
+              class="mq-row"
+              :class="{ 'mq-row-insert': q.mode === 'insert' }"
+              :disabled="q.mode !== 'insert' && !props.runnable"
+              @click="expand(q)"
             >
-              添加
+              <span v-if="q.mode !== 'insert'" class="mq-query">{{ q.text }}</span>
+              <span v-else-if="q.title" class="mq-query">{{ q.title }}</span>
+              <span class="mq-desc">{{ q.description }}</span>
+              <span v-if="q.mode === 'insert' && !q.title" class="mq-desc mq-preview">{{ q.text }}</span>
+              <span v-if="q.editor" class="mq-chevron" aria-hidden="true">›</span>
             </button>
-          </div>
-          <div v-if="addHint" class="mq-hint">{{ addHint }}</div>
 
-          <div class="mq-section-title">当前允许的分支：</div>
-          <div v-if="props.autoCommitBranches === null" class="mq-empty">未知（后端未提供白名单）</div>
-          <ul v-else-if="rows.length > 0" class="mq-branches">
-            <li v-for="entry in rows" :key="decode(entry).branch" class="mq-branch">
-              <span class="mq-branch-name">{{ decode(entry).branch }}</span>
-              <span v-if="decode(entry).autoAdd" class="mq-badge" title="无需 auto 模式也跳过询问">autoAdd</span>
-              <button
-                class="mq-link mq-remove"
-                :disabled="!props.runnable || !isSafeForSlash(decode(entry).branch)"
-                :title="
-                  isSafeForSlash(decode(entry).branch) ? undefined : '该名称无法安全地作为斜杠命令参数，请在终端操作'
-                "
-                @click="removeBranch(entry)"
-              >
-                移除
-              </button>
-            </li>
-          </ul>
-          <div v-else class="mq-empty">（空）</div>
+            <!-- Expanded editor: every action below IS a slash command. -->
+            <div v-else class="mq-editor">
+              <div class="mq-editor-head">
+                <span class="mq-query">{{ q.text }}</span>
+                <button class="mq-link" @click="collapse">收起</button>
+              </div>
 
-          <div class="mq-editor-actions">
-            <button class="mq-clear-all" :disabled="!props.runnable || rows.length === 0" @click="removeAll">
-              全部移除（禁止所有自动提交）
-            </button>
-          </div>
+              <div class="mq-add">
+                <label class="mq-add-label" for="mq-add-input">添加：</label>
+                <input
+                  id="mq-add-input"
+                  v-model="addText"
+                  class="mq-add-input"
+                  @input="addHint = ''"
+                  type="text"
+                  placeholder="分支名，可加 :autoAdd"
+                  :disabled="!props.runnable"
+                  @keydown.enter.prevent="addBranch"
+                />
+                <button
+                  class="mq-add-ok"
+                  :disabled="!props.runnable || props.autoCommitBranches === null || !addText.trim()"
+                  @click="addBranch"
+                >
+                  添加
+                </button>
+              </div>
+              <div v-if="addHint" class="mq-hint">{{ addHint }}</div>
 
-          <!--
-            The auto-mode coupling, spelled out where the list is edited: the
-            allow-list is only HALF of the commit gate, and the other half is a
-            mode switch the user cannot see from inside this dialog.
-          -->
-          <div class="mq-note">
-            <div class="mq-note-title">与 auto 模式的关系</div>
-            <p>
-              白名单只是提交闸门的一半：普通分支（如 <code>dev</code>）只有在<strong>auto 模式开启</strong>时才会跳过
-              <code>git_commit</code> 的询问；plan 模式会覆盖任何授权。
-            </p>
-            <p>
-              只有带 <code>:autoAdd</code> 后缀的分支（以及启动参数 <code>--allow-auto-commit</code> 授予的分支）无需
-              auto 模式即可自动提交。
-            </p>
-            <p class="mq-note-dim">
-              这里的添加 / 移除 / 全部移除都不会改变 auto 模式；要自动提交，请另外开启（闪电按钮或
-              <code>/auto</code>）。
-            </p>
-          </div>
-        </div>
-      </li>
-    </ul>
+              <div class="mq-section-title">当前允许的分支：</div>
+              <div v-if="props.autoCommitBranches === null" class="mq-empty">未知（后端未提供白名单）</div>
+              <ul v-else-if="rows.length > 0" class="mq-branches">
+                <li v-for="entry in rows" :key="decode(entry).branch" class="mq-branch">
+                  <span class="mq-branch-name">{{ decode(entry).branch }}</span>
+                  <span v-if="decode(entry).autoAdd" class="mq-badge" title="无需 auto 模式也跳过询问">autoAdd</span>
+                  <button
+                    class="mq-link mq-remove"
+                    :disabled="!props.runnable || !isSafeForSlash(decode(entry).branch)"
+                    :title="
+                      isSafeForSlash(decode(entry).branch)
+                        ? undefined
+                        : '该名称无法安全地作为斜杠命令参数，请在终端操作'
+                    "
+                    @click="removeBranch(entry)"
+                  >
+                    移除
+                  </button>
+                </li>
+              </ul>
+              <div v-else class="mq-empty">（空）</div>
+
+              <div class="mq-editor-actions">
+                <button class="mq-clear-all" :disabled="!props.runnable || rows.length === 0" @click="removeAll">
+                  全部移除（禁止所有自动提交）
+                </button>
+              </div>
+
+              <!--
+                The auto-mode coupling, spelled out where the list is edited: the
+                allow-list is only HALF of the commit gate, and the other half is a
+                mode switch the user cannot see from inside this dialog.
+              -->
+              <div class="mq-note">
+                <div class="mq-note-title">与 auto 模式的关系</div>
+                <p>
+                  白名单只是提交闸门的一半：普通分支（如 <code>dev</code>）只有在<strong>auto 模式开启</strong
+                  >时才会跳过 <code>git_commit</code> 的询问；plan 模式会覆盖任何授权。
+                </p>
+                <p>
+                  只有带 <code>:autoAdd</code> 后缀的分支（以及启动参数
+                  <code>--allow-auto-commit</code> 授予的分支）无需 auto 模式即可自动提交。
+                </p>
+                <p class="mq-note-dim">
+                  这里的添加 / 移除 / 全部移除都不会改变 auto 模式；要自动提交，请另外开启（闪电按钮或
+                  <code>/auto</code>）。
+                </p>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </div>
     <template #footer>
       <button class="mq-cancel" @click="closeAll">取消</button>
     </template>
@@ -347,6 +371,28 @@ watch(
 </template>
 
 <style scoped>
+.mq-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mq-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mq-group-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+}
+.mq-group-empty {
+  padding: 2px 0 0 2px;
+}
 .mq-list {
   list-style: none;
   margin: 0;
@@ -395,6 +441,24 @@ watch(
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-muted);
+}
+/* An insert row: its title line (when it has one) already uses the send row's
+   monospace command style, so the description stays muted beneath it. A title-
+   less insert row instead promotes its description to the row title and shows
+   a single-line preview of the long text it writes into the composer. */
+.mq-row-insert .mq-desc:only-of-type {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.mq-preview {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mq-preview::after {
+  content: '…';
 }
 .mq-chevron {
   position: absolute;
