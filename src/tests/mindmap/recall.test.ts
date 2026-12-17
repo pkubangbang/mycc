@@ -17,6 +17,7 @@ import {
   get_descendants_at_depth
 } from '../../mindmap/get-node.js';
 import { safeNodeId } from '../../utils/sanitize.js';
+import { formatNode } from '../../tools/recall.js';
 import type { Link, Mindmap, Node } from '../../mindmap/types.js';
 
 function node(id: string, title: string, level: number, children: Node[] = [], links: Link[] = []): Node {
@@ -184,5 +185,73 @@ describe('get_descendants / get_descendants_at_depth', () => {
     // In-memory flags are set by load_mindmap(), NOT by traversal — get_node on
     // a plain fixture must not invent them (that would hide a loader regression).
     expect('is_mycc' in n).toBe(false);
+  });
+});
+
+describe('formatNode summary placeholder', () => {
+  // An empty summary is a real state: the patch line that cleared it keeps
+  // nothing from regenerating it. WHICH kind of node it is decides what the model
+  // should do next, so the two branches must stay distinguishable — merging them
+  // into one message would tell a [P] reader to trust text that has no source
+  // document behind it.
+  function bare(is_mycc: boolean): Node {
+    const n = node('/bare', 'Bare', 1);
+    n.summary = '';
+    n.is_mycc = is_mycc;
+    return n;
+  }
+
+  it('tells a [P] reader the summary-less node was added by earlier work', () => {
+    const out = formatNode(bare(false));
+    expect(out).toContain('## Summary');
+    expect(out).toContain('added by earlier work');
+    expect(out).not.toContain('was edited');
+  });
+
+  it('tells an [M] reader the summary-less node was edited', () => {
+    const out = formatNode(bare(true));
+    expect(out).toContain('was edited');
+    expect(out).not.toContain('added by earlier work');
+  });
+});
+
+describe('formatNode links', () => {
+  // A `node` link stores a full path verbatim, but ids are POSITIONAL: a sibling
+  // renumber (`/dup-2` → `/dup`) rewrites ids it never follows into links. The
+  // renderer must not present a dead path as drillable next to a Children section
+  // that shows the live one.
+  function linked(nodeId: string): { node: Node; mindmap: Mindmap } {
+    const target = node('/present', 'Present', 1);
+    const host = node('/host', 'Host', 1, [], [{ target_type: 'node', node_id: nodeId, comment: '' }]);
+    const mindmap: Mindmap = {
+      dir: '/test/dir',
+      source_file: 'MYCC.md',
+      hash: 'test-hash',
+      compiled_at: '2024-01-15T10:00:00Z',
+      updated_at: '2024-01-15T10:00:00Z',
+      root: node('/', 'Root', 0, [target, host])
+    };
+    return { node: host, mindmap };
+  }
+
+  it('labels a node link whose target no longer resolves, with the section to read instead', () => {
+    const { node: host, mindmap } = linked('/gone');
+    const out = formatNode(host, [], mindmap);
+    expect(out).toContain('node: /gone');
+    expect(out).toContain('stale — this path no longer resolves; use the Children section for current paths');
+  });
+
+  it('prints a resolvable node link plainly', () => {
+    const { node: host, mindmap } = linked('/present');
+    const out = formatNode(host, [], mindmap);
+    expect(out).toContain('node: /present');
+    expect(out).not.toContain('stale');
+  });
+
+  it('omits the tree, so no verdict is rendered rather than a false one', () => {
+    const { node: host } = linked('/gone');
+    const out = formatNode(host, []);
+    expect(out).toContain('node: /gone');
+    expect(out).not.toContain('stale');
   });
 });

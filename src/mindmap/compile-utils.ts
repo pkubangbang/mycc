@@ -4,7 +4,7 @@
 
 import * as fs from 'fs';
 import type { Node, MarkdownSection, Link, MindmapJSON } from './types.js';
-import { safeNodeId } from '../utils/sanitize.js';
+import { nodeSegment, siblingSegments } from '../utils/sanitize.js';
 import { isPlainOutput } from '../config.js';
 
 /**
@@ -91,26 +91,49 @@ export function parse_markdown(content: string): MarkdownSection[] {
 }
 
 /**
- * Build a node from a markdown section
+ * Build ONE node whose parent is assumed to hold no other child with this title.
+ *
+ * The id comes straight from `nodeSegment` with NO sibling set, so two sections that
+ * normalize alike built through this function share one id. That is why no live path
+ * uses it: `build_children` is the child builder for `compile.ts` and
+ * `diff-mindmap.ts`. Kept for fixtures that build a single node.
  * @param section - The parsed section
  * @param parentId - The parent node's id
  * @param level - The node level
  * @returns The constructed node
  */
 export function build_node(section: MarkdownSection, parentId: string, level: number): Node {
-  // Create safe ID from title using utility function
-  const safeTitle = safeNodeId(section.title);
-  const id = parentId === '/' ? `/${safeTitle}` : `${parentId}/${safeTitle}`;
-  const links = extract_links(section.text);
+  return build_node_at(section, childId(parentId, nodeSegment(section.title)), level);
+}
 
+/**
+ * Build a list of SIBLINGS, each with its own unique segment, under `parentId`.
+ *
+ * The single entry point every compile path uses for a parent's children, so the
+ * sibling rule below cannot be bypassed by a caller that walks sections itself.
+ */
+export function build_children(sections: MarkdownSection[], parentId: string, level: number): Node[] {
+  const segments = siblingSegments(sections.map((s) => s.title));
+  return sections.map((section, i) => build_node_at(section, childId(parentId, segments[i]), level));
+}
+
+/** The id of `segment` under `parentId`. */
+function childId(parentId: string, segment: string): string {
+  return parentId === '/' ? `/${segment}` : `${parentId}/${segment}`;
+}
+
+/** `build_node` for a caller that has already fixed the node's own id. */
+function build_node_at(section: MarkdownSection, id: string, level: number): Node {
   return {
     id,
     text: section.text.trim(),
     title: section.title,
     summary: '', // Will be filled during summarization
     level,
-    children: section.children.map((child) => build_node(child, id, level + 1)),
-    links
+    // Children go through `build_children` so sibling segments stay unique — see
+    // the note there; `nodeSegment` alone is not injective.
+    children: build_children(section.children, id, level + 1),
+    links: extract_links(section.text)
   };
 }
 
@@ -159,25 +182,6 @@ export function extract_links(text: string): Link[] {
 }
 
 /**
- * Get all nodes in bottom-up order (deepest first)
- * @param node - The root node
- * @returns Array of nodes in bottom-up order
- */
-export function get_bottom_up_nodes(node: Node): Node[] {
-  const result: Node[] = [];
-
-  function traverse(n: Node) {
-    for (const child of n.children) {
-      traverse(child);
-    }
-    result.push(n);
-  }
-
-  traverse(node);
-  return result;
-}
-
-/**
  * Count total nodes in tree
  */
 export function count_nodes(node: Node): number {
@@ -216,43 +220,6 @@ export function collect_nodes_bottom_up(node: Node): Node[] {
   }
   traverse(node);
   return result;
-}
-
-/**
- * Merge existing node data (summary, links) into a new node tree
- * Preserves already-computed summaries when resuming
- */
-export function merge_existing_data(newNode: Node, existingNode: Node | null): void {
-  if (!existingNode) return;
-
-  // Copy existing summary if present
-  if (existingNode.summary) {
-    newNode.summary = existingNode.summary;
-  }
-
-  // Merge links (deduplicated)
-  for (const link of existingNode.links || []) {
-    const exists = newNode.links.some(
-      (l) =>
-        l.target_type === link.target_type &&
-        l.comment === link.comment &&
-        ((l.target_type === 'url' && l.url === link.url) ||
-          (l.target_type === 'file' && l.file_path === link.file_path) ||
-          (l.target_type === 'node' && l.node_id === link.node_id) ||
-          (l.target_type === 'term' && l.term_name === link.term_name))
-    );
-    if (!exists) {
-      newNode.links.push(link);
-    }
-  }
-
-  // Recursively merge children by id
-  for (const newChild of newNode.children) {
-    const existingChild = existingNode.children?.find((c) => c.id === newChild.id);
-    if (existingChild) {
-      merge_existing_data(newChild, existingChild);
-    }
-  }
 }
 
 /**

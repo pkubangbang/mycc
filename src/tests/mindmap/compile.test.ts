@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect } from 'vite-plus/test';
-import { parse_markdown, get_bottom_up_nodes } from '../../mindmap/compile.js';
+import { parse_markdown, collect_nodes_bottom_up } from '../../mindmap/compile.js';
 import type { Node } from '../../mindmap/types.js';
 
 describe('parse_markdown', () => {
@@ -222,11 +222,11 @@ Section content`;
 // The three former `describe.skip(...(requires LLM))` blocks are deleted.
 // They ran the real compile model and could never execute in CI, so their
 // assertions (`toHaveLength(64)` on a hash, `toContain` on four titles) were
-// never verified. `get_bottom_up_nodes` is a pure tree walk and is now covered
+// never verified. `collect_nodes_bottom_up` is a pure tree walk and is now covered
 // by the real tests below; the LLM path is covered by the live-provider
 // diagnostics, not the unit suite.
 
-describe('get_bottom_up_nodes', () => {
+describe('collect_nodes_bottom_up', () => {
   /** Build a Node with only the fields the traversal reads. */
   const node = (title: string, children: Node[] = []): Node => ({
     id: `/mindmap/${title.toLowerCase()}`,
@@ -250,12 +250,12 @@ describe('get_bottom_up_nodes', () => {
   const root = node('root', [a, d]);
 
   it('visits every node exactly once, deepest first', () => {
-    const titles = get_bottom_up_nodes(root).map((n) => n.title);
+    const titles = collect_nodes_bottom_up(root).map((n) => n.title);
     expect(titles).toEqual(['C', 'B', 'A', 'D', 'root']);
   });
 
   it('places each child before its parent and the root last', () => {
-    const titles = get_bottom_up_nodes(root).map((n) => n.title);
+    const titles = collect_nodes_bottom_up(root).map((n) => n.title);
     for (const parent of [root, a, b]) {
       for (const child of parent.children) {
         expect(titles.indexOf(child.title)).toBeLessThan(titles.indexOf(parent.title));
@@ -265,6 +265,6 @@ describe('get_bottom_up_nodes', () => {
   });
 
   it('returns a single node for a leaf-only tree', () => {
-    expect(get_bottom_up_nodes(c).map((n) => n.title)).toEqual(['C']);
+    expect(collect_nodes_bottom_up(c).map((n) => n.title)).toEqual(['C']);
   });
 });

@@ -45,11 +45,19 @@ export {
   save_mindmap,
   serialize_mindmap
 } from './load.js';
-export { parse_markdown, get_bottom_up_nodes } from './compile-utils.js';
+export { parse_markdown, collect_nodes_bottom_up } from './compile-utils.js';
 export { compile_mindmap, compile_mindmap_from_content } from './compile.js';
 export { summarizeWithExplorer } from './explorer-agent.js';
 export type { ExplorationResult } from './explorer-agent.js';
-export { patch_mindmap, summarize_node, add_child_node, remove_node, move_node, applyPatchAction } from './patch.js';
+export {
+  patch_mindmap,
+  summarize_node,
+  add_child_node,
+  remove_node,
+  move_node,
+  applyPatchAction,
+  applyTextPatchLocally
+} from './patch.js';
 export { diff_nodes, save_mindmap_atomic } from './diff-mindmap.js';
 export type { DiffResult } from './diff-mindmap.js';
 export {
@@ -59,6 +67,7 @@ export {
   writePatches,
   clearPatches,
   rebuildPatches,
-  validatePatchAction
+  validatePatchAction,
+  canonicalPathOf
 } from './patch-jsonl.js';
 export type { MindmapPatchAction } from './types.js';

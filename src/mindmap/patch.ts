@@ -13,7 +13,7 @@
 import type { Mindmap, Node } from './types.js';
 import type { MindmapPatchAction, Link } from './types.js';
 import { get_node, get_ancestors, get_descendants } from './get-node.js';
-import { safeNodeId } from '../utils/sanitize.js';
+import { mindmapPatcher } from './mindmap-patcher.js';
 import { summarizeWithExplorer } from './explorer-agent.js';
 
 /**
@@ -88,6 +88,35 @@ export async function patch_mindmap(
 }
 
 /**
+ * Apply a TEXT-ONLY patch to a node, exactly as replay will: same fields, same
+ * values, no summary regeneration.
+ *
+ * `/mindmap patch` needs the node's text changed and marked as patched — nothing
+ * else. `patch_mindmap` would instead run the explorer once per descendant, once
+ * for the target and once per ancestor (a level-1 node with 5 children = ~7
+ * provider calls) and then `applyPatchAction` immediately clears the target's
+ * summary, so every one of those summaries is discarded. Replay of an `update`
+ * line sets exactly these four things, so doing it here keeps the live tree
+ * byte-identical to what a reload produces.
+ *
+ * @param mindmap - The mindmap to modify
+ * @param node - The target node (already resolved by the caller)
+ * @param text - The new text content
+ * @returns true if applied, false for the root (an update line cannot address it)
+ */
+export function applyTextPatchLocally(mindmap: Mindmap, node: Node, text: string): boolean {
+  if (!node || node.id === '/' || node.id === '') return false;
+  node.text = text;
+  // Cleared, not regenerated: the log records text only, so a patched node
+  // carries no summary until its patch line leaves the log.
+  node.summary = '';
+  node.is_patch = true;
+  // is_mycc is preserved — an is_mycc node that's patched is still is_mycc
+  mindmap.updated_at = new Date().toISOString();
+  return true;
+}
+
+/**
  * Update just a node's summary (no text change)
  * @param mindmap - The mindmap to modify
  * @param id - The node id to summarize
@@ -130,7 +159,11 @@ export async function add_child_node(
     return null;
   }
 
-  const id = parentId === '/' ? `/${title}` : `${parentId}/${title}`;
+  // The new child's segment comes from the SHARED patcher — the same rule
+  // `findChild` replays — so a raw title (`Code Cleanup`, with its space) cannot
+  // become a path nothing resolves, and a colliding sibling is decorated instead
+  // of sharing the first one's id.
+  const id = mindmapPatcher.idFor(parent, title);
   const workDir = mindmap.dir;
 
   const newNode: Node = {
@@ -140,7 +173,12 @@ export async function add_child_node(
     summary: '',
     level: parent.level + 1,
     children: [],
-    links: []
+    links: [],
+    // A chapter added here exists only in this tree: not compiled from MYCC.md,
+    // and not replayable from the patch log. Both flags must say so, or the node
+    // renders as `[M]` — source-document text — on every read surface.
+    is_mycc: false,
+    is_patch: true
   };
 
   // Generate initial summary
@@ -183,19 +221,22 @@ export async function remove_node(mindmap: Mindmap, id: string): Promise<boolean
     return false;
   }
 
-  // Find and remove the child. Match by normalized id (safeNodeId of the
-  // child's title) — the canonical addressing scheme is the normalized id,
-  // NOT the raw title (see get-node.ts findChild). A bare toLowerCase title
-  // comparison fails for any title with spaces/special chars: path segment
-  // "code-cleanup" never equals raw title "Code Cleanup" lowercased to
-  // "code cleanup", so the delete silently no-ops.
-  const index = parent.children.findIndex((c) => safeNodeId(c.title) === nodeTitle);
+  // Find and remove the child. The segment is resolved against the parent's
+  // siblings with `siblingSegments` — the same rule `findChild` replays — so a
+  // decorated sibling (`dup-2`) is removable instead of silently skipped, and a node
+  // whose title normalizes to '' (which still gets a real segment) is too.
+  const index = mindmapPatcher.indexOf(parent, nodeTitle);
 
   if (index === -1) {
     return false;
   }
 
   parent.children.splice(index, 1);
+  // The siblings LEFT BEHIND shift their position, so their segments shift with
+  // them: a sibling that was `dup-2` becomes `dup` the moment the first `Dup` goes
+  // away. This incremental-compile path is the ONLY way a MYCC.md deletion reaches
+  // the tree, so without this the injected index keeps printing a dead path.
+  renumberChildren(parent);
 
   // Update parent summary
   const workDir = mindmap.dir;
@@ -213,7 +254,9 @@ export async function remove_node(mindmap: Mindmap, id: string): Promise<boolean
  * Move a node to a new parent
  * @param mindmap - The mindmap to modify
  * @param nodeId - The node to move
- * @param newParentId - The new parent's id
+ * @param newParentId - The new parent's id, resolved ONCE at entry: the object it
+ *   yields is what the move is performed against, because a later renumber can shift
+ *   any id string out from under the node it was meant to name
  * @returns The moved node, or null if not found
  */
 export async function move_node(mindmap: Mindmap, nodeId: string, newParentId: string): Promise<Node | null> {
@@ -237,29 +280,55 @@ export async function move_node(mindmap: Mindmap, nodeId: string, newParentId: s
     return null;
   }
 
-  // Remove from old parent. Match by normalized id (safeNodeId of the
-  // child's title), NOT the raw title — the canonical addressing scheme is
-  // the normalized id (see get-node.ts findChild). A bare toLowerCase title
-  // comparison fails for spaced/special-char titles and makes the move a
-  // silent no-op.
+  // Remove from old parent. The segment is resolved against the old parent's
+  // siblings with `siblingSegments` — the same rule `findChild` replays — so a
+  // decorated sibling (`dup-2`) is movable and a title that normalizes to '' is too.
   const nodeTitle = segments[segments.length - 1];
-  const index = oldParent.children.findIndex((c) => safeNodeId(c.title) === nodeTitle);
+  const index = mindmapPatcher.indexOf(oldParent, nodeTitle);
 
   if (index === -1) {
     return null;
   }
 
-  oldParent.children.splice(index, 1);
+  // A node cannot become its own parent or descend into its own subtree. Checked
+  // BEFORE the splice: a refusal must leave the tree untouched, or the caller sees
+  // null (nothing happened) while the subtree has already been detached from
+  // the old parent and is unreachable from the root — total silent memory loss.
+  if (newParent === node || get_descendants(node).includes(newParent)) {
+    return null;
+  }
 
-  // Update node's id and level
-  const newId = newParentId === '/' ? `/${nodeTitle}` : `${newParentId}/${nodeTitle}`;
-  update_node_ids(node, newId, newParent.level + 1);
+  oldParent.children.splice(index, 1);
+  // The siblings LEFT BEHIND shift their position, so their segments shift with
+  // them: a sibling that was `dup-2` becomes `dup` the moment the first `Dup` goes
+  // away. Their ids are printed verbatim by the injected index and by `recall`, so
+  // leaving them stamped with the old decoration hands the agent a dead path every
+  // turn. Re-address the remainder with the same rule `findChild` replays.
+  renumberChildren(oldParent);
+
+  // Update node's id and level against the `newParent` OBJECT resolved above, never
+  // by re-running `get_node(mindmap, newParentId)`: that id is the caller's STRING,
+  // and the splice + renumber just shifted the segments of the siblings it names.
+  // Re-resolving by string therefore re-enters the sibling list by TITLE order, which
+  // picks the wrong node the moment two siblings share a base title (`Dup`/`DUP`/
+  // `DuP`: `/a/dup-2` names `DuP` after renumbering, while the object is `DUP`).
+  // `renumber` updates `newParent.id` in place, so the object always carries the
+  // current path.
+  const newId = mindmapPatcher.idFor(newParent, node.title);
+  // The moved subtree is re-addressed as a whole: every descendant is rebuilt from
+  // the same `siblingSegments` rule `findChild` replays, so a chain the reader can
+  // open travels with it.
+  mindmapPatcher.readdress(node, newId, newParent.level + 1);
 
   // Add to new parent
   newParent.children.push(node);
 
-  // Update summaries
-  await update_summaries_after_move(mindmap, oldParent);
+  // Update summaries. When the node moved within its own parent the two targets are
+  // the same node, so the explorer is asked ONCE: `newParent` wins, since it is the
+  // tree the node now lives in.
+  if (oldParent !== newParent) {
+    await update_summaries_after_move(mindmap, oldParent);
+  }
   await update_summaries_after_move(mindmap, newParent);
 
   mindmap.updated_at = new Date().toISOString();
@@ -268,16 +337,21 @@ export async function move_node(mindmap: Mindmap, nodeId: string, newParentId: s
 }
 
 /**
- * Update node IDs recursively after a move
+ * Re-address a parent's children after one of them was removed or moved away.
+ *
+ * A child's id carries the segment it occupies among its SIBLINGS, and that
+ * segment is positional: `dup-2` exists only because another sibling already owns
+ * `dup`. Removing that sibling slides everyone after it down one place, so the
+ * stored ids of the survivors are now stale. The injected index and `recall` print
+ * the stored id verbatim, so a stale one hands the agent a path nothing resolves.
+ *
+ * The whole subtree is re-addressed, not just the direct child:
+ * `MindmapPatcher.renumber` rebuilds every descendant from the same
+ * `siblingSegments` rule `findChild` replays, so a moved-to-front sibling's own
+ * children follow it.
  */
-function update_node_ids(node: Node, newId: string, newLevel: number): void {
-  node.id = newId;
-  node.level = newLevel;
-
-  for (const child of node.children) {
-    const childId = `${newId}/${child.title}`;
-    update_node_ids(child, childId, newLevel + 1);
-  }
+function renumberChildren(parent: Node): void {
+  mindmapPatcher.renumber(parent);
 }
 
 /**
@@ -311,16 +385,22 @@ export function applyPatchAction(mindmap: Mindmap, action: MindmapPatchAction): 
       if (!parent) return false;
       if (!action.title || !action.text) return false;
 
-      const id = parent.id === '/' ? `/${safeNodeId(action.title)}` : `${parent.id}/${safeNodeId(action.title)}`;
+      // The new child's segment comes from the SHARED patcher: `siblingSegment`
+      // over the parent's existing children. The reader (`findChild`) replays that
+      // rule, so a segment produced any other way names a node nothing can open —
+      // and a second same-titled sibling would collide with the first one's id.
+      const id = mindmapPatcher.idFor(parent, action.title);
 
-      // Idempotency: if a child with this id already exists, skip the push.
-      // loadMindmapWithPatches replays all JSONL patch lines on every load
-      // with no dedup, so a duplicate 'add' line (e.g. from a crash during
-      // rebuildPatches, or a re-run of a patch command) would create a
-      // duplicate node — self-amplifying on the next rebuildPatches until a
-      // manual /mindmap compile. Treating a duplicate add as a no-op makes
-      // replay safe.
-      if (parent.children.some((c) => c.id === id)) return true;
+      // Idempotency: the log is replayed on every load with no dedup, so a
+      // duplicate 'add' line must be a no-op. This guard asks "is this the very line
+      // already applied", so it passes `text`; the archiver's pre-write gate asks a
+      // different question ("does a sibling with this title already exist") and
+      // passes the title alone. The asymmetry is deliberate and cannot make them
+      // disagree about a line both see — see `isDuplicate` in mindmap-patcher.ts.
+      // An id- or base-based answer is wrong in one direction each: `siblingSegment`
+      // renames a collision away (under-kill), a base comparison drops a legitimate
+      // second heading `Dup` / `DUP` (over-kill).
+      if (mindmapPatcher.isDuplicate(parent, action.title, action.text)) return true;
 
       const newNode: Node = {
         id,
@@ -352,7 +432,7 @@ export function applyPatchAction(mindmap: Mindmap, action: MindmapPatchAction): 
       if (!action.text) return false;
 
       node.text = action.text;
-      node.summary = ''; // clear — re-summarized on next compile if is_mycc
+      node.summary = ''; // cleared — the log records text only; a patched node carries no summary until its patch line leaves the log
       node.is_patch = true; // mark as patch-modified
       // is_mycc is preserved — an is_mycc node that's patched is still is_mycc
       mindmap.updated_at = new Date().toISOString();
@@ -371,14 +451,18 @@ export function applyPatchAction(mindmap: Mindmap, action: MindmapPatchAction): 
       const parent = get_node(mindmap, parentPath);
       if (!parent) return false;
 
-      // Match by normalized id (safeNodeId of the child's title), NOT the raw
-      // title — the canonical addressing scheme is the normalized id (see
-      // get-node.ts findChild). A bare toLowerCase title comparison fails for
-      // spaced/special-char titles and makes the delete a silent no-op.
-      const index = parent.children.findIndex((c) => safeNodeId(c.title) === nodeTitle);
+      // Match with the sibling-aware segment list — the same rule `findChild`
+      // replays — so a decorated sibling (`dup-2`) is deletable instead of silently
+      // skipped, and a title that normalizes to '' is too.
+      const index = mindmapPatcher.indexOf(parent, nodeTitle);
       if (index === -1) return false;
 
       parent.children.splice(index, 1);
+      // The siblings LEFT BEHIND shift their position, so their segments shift with
+      // them: a sibling that was `dup-2` becomes `dup` the moment the first `Dup`
+      // goes away. Their ids are printed verbatim by the injected index and by
+      // `recall`, so a stale decoration hands the agent a dead path every turn.
+      renumberChildren(parent);
       mindmap.updated_at = new Date().toISOString();
       return true;
     }

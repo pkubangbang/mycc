@@ -15,6 +15,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { compile_mindmap } from '../../mindmap/compile.js';
+import { get_node } from '../../mindmap/get-node.js';
 import { compute_hash } from '../../mindmap/validate.js';
 import { load_mindmap } from '../../mindmap/load.js';
 import { create_lock, remove_lock } from '../../mindmap/compile-utils.js';
@@ -70,6 +71,24 @@ describe('rotation-based compile_mindmap', () => {
   });
 
   // ─── Hash Persistence ───────────────────────────────────────
+
+  it('gives colliding TOP-LEVEL headings distinct ids (the compile root goes through build_children)', async () => {
+    fs.writeFileSync(mdPath, '# Dup\n\nfirst body\n\n# DUP\n\nsecond body\n');
+
+    const result = await compile_mindmap(mdPath, tempDir, 'mindmap.json');
+
+    // Two headings whose titles normalize to one base are two headings: the second
+    // is addressed by the positional decoration, exactly as `findChild` resolves it.
+    // Composing root children with `build_node` per heading would stamp BOTH `/dup`
+    // — the second node then never opens, and `collectPaths` mistakes it for a
+    // MYCC.md deletion and emits a bogus preserved-add line.
+    expect(result.root.children.map((c) => c.id)).toEqual(['/dup', '/dup-2']);
+    // Title collision is an addressing problem, not a rename.
+    expect(result.root.children.map((c) => c.title)).toEqual(['Dup', 'DUP']);
+    // The contract that matters: each path resolves to its OWN text.
+    expect(get_node(result, '/dup')!.text).toContain('first body');
+    expect(get_node(result, '/dup-2')!.text).toContain('second body');
+  });
 
   it('should persist the correct hash to disk after rotation compile', async () => {
     const mdContent = `# Overview

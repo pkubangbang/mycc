@@ -1,8 +1,8 @@
 /**
  * diff-mindmap.ts - Incremental mindmap compilation via diff
  *
- * Compares old and new node trees to find changes, then re-summarizes
- * only the nodes that need updating using bottom-up traversal.
+ * Compares old and new node trees to find changed nodes and re-summarizes only
+ * those (bottom-up traversal).
  */
 
 import * as fs from 'fs';
@@ -11,7 +11,7 @@ import type { Node, MindmapJSON } from './types.js';
 import { compute_hash } from './validate.js';
 import {
   parse_markdown,
-  build_node,
+  build_children,
   extract_links,
   collect_nodes_bottom_up,
   ProgressTracker,
@@ -20,6 +20,7 @@ import {
 } from './compile-utils.js';
 import { get_node, get_ancestors } from './get-node.js';
 import { remove_node } from './patch.js';
+import { mindmapPatcher } from './mindmap-patcher.js';
 import { summarizeWithExplorer } from './explorer-agent.js';
 import { atomicWrite } from '../utils/atomic-write.js';
 
@@ -85,7 +86,12 @@ export function diff_nodes(oldRoot: Node, newRoot: Node): DiffResult {
 }
 
 /**
- * Insert a node into the tree at its parent
+ * Insert a node into the tree at its parent.
+ *
+ * DEPRECATED path (`incremental_compile` has no production caller). Its parent is
+ * resolved from `node.id`, which was compiled for the NEW tree while the removal pass
+ * has already renumbered the OLD one's survivors — reviving it means resolving the
+ * parent the same way the removal loop does, per iteration, not from a stored string.
  * @param mindmap - The mindmap to modify
  * @param node - The node to insert
  * @returns true if inserted successfully
@@ -100,8 +106,14 @@ function insert_node(mindmap: MindmapJSON, node: Node): boolean {
     return false;
   }
 
-  // Prevent duplicate insertion — if node already exists under parent, skip
-  const exists = parent.children.some((c) => c.id === node.id);
+  // Prevent duplicate insertion — decided by the SAME rule every other add site asks
+  // (`MindmapPatcher.isDuplicate`: title, narrowed to title + text here because the
+  // incoming node is a specific line). A raw id comparison is wrong once ids are
+  // positional: `incremental_compile` may delete `/p/dup` first, the renumber slides
+  // `DUP` from `/p/dup-2` onto `/p/dup`, and a new node whose precomputed id is also
+  // `/p/dup` then looks like a duplicate although it is a DIFFERENT node — the
+  // section silently never enters the tree.
+  const exists = mindmapPatcher.isDuplicate(parent, node.title, node.text);
   if (exists) {
     return true;
   }
@@ -120,9 +132,51 @@ function build_root_node(sections: ReturnType<typeof parse_markdown>, preamble: 
     title: fileName,
     summary: '',
     level: 0,
-    children: sections.map((s) => build_node(s, '/', 1)),
+    children: build_children(sections, '/', 1),
     links: extract_links(preamble)
   };
+}
+
+/**
+ * The parent that currently holds a child titled `title` under the ancestry
+ * `parentPath`, or null.
+ *
+ * Removal order is computed before any delete runs, and every delete renumbers the
+ * survivors — so a parent PATH captured up front can name a different node by the
+ * time its turn comes. The PATH still decides WHICH parent (two chapters may
+ * legitimately both hold a child titled `Notes`); only its stored segments are
+ * rebuilt here, so the lookup never crosses into an unrelated branch.
+ */
+function findParentOfTitle(parentPath: string, title: string, root: Node): Node | null {
+  // Only the PATH decides which branch to search: two chapters may legitimately
+  // both hold a child titled `Notes`, so a title-only walk would delete the wrong
+  // one. The stored segments may be stale after a renumber, so they are matched by
+  // title at each level rather than by literal id.
+  const segments = parentPath.split('/').filter((s) => s.length > 0);
+  return findParentUnder(segments, title, root);
+}
+
+/**
+ * Walk `segments` from the root, matching each level by TITLE, and return the node
+ * that holds a child titled `title` at the end of that ancestry.
+ *
+ * Level matching is by title, not by stored id: a renumber may have changed a
+ * segment between the moment the removal list was built and this lookup. The
+ * ancestry itself is never abandoned — that is what keeps a `Notes` under `/alpha`
+ * from being found when the deletion names the `Notes` under `/beta`.
+ */
+function findParentUnder(segments: string[], title: string, root: Node): Node | null {
+  let current = root;
+  for (const segment of segments) {
+    // Resolved through the SAME sibling rule `findChild` replays: a stored path may
+    // carry the positional decoration (`dup-2`), which `nodeSegment` alone can never
+    // reproduce. Matching by bare `nodeSegment` would fail exactly in the case this
+    // fallback exists for — after a renumber — silently skipping the removal.
+    const index = mindmapPatcher.indexOf(current, segment);
+    if (index === -1) return null;
+    current = current.children[index];
+  }
+  return current.children.some((c) => c.title === title) ? current : null;
 }
 
 /**
@@ -168,8 +222,38 @@ export async function incremental_compile(
   const diff = diff_nodes(existingMindmap.root, newRoot);
 
   // 3. Handle removals
-  for (const id of diff.removed) {
-    await remove_node(existingMindmap, id);
+  //
+  // Removals are applied by (parent, title), re-resolved before EACH delete, not by
+  // the ids computed before any of them ran: `remove_node` renumbers the survivors,
+  // so deleting the first `Dup` slides a sibling `DUP` from `dup-2` to `dup` and the
+  // second stored id no longer resolves — the node would silently survive a deletion
+  // the source document already made. Deepest-first keeps a parent alive until its
+  // last child is gone.
+  const removals = Array.from(diff.removed)
+    .map((id) => {
+      const segments = id.split('/').filter((s) => s.length > 0);
+      if (segments.length === 0) return null;
+      const node = get_node(existingMindmap, id);
+      const parentPath = segments.length <= 1 ? '/' : `/${segments.slice(0, -1).join('/')}`;
+      return { parentPath, title: node?.title ?? null, depth: segments.length };
+    })
+    .filter((r): r is { parentPath: string; title: string; depth: number } => !!r && r.title !== null)
+    .sort((a, b) => b.depth - a.depth);
+
+  for (const removal of removals) {
+    // The parent is re-resolved every iteration, by PATH — the path is what
+    // identifies WHICH parent, and two chapters may legitimately both hold a child
+    // titled `Notes`. A title walk alone would pick the first match and delete the
+    // wrong chapter. When the path no longer resolves (a previous deletion
+    // renumbered the survivors), the parent is found by walking for the node the
+    // title belongs to under the SAME ancestry, never by title alone.
+    const parent =
+      get_node(existingMindmap, removal.parentPath) ??
+      findParentOfTitle(removal.parentPath, removal.title, existingMindmap.root);
+    if (!parent) continue;
+    const index = parent.children.findIndex((c) => c.title === removal.title);
+    if (index === -1) continue;
+    await remove_node(existingMindmap, parent.children[index].id);
   }
 
   // 4. Handle additions

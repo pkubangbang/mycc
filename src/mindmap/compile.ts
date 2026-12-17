@@ -17,7 +17,7 @@ import { compute_file_hash } from './validate.js';
 import { atomicWrite } from '../utils/atomic-write.js';
 import {
   parse_markdown,
-  build_node,
+  build_children,
   extract_links,
   count_nodes,
   count_incomplete_nodes,
@@ -36,7 +36,7 @@ import {
 import { summarizeWithExplorer } from './explorer-agent.js';
 
 // Re-export for backward compatibility (tests import directly from compile.js)
-export { parse_markdown, get_bottom_up_nodes } from './compile-utils.js';
+export { parse_markdown, collect_nodes_bottom_up } from './compile-utils.js';
 
 /** Maximum concurrent LLM calls (Ollama has limited concurrency handling) */
 const MAX_CONCURRENT_NODES = 3;
@@ -386,7 +386,7 @@ export async function compile_mindmap(
     title: fileName,
     summary: '',
     level: 0,
-    children: sections.map((s) => build_node(s, '/', 1)),
+    children: build_children(sections, '/', 1),
     links: extract_links(preamble)
   };
 
@@ -507,7 +507,7 @@ export async function compile_mindmap_from_content(
     title: fileName,
     summary: '',
     level: 0,
-    children: sections.map((s) => build_node(s, '/', 1)),
+    children: build_children(sections, '/', 1),
     links: extract_links(preamble)
   };
 

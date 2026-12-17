@@ -7,7 +7,7 @@
  *
  * Key properties:
  * - Append-only during a session (one line per patch action)
- * - Fully rewritten during `/mindmap compile` patch rebuild (BFS dedup)
+ * - Fully rewritten during `/mindmap compile` patch rebuild (BFS, one line per surviving node)
  * - Hash-gated: each action records the mindmap.json hash it was created
  *   against; only hash-matching actions are replayed
  *
@@ -18,6 +18,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { MindmapPatchAction, Node } from './types.js';
 import { fileLineSink, type LineSink } from '../loop/triologue/transcript.js';
+import { siblingSegments } from '../utils/sanitize.js';
+import { segmentOf } from './get-node.js';
 
 /**
  * Validate a patch action's structural integrity before it enters the jsonl.
@@ -179,7 +181,10 @@ export function writePatches(actions: MindmapPatchAction[], patchPath: string): 
 
 /**
  * Clear the patch JSONL file (write empty content).
- * Used after a successful compile when patches are baked into mindmap.json.
+ *
+ * No production caller: nothing is ever baked into `mindmap.json`. A compile
+ * PRESERVES patched text by re-emitting an `update` line (`rebuildPatches`), and the
+ * reload replays it — which clears the node's summary again.
  *
  * @param patchPath - Path to the JSONL file
  */
@@ -213,7 +218,12 @@ export function clearPatches(patchPath: string): void {
 export function rebuildPatches(mergedTree: Node, baseTree: Node, mindmapHash: string): MindmapPatchAction[] {
   const actions: MindmapPatchAction[] = [];
   const now = new Date().toISOString();
-  const queue: Node[] = [mergedTree];
+
+  // The BFS carries each node's CANONICAL path, derived from the TITLE CHAIN on the
+  // way down. Resolving it from `node.id` after the fact cannot work for a drifted
+  // node — the id's own segments are the vocabulary the resolver already failed on
+  // — so the path is built where the titles are: parent path + `siblingSegments(...)[i]`.
+  const queue: Array<{ node: Node; path: string }> = [{ node: mergedTree, path: '/' }];
 
   // Collect fresh-base paths once, for the deleted-node check.
   // A node in the old merged tree that is is_mycc=true but NOT in the fresh
@@ -222,13 +232,28 @@ export function rebuildPatches(mergedTree: Node, baseTree: Node, mindmapHash: st
 
   // BFS traversal of the merged tree
   while (queue.length > 0) {
-    const node = queue.shift()!;
-    queue.push(...node.children);
+    const { node, path } = queue.shift()!;
+    // Segments come from `siblingSegments` — the SAME rule `findChild`,
+    // `canonicalPathOf` and `get_node` use — so two siblings that normalize alike
+    // get DIFFERENT paths (`dup`, `dup-2`). Composing them from `nodeSegment` alone
+    // would emit two children under one path, and the `update` line would then be
+    // replayed onto the first sibling while the live tree edited the second.
+    const childSegments = siblingSegments(node.children.map((c) => c.title));
+    for (const [i, child] of node.children.entries()) {
+      const segment = childSegments[i];
+      queue.push({ node: child, path: path === '/' ? `/${segment}` : `${path}/${segment}` });
+    }
+    // The root has no line to emit; every other node is handled below.
+    if (node === mergedTree) continue;
+    const pathSegments = path.split('/').filter((s) => s.length > 0);
+    // The leaf segment, carried from the same walk replay reproduces, so it is the
+    // form a membership Set must be keyed by.
+    const canonical = pathSegments.length === 0 ? '/' : `/${pathSegments.join('/')}`;
+    const parentPath = pathSegments.length <= 1 ? '/' : `/${pathSegments.slice(0, -1).join('/')}`;
 
     if (!node.is_mycc) {
-      // Patch-added node → emit 'add' action
-      const segments = node.id.split('/').filter((s) => s.length > 0);
-      const parentPath = segments.length > 0 ? `/${segments.slice(0, -1).join('/')}` : '/';
+      // Patch-added node → emit 'add' action under its canonical parent.
+      if (pathSegments.length === 0) continue;
       actions.push({
         action: 'add',
         path: parentPath,
@@ -238,16 +263,14 @@ export function rebuildPatches(mergedTree: Node, baseTree: Node, mindmapHash: st
         reason: 'Rebuilt from in-memory state',
         mindmap_hash: mindmapHash
       });
-    } else if (!basePaths.has(node.id)) {
+    } else if (!basePaths.has(canonical)) {
       // MYCC.md-deleted node (was is_mycc, now absent from fresh base) →
       // PRESERVE as an 'add' patch. On replay it becomes is_mycc=false,
       // so the content survives even though MYCC.md no longer has it.
       // Skip root: root always exists and cannot be added/deleted.
-      if (node.id === '/' || node.id === '') {
+      if (pathSegments.length === 0) {
         // root is always present — no action
       } else {
-        const segments = node.id.split('/').filter((s) => s.length > 0);
-        const parentPath = segments.length > 0 ? `/${segments.slice(0, -1).join('/')}` : '/';
         actions.push({
           action: 'add',
           path: parentPath,
@@ -259,10 +282,12 @@ export function rebuildPatches(mergedTree: Node, baseTree: Node, mindmapHash: st
         });
       }
     } else if (node.is_patch) {
-      // MYCC.md node modified by patch → emit 'update' to preserve patched text
+      // MYCC.md node modified by patch → emit 'update' to preserve patched text,
+      // addressed by the SAME canonical path the membership test just used.
+      if (pathSegments.length === 0) continue;
       actions.push({
         action: 'update',
-        path: node.id,
+        path: canonical,
         text: node.text,
         timestamp: now,
         reason: 'Rebuilt from in-memory state',
@@ -276,16 +301,84 @@ export function rebuildPatches(mergedTree: Node, baseTree: Node, mindmapHash: st
 }
 
 /**
- * Collect all node IDs in a tree into a Set (for fast membership lookup)
+ * A node's CANONICAL path: the chain of segments the node it actually IS occupies,
+ * rebuilt with the same rule `findChild` (get-node.ts) resolves with — `nodeSegment`
+ * is the BASE of each segment, and siblings sharing a base are decorated `-2`, `-3`,
+ * … by `siblingSegments`.
+ *
+ * `node.id` is NOT that vocabulary. An id compiled under an older normalization —
+ * or hand-edited — resolves to nothing, and a log line carrying it is silently
+ * skipped on the next load. The chain is therefore rebuilt from RESOLVED children
+ * only: the caller passes the node itself, so every ancestor below `root` is found
+ * by its own title. Nothing is copied from the id's unresolved segments — a middle
+ * segment that no longer resolves has no title to normalize, and keeping it
+ * verbatim would write a path that `rebuildPatches` (which carries title-derived
+ * paths) never produces and that replay can never read back.
+ *
+ * Returns `'/'` for the root id and for `''` (the root is not updatable), and `null`
+ * in the two cases where no honest path exists: an ANCESTOR segment that no longer
+ * resolves (the id does not chain back to `root`), or a `node` that is not a child of
+ * the resolved parent (`segmentOf` → `undefined`), which is the leaf's only source.
+ * Every title has a segment, so no title alone can make this return null.
+ */
+export function canonicalPathOf(root: Node, id: string, node: Node): string | null {
+  if (id === '/' || id === '') return '/';
+  const segments = id.split('/').filter((s) => s.length > 0);
+  const chain: string[] = [];
+  // The LEAF is addressed by the node's POSITION under its parent, not by the stored
+  // id's last segment: sibling decoration is positional (`dup`, `dup-2`), so a stored
+  // id can be stale after a move or a sibling's removal while the node itself is
+  // still exactly the one the caller resolved. `segmentOf` reads that position.
+  let current: Node = root;
+  for (const segment of segments.slice(0, -1)) {
+    const siblings = siblingSegments(current.children.map((c) => c.title));
+    const index = siblings.indexOf(segment);
+    if (index === -1) return null;
+    current = current.children[index];
+    chain.push(segment);
+  }
+  // The LEAF is addressed by the node's POSITION under its parent — required, never
+  // guessed. Deciding the leaf from the id's last segment alone would silently
+  // substitute a DIFFERENT node whenever the parent has one child and the segment
+  // no longer exists (`/alpha/deleted` → `/alpha/beta`); an id that names nothing
+  // must answer `null` instead.
+  const leaf = segmentOf(current, node);
+  if (leaf === undefined) return null;
+  chain.push(leaf);
+  return `/${chain.join('/')}`;
+}
+
+/**
+ * Collect every node's CANONICAL path into a Set (for fast membership lookup).
+ *
+ * Canonical, not `node.id`: replay resolves each segment by walking a parent's
+ * children with `siblingSegments` (get-node.ts `findChild`), so an id that drifted
+ * from its title chain can never be resolved again. Comparing a drifted `node.id`
+ * against this set would report a node that MYCC.md still contains as DELETED — and
+ * the 'add' emitted for it flips its provenance from [M] to [P] on the next replay.
+ * Both sides of the comparison therefore speak the resolver's own vocabulary — and
+ * they speak it through the SAME function, so an empty segment can never be kept on
+ * one side and dropped on the other.
  */
 function collectPaths(node: Node): Set<string> {
   const paths = new Set<string>();
-  function walk(n: Node) {
-    paths.add(n.id);
-    for (const child of n.children) {
-      walk(child);
+  // The path is CARRIED down the walk, exactly as `rebuildPatches` carries it: a
+  // child's canonical path is `parent path + siblingSegments(...)[i]` — the same
+  // decoration `findChild` applies, so two same-titled siblings never share a path
+  // here either. Keying the base set by an undecorated path would report a sibling
+  // that MYCC.md still contains as deleted (flipping its provenance), or hide a real
+  // deletion behind the sibling that owns the undecorated segment.
+  function walk(n: Node, path: string) {
+    paths.add(path);
+    const segments = siblingSegments(n.children.map((c) => c.title));
+    for (const [i, child] of n.children.entries()) {
+      walk(child, path === '/' ? `/${segments[i]}` : `${path}/${segments[i]}`);
     }
   }
-  walk(node);
+  paths.add('/');
+  const topSegments = siblingSegments(node.children.map((c) => c.title));
+  for (const [i, child] of node.children.entries()) {
+    walk(child, `/${topSegments[i]}`);
+  }
   return paths;
 }

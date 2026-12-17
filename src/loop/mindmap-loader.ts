@@ -40,8 +40,24 @@ function countNodes(node: Node): number {
  * Patches are hash-gated: only those whose mindmap_hash matches the loaded
  * mindmap.json hash are applied (others are skipped — created against an older
  * version). See docs/mindmap/mindmap-redesign.md Part 3.
+ *
+ * EXPORTED because it is the ONLY correct way to read the memory: a reader that
+ * calls load_mindmap() alone sees the compiled tree without the maintainer's
+ * [P] nodes. The lead, the teammate populator and `recall` all come through here.
  */
-function loadMindmapWithPatches(mindmapPath: string, workDir: string): Mindmap {
+export type MindmapLog = (msg: string) => void;
+
+/** The lead-side sink: a CLI process owns its stdout. A child must use `verbose`. */
+export const consoleMindmapLog: MindmapLog = (msg) => console.log(msg);
+
+/**
+ * The log sink is REQUIRED, deliberately: a default of `console.log` is exactly
+ * what made an earlier round's missed sink silent. A child process's stdout is a
+ * pipe its parent never drains, so a forgotten sink there would fill the pipe and
+ * block the very rebuild that called this loader. Forcing every caller to choose
+ * makes that a compile error instead.
+ */
+export function loadMindmapWithPatches(mindmapPath: string, workDir: string, log: MindmapLog): Mindmap {
   const mindmap = load_mindmap(mindmapPath);
 
   // Replay patches from jsonl (hash-gated)
@@ -63,7 +79,7 @@ function loadMindmapWithPatches(mindmapPath: string, workDir: string): Mindmap {
       }
     }
     if (applied > 0 || skipped > 0) {
-      console.log(chalk.gray(`[mindmap] Replayed ${applied} patches (${skipped} skipped)`));
+      log(chalk.gray(`[mindmap] Replayed ${applied} patches (${skipped} skipped)`));
     }
   }
 
@@ -88,7 +104,7 @@ export function loadProjectMindmap(workDir: string, core: CoreModule): boolean {
   }
 
   try {
-    const mindmap = loadMindmapWithPatches(mindmapPath, workDir);
+    const mindmap = loadMindmapWithPatches(mindmapPath, workDir, consoleMindmapLog);
 
     // Validate against MYCC.md (existing hash-check logic preserved)
     const claudeMdPath = path.join(workDir, 'MYCC.md');

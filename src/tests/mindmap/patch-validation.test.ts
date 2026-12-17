@@ -323,6 +323,9 @@ describe('applyPatchAction add is idempotent (replay-safe dedup)', () => {
 
     const parent = get_node(mindmap, '/mycc.md')!;
     const matches = parent.children.filter((c) => c.id === '/mycc.md/dup-node');
+    // Count by TITLE, not by id: a broken guard pushes the second node at the
+    // decorated id (`/mycc.md/dup-node-2`), which an id filter never sees.
+    expect(parent.children.filter((c) => c.title === 'Dup Node')).toHaveLength(1);
     expect(matches).toHaveLength(1); // exactly one, not two
   });
 
@@ -343,6 +346,8 @@ describe('applyPatchAction add is idempotent (replay-safe dedup)', () => {
     const parent = get_node(mindmap, '/mycc.md')!;
     const matches = parent.children.filter((c) => c.id === '/mycc.md/replay-node');
     expect(matches).toHaveLength(1);
+    // Five replays of one line leave ONE 'Replay Node', whatever id it wears.
+    expect(parent.children.filter((c) => c.title === 'Replay Node')).toHaveLength(1);
   });
 });
 

@@ -210,6 +210,15 @@ export interface Tool {
 export type ToolScope = 'main' | 'child';
 
 /**
+ * The scope the lead's own loop runs in. `AgentStateMachine` and
+ * `getToolsForScope(LEAD_SCOPE)` must agree: when the tool list sent to the
+ * provider and the scope the loop reports drift apart, the maintainer's fork
+ * asks for a different schema set than the main request cached and silently
+ * loses the prompt-cache hit. One constant so they cannot drift.
+ */
+export const LEAD_SCOPE: ToolScope = 'main';
+
+/**
  * Result from cached image reading via readPictureCached.
  * Contains accumulated [focus, description] pairs and a cache token (M).
  * The cache token encodes the current state of the cache entry (which focuses

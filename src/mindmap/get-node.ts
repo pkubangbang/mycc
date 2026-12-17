@@ -4,22 +4,29 @@
  */
 
 import type { Mindmap, Node, GetNodeResult } from './types.js';
-import { safeNodeId } from '../utils/sanitize.js';
+import { siblingSegments } from '../utils/sanitize.js';
 
 /**
  * Resolve a path segment to a child node.
  *
- * Node ids are built from `safeNodeId(title)` during compile (compile-utils.ts)
- * and patch replay (patch.ts `add` branch), so the canonical addressing scheme
- * is the normalized id, NOT the raw title. Matching against the raw title
- * breaks when a title contains spaces or special chars (e.g. "Code Cleanup"
- * → id "code-cleanup"): a path segment "code-cleanup" would never equal
- * "Code Cleanup". This helper normalizes each child's title the same way ids
- * are constructed and compares against the segment, keeping traversal
- * consistent with id construction.
+ * A parent's children occupy segments produced by `siblingSegments` — `nodeSegment`
+ * of each title, decorated with `-2`, `-3`, … when two titles normalize to the same
+ * base (`Dup` / `DUP` → `dup`, `dup-2`). The lookup replays exactly that walk over
+ * the parent's children in order, so every id the compile or patch replay builds is
+ * one this reader can open. Using `nodeSegment` alone here would make every
+ * DISAMBIGUATED sibling unreachable — the very nodes the decoration exists for.
  */
 function findChild(parent: Node, segment: string): Node | undefined {
-  return parent.children.find((c) => safeNodeId(c.title) === segment);
+  const segments = siblingSegments(parent.children.map((c) => c.title));
+  const index = segments.indexOf(segment);
+  return index === -1 ? undefined : parent.children[index];
+}
+
+/** The segment a child of `parent` is addressed by (the writer's own view). */
+export function segmentOf(parent: Node, child: Node): string | undefined {
+  const index = parent.children.indexOf(child);
+  if (index === -1) return undefined;
+  return siblingSegments(parent.children.map((c) => c.title))[index];
 }
 
 /**
@@ -41,7 +48,7 @@ export function get_node(mindmap: Mindmap, id: string): Node | null {
   let current: Node = mindmap.root;
 
   for (const segment of segments) {
-    // Match by normalized id (safeNodeId of the child's title)
+    // Match by the segment authority (nodeSegment of the child's title)
     const child = findChild(current, segment);
 
     if (!child) {
