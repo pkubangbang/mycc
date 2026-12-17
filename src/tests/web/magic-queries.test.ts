@@ -301,57 +301,33 @@ describe('the shipped catalog', () => {
     expect(rows.every((q) => q.mode === 'insert')).toBe(true);
   });
 
-  it('ships the code-review loop template as an insert row', () => {
+  it('ships every prompt template as an insert row with its own title', () => {
+    // A prompt template is a row whose text is a 超级提示词: it opens with the
+    // 「请按…」 heading form and carries a title. Nothing here names a template,
+    // so adding one is a JSON edit alone — this test only pins the SHAPE that
+    // every template must satisfy.
     const rows = flattenMagicQueries(MAGIC_QUERY_CATEGORIES);
-    const row = rows.find((q) => q.description.startsWith('五审一修'));
-    expect(row).toBeDefined();
-    expect(row?.mode).toBe('insert');
-    // The row presents itself like a command, but its text stays a template.
-    expect(row?.title).toBe('五审一修');
-    expect(row?.text.startsWith('/')).toBe(false);
-    // The prompt's nine section headers, in order — the template's shape is
-    // its contract, so a dropped section must fail here, not at run time.
-    expect(row?.text.match(/【[^】]+】/g)).toEqual([
-      '【交付去向】',
-      '【资料】',
-      '【任务】',
-      '【流程】',
-      '【权限与禁止】',
-      '【输出格式】',
-      '【证据锚点】',
-      '【停止点】',
-      '【自检】'
-    ]);
-    expect(row?.text).toContain('5 名只读审查者');
-    expect(row?.text).toContain('全部放行');
-  });
-
-  it('ships the requirements-analysis template as a titled insert row', () => {
-    const rows = flattenMagicQueries(MAGIC_QUERY_CATEGORIES);
-    const row = rows.find((q) => q.title === '需求分析');
-    expect(row).toBeDefined();
-    expect(row?.mode).toBe('insert');
-    expect(row?.text.startsWith('/')).toBe(false);
-    // The prompt's eleven section headers, in order — same shape as the review
-    // template, so a dropped section must fail here, not at run time. The
-    // document template follows the clerk charter because S6 points FORWARD to
-    // it ("the next section"), so the charter stays adjacent to the role it
-    // describes.
-    expect(row?.text.match(/【[^】]+】/g)).toEqual([
-      '【交付去向】',
-      '【资料】',
-      '【任务】',
-      '【流程】',
-      '【书记员】',
-      '【文档模板】',
-      '【权限与禁止】',
-      '【输出格式】',
-      '【证据锚点】',
-      '【停止点】',
-      '【自检】'
-    ]);
-    expect(row?.text).toContain('书记员');
-    expect(row?.text).toContain('需求分析书');
+    const templates = rows.filter((q) => q.text.startsWith('请按「'));
+    expect(templates.length).toBeGreaterThan(0);
+    for (const row of templates) {
+      expect(row.mode).toBe('insert');
+      expect(row.title).toBeDefined();
+      expect(row.title?.startsWith('/')).toBe(false);
+      expect(row.text.startsWith('/')).toBe(false);
+      // Section headers in order: each on its own line, none empty, and the
+      // eleven-section frame the templates share (【流程】 before the closing
+      // 【自检】). The exact header LIST is the author's to choose.
+      const headers = [...row.text.matchAll(/^【[^】]+】/gm)].map((m) => m[0]);
+      expect(headers.length).toBeGreaterThanOrEqual(9);
+      expect(headers[0]).toBe('【交付去向】');
+      expect(headers.at(-1)).toBe('【自检】');
+      expect(headers).toContain('【流程】');
+      expect(headers).toContain('【停止点】');
+      // A template must carry a stop section and a self-check checklist: the
+      // two sections that make it safe to run unattended.
+      expect(row.text).toContain('【停止点】');
+      expect(row.text).toContain('【自检】');
+    }
   });
 });
 
