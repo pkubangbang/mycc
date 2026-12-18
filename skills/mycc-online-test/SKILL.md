@@ -270,6 +270,25 @@ assertion is the regression test — the unit suite cannot import `main.ts`.
 Grace on reconnect already exists (`ASK_CARD_ABORT_GRACE_MS` = 2000), so a quick
 refresh must NOT abandon the pending card; if it does, that is a defect.
 
+## Recipe 5 — Child-process worker: dead-endpoint driver (assets/)
+
+For changes inside a teammate child process (`src/context/teammate-worker.ts`),
+unit tests cannot drive the IPC-spawned loop. Use the bundled driver
+`assets/teammate-dead-endpoint-driver.ts`: it spawns the worker exactly like
+`TeamManager.createTeammate` (IPC `spawn`) but with `OLLAMA_HOST` pointed at a
+closed port, so every LLM call throws a transient `fetch failed`:
+
+```
+pnpm exec tsx skills/mycc-online-test/assets/teammate-dead-endpoint-driver.ts
+```
+
+Then read the triologue it prints (`.mycc/livetest/triologue-livetest-*.jsonl`).
+Post-fix expectation for the heartbeat circuit breaker: transient errors log
+`[SYSTEM] Transient network error (N in a row)…` with backoff 1s→2s→4s→…→10s
+capped, the worker stays `working`, and NO idle WARNING ever appears. Pre-fix
+behavior was idle after 3 consecutive failures. Fatal (non-transient) errors
+must still trip the 3-strike idle — that path is the control case.
+
 ## Traps checklist
 
 - `--auto` → questions settle at intake; no card. Use a non-auto instance.

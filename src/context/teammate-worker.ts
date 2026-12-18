@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { ChildContext, silentLoader } from './child-context.js';
-import { retryChat, MODEL } from '../engine/chat-provider.js';
+import { retryChat, MODEL, isTransientError } from '../engine/chat-provider.js';
 import { StreamAbortedError } from '../engine/chat-provider.js';
 import type { AgentContext } from '../types.js';
 import type { ToolCall } from '../types.js';
@@ -338,6 +338,11 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
   let consecutiveFailures = 0;
   const MAX_CONSECUTIVE_FAILURES = 3;
   const MAX_LOOP_BACKOFF_MS = 10_000;
+  // Transient (network) errors get their own streak: they self-heal when the
+  // endpoint/network recovers, so they retry FOREVER with capped backoff and
+  // never trip the idle circuit breaker. Only fatal errors (auth/model/config)
+  // count toward MAX_CONSECUTIVE_FAILURES.
+  let networkStreak = 0;
 
   // === Empty-turn guard ===
   // An assistant turn with NEITHER content NOR tool calls is not "task done" —
@@ -553,8 +558,9 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
       }
       watchdog.clearTimeout();
 
-      // LLM turn succeeded — reset the loop-level failure counter.
+      // LLM turn succeeded — reset the loop-level failure counters.
       consecutiveFailures = 0;
+      networkStreak = 0;
 
       const assistantMessage = response.message;
       const reasoningContent = (assistantMessage as unknown as Record<string, unknown>).reasoning_content as
@@ -851,6 +857,34 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
       // retry, so the note must say that rather than promise an automatic
       // retry it cannot perform — a claim the idle-transition note later
       // contradicts but never retracts.
+      // Transient network errors (ECONNRESET, wsarecv, fetch failed, 5xx,
+      // timeouts, ...) self-heal when the endpoint or NIC recovers, so they
+      // must NEVER idle the worker — an idle teammate only wakes on new mail,
+      // which killed the heartbeat during a 2:30 AM network-card reset. Retry
+      // forever with the same capped exponential backoff, tracked on a
+      // separate streak that does not count toward the fatal-error breaker.
+      if (isTransientError(err)) {
+        networkStreak++;
+        const backoffMs = Math.min(1000 * Math.pow(2, networkStreak - 1), MAX_LOOP_BACKOFF_MS);
+        triologue.note(
+          'SYSTEM',
+          `Transient network error (${networkStreak} in a row): ${errorMsg}. ` +
+            `Retrying in ${Math.round(backoffMs / 1000)}s — network errors never idle this worker; ` +
+            `re-orient on your open todos when the endpoint recovers.`
+        );
+        // Throttled best-effort notice so a long outage is visible to the lead
+        // without spamming the mailbox every turn.
+        if (networkStreak === 1 || networkStreak % 10 === 0) {
+          notifyLeadInBestEffort(
+            `NOTICE: ${teammateName} network outage`,
+            `Teammate "${teammateName}" has hit ${networkStreak} consecutive transient network errors ` +
+              `and keeps retrying with backoff (network errors never idle). Last error: ${errorMsg}`
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        continue;
+      }
+
       const orientation = ctx.todo.hasOpenTodo()
         ? 'Re-orient on your open todos to decide the next step.'
         : 'There are no open todos, so there is nothing to re-orient on.';
