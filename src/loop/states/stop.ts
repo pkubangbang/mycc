@@ -30,6 +30,7 @@ import { loader } from '../../context/shared/loader.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { checkPreventStop } from './stop-prevent-stop.js';
 import { nameChapterIfDeclared } from './stop-conclusion.js';
+import { reconcileTodoPriority } from './stop-priority.js';
 
 /**
  * STOP reads the environment and the CHAT DATA (the pass's final assistant
@@ -210,6 +211,13 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     // it must land BEFORE the letterbox prints the (re-seated) tail message.
     // Path a (not a chapter end, evaluator failure, no title) is a no-op.
     await nameChapterIfDeclared(env, chat.assistantContent);
+
+    // TODO-LIST AUDIT RUNS NEXT: a reply closing with `#requestPriority` gets
+    // one forkChat that recreates the todo list only when it is deficient
+    // (replace:true + items rebuilds; replace:true + [] clears). Pure side
+    // effect — never holds the turn, and the todo_update brief it emits
+    // updates the WebUI TodoCard through the existing message pipeline.
+    await reconcileTodoPriority(env, chat.assistantContent);
 
     presentResult(triologue);
 
