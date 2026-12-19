@@ -90,8 +90,8 @@ export class FilesyncManager {
   /**
    * Re-assert the pinned reminder of EVERY currently bound share.
    *
-   * A `ctx.todo.clear()` (a /clear, the todo editor, the #requestPriority
-   * rebuild) empties the list but keeps the share engines alive, so no `bind()`
+   * A `ctx.todo.clear()` (a /clear or the todo editor) empties the list but
+   * keeps the share engines alive, so no `bind()`
    * follows to re-pin — the reminder naming the synced folder would be lost for
    * good. `bind()` on a live engine re-runs the pin populator, which reuses a
    * live handle and rebuilds a stale one, so this is idempotent and a no-op

@@ -504,7 +504,7 @@ async function runTodoNudge(
   };
   const todoList = shouldNudgeTodos(ctx.todo.getItems()) ? ctx.todo.printTodoList() : '';
   // A filesync share's pinned reminder can be wiped by a todo clear (a /clear,
-  // the todo editor, the #requestPriority rebuild) WITHOUT closing the share
+  // the todo editor) WITHOUT closing the share
   // engine, so no bind() follows to re-pin it. This is the producer-side
   // re-assert: every COLLECT re-binds each live share, whose populator reuses a
   // live reminder and rebuilds a cleared one. Idempotent and best-effort, so it

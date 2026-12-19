@@ -3,8 +3,7 @@
  * never be lost" contract.
  *
  * A bound share is invisible to the LLM unless a pinned todo names its folder,
- * and `ctx.todo.clear()` (a /clear, the todo editor, or the #requestPriority
- * rebuild) empties the list WITHOUT closing the sync engine. `bind()` therefore
+ * and `ctx.todo.clear()` (a /clear or the todo editor) empties the list WITHOUT closing the sync engine. `bind()` therefore
  * runs the pin populator on BOTH paths — a live engine (the cleared-todo case)
  * and a fresh one — and the populator re-creates the reminder when its cached
  * handle points at a todo that no longer exists. Each half alone leaves the
