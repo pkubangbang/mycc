@@ -275,6 +275,25 @@ describe('the catalog is a module, not served data', () => {
   });
 });
 
+/**
+ * 墓碑 · TOMBSTONE — do not add a test that checks a super prompt's CONTENT.
+ *
+ * 这里曾按行写断言（某个分类 id 必须在列表里、某段正文必须含某串字），
+ * 结果是每次改提示词都要顺手改测试：提示词正文与测试一起动，测试就不再
+ * 证明任何事，只把「更新提示词」变成「更新提示词 + 改测试」两处编辑。
+ * 已全部删除。
+ *
+ * 超级提示词的更新必须只涉及 `src/web/src/magic-queries.json` 一个文件。
+ * 因此本文件对已发布正文只钉 SHAPE，不钉内容：
+ *   - 钉什么：行键唯一、`mode` 与 `/` 前缀的方向、头部数量下限、首节
+ *     【交付去向】、末节 【自检】、存在 【流程】/【停止点】——这些是
+ *     parse 与 composer 真的依赖的契约。
+ *   - 不钉什么：分类 id 与顺序、某条正文里的句子/字段/断言/节数上限、
+ *     某行的 `title` 或 `description` 的字面。它们属于作者的编辑空间。
+ *
+ * 新增一条提示词 = 只改 JSON，本文件零改动。若某个内容断言确实必须存在，
+ * 那是因为代码读它；此时先改代码契约，再让测试跟着契约走。
+ */
 describe('the shipped catalog', () => {
   it('parses to categories that each carry an id and a title', () => {
     expect(MAGIC_QUERY_CATEGORIES.length).toBeGreaterThan(0);
