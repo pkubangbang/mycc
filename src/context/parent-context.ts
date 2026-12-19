@@ -2,7 +2,7 @@
  * parent-context.ts - ParentContext for main/lead process
  */
 
-import type { AgentContext, IpcHandlerRegistration, WikiModule, PeerModule } from '../types.js';
+import type { AgentContext, IpcHandlerRegistration, WikiModule, PeerModule, TodoItem } from '../types.js';
 import { Core } from './parent/core.js';
 import { Todo } from './shared/todo.js';
 import { MailBox } from './shared/mail.js';
@@ -247,16 +247,62 @@ export class ParentContext implements AgentContext {
         // how files arrive; it is never auto-cleared (pinned) so it survives
         // auto-compact, and `--unbind` closes it.
         pinShareTodo: (share, rootDir) => {
-          const existing = this.filesyncTodoIds.get(share);
-          if (existing) return;
           const name =
             `filesync share ${share} — syncs with wired peers. Root: ${rootDir}. ` +
             'Files from partners land here; check it when told of a change.';
-          try {
-            const created = this.todoModule.createTodo(name, 'filesync — pinned share reminder');
-            const pinned = this.todoModule.pinTodo(created.id, created.hash, true);
-            const item = pinned ?? created;
+          // IDENTITY LIVES IN THE NOTE, never in the name. The name is the text
+          // the model reads, and `todo_update` may rewrite it (or mark the row
+          // done) — both change the hash. Matching on the name alone lost the row
+          // on a rename and rebuilt a duplicate pinned ghost that survived every
+          // clear and kept `shouldNudgeTodos` true forever. So:
+          //   1. the cached share → {id, hash} handle (this map IS the identity,
+          //      refreshed on every successful touch, so a rename cannot lose it);
+          //   2. otherwise the row is found by the mark embedded in its NOTE
+          //      (a name-only edit preserves the note) or by the name prefix
+          //      (a cold start where the map is empty);
+          //   3. only a genuinely missing row is created.
+          const mark = `filesync-share:${share}:`;
+          const note = `filesync — pinned share reminder (${mark})`;
+          const belongsHere = (item: { name: string; note?: string }): boolean =>
+            item.name.includes(`filesync share ${share} —`) || (item.note ?? '').includes(mark);
+          const remember = (item: { id: number; hash: string }): void => {
             this.filesyncTodoIds.set(share, { id: item.id, hash: item.hash });
+          };
+          // Re-assert a PIN on a row we merely found: an unpin leaves the hash
+          // unchanged, so an update alone would return a row that stays un-pinned.
+          const reassertPin = (item: TodoItem): TodoItem => {
+            if (item.pinned) return item;
+            return this.todoModule.pinTodo(item.id, item.hash, true) ?? item;
+          };
+          const existing = this.filesyncTodoIds.get(share);
+          try {
+            if (existing) {
+              // TIER 1 — BY ID, NEVER BY HASH, BUT ONLY IF THE ID STILL BELONGS
+              // TO THIS SHARE. The agent's own `todo_update` rewrites the row's
+              // hash (a rename or a note edit changes `name|done|note`) and does
+              // not tell this map, so the cached hash goes stale the moment the
+              // model touches the reminder — the ROW, however, keeps its id, so
+              // the id is what resolves it and the hash is re-read just to pass
+              // the integrity gate. `clear()` keeps `nextId` monotonic
+              // (shared/todo.ts), so an id is never reissued: adoption cannot hit
+              // an unrelated row. A rename that also drops the note erases every
+              // other mark, which is why the id — not the marks — must carry it.
+              const byId = this.todoModule.getItems().find((i) => i.id === existing.id);
+              if (byId && (byId.pinned || belongsHere(byId))) {
+                const refreshed = this.todoModule.updateTodo(byId.id, byId.hash, name, false, note);
+                if (refreshed) return remember(reassertPin(refreshed));
+              }
+            }
+            // TIER 2 — the row survives a lost map entry but its note was
+            // rewritten too; the name prefix or the note mark identifies it.
+            const found = this.todoModule.getItems().find(belongsHere);
+            if (found) {
+              const refreshed = this.todoModule.updateTodo(found.id, found.hash, name, false, note);
+              return remember(reassertPin(refreshed ?? found));
+            }
+            const created = this.todoModule.createTodo(name, note);
+            const pinned = this.todoModule.pinTodo(created.id, created.hash, true);
+            return remember(pinned ?? created);
           } catch {
             /* best-effort */
           }
@@ -265,7 +311,35 @@ export class ParentContext implements AgentContext {
           const existing = this.filesyncTodoIds.get(share);
           if (!existing) return;
           try {
-            this.todoModule.updateTodo(existing.id, existing.hash, `filesync share ${share} — unbound`, true, 'unbind');
+            // SAME IDENTITY RULE AS THE RE-ASSERT: the cached hash is a snapshot
+            // that the agent's own `todo_update` invalidates, so it must not
+            // decide WHICH row to close. Read the row's current hash at the
+            // cached id — but only if that id still belongs to this share, since
+            // `clear()` recycles ids. A row that no longer belongs here is left
+            // untouched (closing the agent's unrelated todo would be worse than
+            // a stale reminder). `i.pinned` counts as proof of ownership — the
+            // SAME rule tier 1 uses — because a rename that omits the note erases
+            // both marks, and a `/share --unbind` reaches this ladder without
+            // waiting for the next COLLECT resync to rewrite them back.
+            //
+            // UNPIN FIRST, then close: a pinned row survives the "done" drop
+            // rule, so marking it done while still pinned left `[x] [pinned] …
+            // — unbound` in the list forever — and `shouldNudgeTodos` counts any
+            // pinned row, so every COLLECT kept nudging the model toward a
+            // folder that no longer syncs.
+            const markOf = `filesync-share:${share}:`;
+            const cur = this.todoModule
+              .getItems()
+              .find(
+                (i) =>
+                  i.id === existing.id &&
+                  (i.pinned || i.name.includes(`filesync share ${share} —`) || (i.note ?? '').includes(markOf))
+              );
+            if (cur) {
+              const unpinned = this.todoModule.pinTodo(cur.id, cur.hash, false);
+              const handle = unpinned ?? cur;
+              this.todoModule.updateTodo(handle.id, handle.hash, `filesync share ${share} — unbound`, true, 'unbind');
+            }
           } catch {
             /* best-effort */
           }

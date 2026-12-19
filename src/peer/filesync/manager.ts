@@ -87,11 +87,45 @@ export class FilesyncManager {
     return this.engines.has(share);
   }
 
+  /**
+   * Re-assert the pinned reminder of EVERY currently bound share.
+   *
+   * A `ctx.todo.clear()` (a /clear, the todo editor, the #requestPriority
+   * rebuild) empties the list but keeps the share engines alive, so no `bind()`
+   * follows to re-pin — the reminder naming the synced folder would be lost for
+   * good. `bind()` on a live engine re-runs the pin populator, which reuses a
+   * live handle and rebuilds a stale one, so this is idempotent and a no-op
+   * when no share is bound.
+   *
+   * Lives here (not on `AgentContext`) because the manager already owns the
+   * share registry and the populator hook; COLLECT reaches it through
+   * `getFilesyncManager()`, so no context interface grows a wire-plane member.
+   */
+  resyncTodos(): void {
+    for (const share of this.engines.keys()) {
+      try {
+        this.bind(share);
+      } catch {
+        /* best-effort — one share must not block the others */
+      }
+    }
+  }
+
   /** Bind a share: create `.mycc/filesync/<id>/`, start its engine, and make
    *  it visible to the LLM (pinned todo + the change-note channel). */
   bind(share: string): FilesEngine {
     let e = this.engines.get(share);
-    if (e) return e;
+    if (e) {
+      // A re-bind of a LIVE share is how the reminder is re-asserted: nothing
+      // else notices that `ctx.todo.clear()` emptied the list, so skipping the
+      // populator here left a bound share permanently invisible to the LLM.
+      try {
+        this.hooks.pinShareTodo?.(share, e.root);
+      } catch {
+        /* best-effort */
+      }
+      return e;
+    }
     const { rootDir, stateDir } = sharePaths(this.hooks.getWorkDir(), share);
     e = new FilesEngine({
       share,

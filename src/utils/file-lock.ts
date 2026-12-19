@@ -121,31 +121,39 @@ function pidAlive(pid: number): boolean {
 
 /** True when the lock dir exists but its owner is provably gone or too old. */
 function isStale(dir: string): boolean {
+  // The lock dir's own mtime is the ONE signal that cannot be half-written:
+  // owner.json is a single non-atomic writeFileSync, so an unparsable body
+  // proves nothing about the holder — but an old dir does. Read it FIRST so
+  // every path below (including the unreadable-owner path) keeps the ceiling.
+  let dirAgeMs: number;
+  try {
+    dirAgeMs = Date.now() - fs.statSync(dir).mtimeMs;
+  } catch {
+    // The dir vanished between the failed mkdir and this read → treat as free.
+    return true;
+  }
+  if (dirAgeMs > HARD_STALE_MS) return true;
   try {
     const ownerPath = path.join(dir, 'owner.json');
     if (fs.existsSync(ownerPath)) {
       const owner = JSON.parse(fs.readFileSync(ownerPath, 'utf-8')) as { pid?: number; time?: number };
-      // HARD CEILING FIRST: an ancient lock is reclaimable even when its pid
-      // looks alive, because that pid may have been RECYCLED by an unrelated
-      // process. Without this, one SIGKILLed holder wedges the lock forever and
-      // every launch pays the full acquire timeout. See HARD_STALE_MS.
-      const ownerAge = typeof owner.time === 'number' ? Date.now() - owner.time : 0;
-      if (ownerAge > HARD_STALE_MS) return true;
       // A live owner below the ceiling is NEVER stale — stealing a lock from a
       // running holder would re-open the very race it closes.
+      const ownerAge = typeof owner.time === 'number' ? Date.now() - owner.time : 0;
       if (typeof owner.pid === 'number') return !pidAlive(owner.pid);
-      // No pid recorded (a partial write): fall back to the age check.
+      // No pid recorded (a partial write): fall back to the age checks.
       if (typeof owner.time === 'number') return ownerAge > STALE_MS;
-      return false;
+      return dirAgeMs > STALE_MS;
     }
-    // No owner file yet — a racing creator may not have written it. Fall back
-    // to the lock dir's own mtime; reclaim once it is clearly old (or ancient).
-    const st = fs.statSync(dir);
-    const age = Date.now() - st.mtimeMs;
-    return age > HARD_STALE_MS || age > STALE_MS;
+    // No owner file yet — a racing creator may not have written it.
+    return dirAgeMs > STALE_MS;
   } catch {
-    // The dir vanished between our existsSync and statSync → treat as free.
-    return true;
+    // owner.json exists but cannot be READ or PARSED (caught mid-write, or
+    // truncated by a crash). That is not proof the holder is gone: return the
+    // dir-age verdict — below STALE_MS the lock is left alone, above it the
+    // age paths (and the ceiling checked above) reclaim it. A bare `false`
+    // here would pin a corrupt lock forever.
+    return dirAgeMs > STALE_MS;
   }
 }
 

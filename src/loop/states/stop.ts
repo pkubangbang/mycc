@@ -212,14 +212,21 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
     // Path a (not a chapter end, evaluator failure, no title) is a no-op.
     await nameChapterIfDeclared(env, chat.assistantContent);
 
-    // TODO-LIST AUDIT RUNS NEXT: a reply closing with `#requestPriority` gets
-    // one forkChat that recreates the todo list only when it is deficient
-    // (replace:true + items rebuilds; replace:true + [] clears). Pure side
-    // effect — never holds the turn, and the todo_update brief it emits
-    // updates the WebUI TodoCard through the existing message pipeline.
-    await reconcileTodoPriority(env, chat.assistantContent);
-
+    // TODO-LIST AUDIT RUNS AFTER THE LETTERBOX: a reply closing with
+    // `#requestPriority` gets one forkChat that recreates the todo list only
+    // when it is deficient (replace:true + items rebuilds; replace:true + []
+    // clears). Pure side effect — never holds the turn, and the todo_update
+    // brief it emits updates the WebUI TodoCard through the existing message
+    // pipeline.
+    //
+    // ORDER MATTERS: the audit writes a SYSTEM note, which becomes the LAST
+    // message, and presentResult prints `getMessagesRaw().at(-1)` regardless of
+    // role. Running it first replaced the model's reply in the terminal
+    // letterbox with the audit summary (the WebUI journal still carried it,
+    // making the loss terminal-only). Audit AFTER the letterbox.
     presentResult(triologue);
+
+    await reconcileTodoPriority(env, chat.assistantContent);
 
     const teammates = ctx.team.listTeammates();
     if (teammates.some((t) => t.status === 'working')) {

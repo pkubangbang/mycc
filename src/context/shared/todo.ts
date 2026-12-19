@@ -139,10 +139,16 @@ export class Todo implements TodoModule {
 
   /**
    * Clear all todos
+   *
+   * `nextId` is deliberately NOT reset: the id is the row's durable identity
+   * everywhere outside this module (the wire-plane share reminders key their
+   * cached handle on it, and `updateTodo`'s contract states ids never collide
+   * with prior, now-dropped hash references the LLM still holds in the
+   * triologue). Recycling it after a `/clear` would let a caller that still
+   * holds a handle adopt an unrelated new todo.
    */
   clear(): void {
     this.items = [];
-    this.nextId = 1;
   }
 
   /**

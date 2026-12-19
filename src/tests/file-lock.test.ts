@@ -79,6 +79,30 @@ describe.skipIf(mutedSlowSuite(import.meta.url))('withFileLock', () => {
     expect(fs.existsSync(lockDir)).toBe(false);
   });
 
+  it('keeps a lock whose owner.json is unparsable until the DIR age passes the stale window', () => {
+    // owner.json is a single non-atomic writeFileSync, so a truncated body
+    // proves nothing about the holder — only an old DIR does. A fresh dir with
+    // a corrupt owner must NOT be reclaimed (a bare `false` would pin it
+    // forever; a bare "unparsable → free" would steal a live lock).
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, 'owner.json'), '{"pid": 123, "ti');
+    expect(() =>
+      withFileLock(target, () => {
+        /* should never run while the corrupt-but-fresh lock is respected */
+      }, { strict: true, timeoutMs: 200, pollMs: 10 })
+    ).toThrow(FileLockTimeoutError);
+    // Past the stale window the dir-age fallback reclaims it, so a crash
+    // mid-write can never wedge the lock forever.
+    const old = (Date.now() - 30_000) / 1000;
+    fs.utimesSync(lockDir, old, old);
+    let ran = false;
+    withFileLock(target, () => {
+      ran = true;
+    });
+    expect(ran).toBe(true);
+    expect(fs.existsSync(lockDir)).toBe(false);
+  });
+
   it('reclaims a lock whose owner pid is dead', () => {
     // A lock left by a crashed process: owner pid is provably dead.
     fs.mkdirSync(lockDir);

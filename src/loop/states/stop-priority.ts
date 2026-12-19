@@ -147,6 +147,11 @@ export function parsePriorityVerdict(raw: string): PriorityVerdict {
       ...(typeof e.preventStop === 'string' ? { preventStop: e.preventStop } : {})
     });
   }
+  // A NON-EMPTY array that parses to nothing (every item lacked a name — e.g.
+  // the checker emitted "title" instead) is a malformed answer, not an
+  // instruction to empty the list: applying it would clear the whole table.
+  // Only an explicitly empty array means "clear it".
+  if (record.items.length > 0 && items.length === 0) return fallback;
   return {
     replace: true,
     items,

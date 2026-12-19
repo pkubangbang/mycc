@@ -23,6 +23,7 @@ import * as path from 'path';
 import { loopEvents } from '../loop-events.js';
 import { formatMailNote } from '../../peer/mail-identity.js';
 import type { NoteCategory } from '../../types.js';
+import { getFilesyncManager } from '../../peer/filesync/manager.js';
 
 /**
  * Max cadence N for any reminder: a reminder may not fire less often than
@@ -502,6 +503,18 @@ async function runTodoNudge(
     );
   };
   const todoList = shouldNudgeTodos(ctx.todo.getItems()) ? ctx.todo.printTodoList() : '';
+  // A filesync share's pinned reminder can be wiped by a todo clear (a /clear,
+  // the todo editor, the #requestPriority rebuild) WITHOUT closing the share
+  // engine, so no bind() follows to re-pin it. This is the producer-side
+  // re-assert: every COLLECT re-binds each live share, whose populator reuses a
+  // live reminder and rebuilds a cleared one. Idempotent and best-effort, so it
+  // costs nothing when no share is bound. The manager is read lazily (not
+  // captured) so this stays a no-op before boot and after teardown.
+  try {
+    getFilesyncManager()?.resyncTodos();
+  } catch {
+    /* best-effort — never break COLLECT */
+  }
   const peerBlock =
     activeChannels.length > 0
       ? `Active channels:\n${activeChannels.map(channelLine).join('\n\n')}\npeer_list for a fresh read; mail a peer with mail_to(name="<session-id>/lead").`

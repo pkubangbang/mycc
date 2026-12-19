@@ -84,13 +84,15 @@ describe('Todo', () => {
     expect(todo.updateTodo(a.id, a.hash, 'Renamed', false)).toBeNull();
   });
 
-  it('clear() should reset both items and nextId', () => {
+  it('clear() should reset items but keep nextId monotonic', () => {
     const todo = new Todo();
     todo.createTodo('Task A');
     todo.clear();
     expect(todo.getItems().length).toBe(0);
     const b = todo.createTodo('Task B');
-    expect(b.id).toBe(1);
+    // The id is the row's durable identity outside this module (the wire-plane
+    // share reminders cache it), so a recycled id could adopt an unrelated todo.
+    expect(b.id).toBe(2);
   });
 
   // ── Pinned todos & reactivation ────────────────────────────────────────

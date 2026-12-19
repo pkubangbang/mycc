@@ -7,6 +7,8 @@
  * replace:true with an empty items array that CLEARS the list.
  */
 import { describe, it, expect } from 'vite-plus/test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parsePriorityVerdict, applyPriorityVerdict } from '../../loop/states/stop-priority.js';
 import type { PriorityVerdict } from '../../loop/states/stop-priority.js';
 import { Todo } from '../../context/shared/todo.js';
@@ -56,6 +58,18 @@ describe('parsePriorityVerdict', () => {
 
   it('fail-closes to replace:false on replace:true without an items array', () => {
     expect(parsePriorityVerdict('{"replace": true}').replace).toBe(false);
+  });
+
+  it('fail-closes to replace:false when every item is unusable (never a silent clear)', () => {
+    // A non-empty array that parses to nothing (every item lacked a name — the
+    // checker emitted "title", or a bare number) is a malformed answer, not an
+    // instruction to empty the list: applying it would clear the whole table.
+    for (const raw of [
+      '{"replace": true, "items": [{"note": "x"}]}',
+      '{"replace": true, "items": [{"note": "x"}, 42]}'
+    ]) {
+      expect(parsePriorityVerdict(raw)).toEqual({ replace: false, items: [] });
+    }
   });
 
   it('fail-closes on non-JSON, non-object, and garbage', () => {
@@ -113,5 +127,22 @@ describe('applyPriorityVerdict', () => {
     applyPriorityVerdict(env, { replace: true, items: [], reason: 'all complete' });
     expect(todo.getItems()).toEqual([]);
     expect(briefs[0]).toBe('No todos.');
+  });
+});
+
+describe('STOP ordering — the audit runs AFTER the letterbox', () => {
+  // `presentResult` prints `triologue.getMessagesRaw().at(-1)` regardless of
+  // role, and the audit's SYSTEM note becomes the last message. Running the
+  // audit first therefore replaced the model's reply in the terminal letterbox
+  // with the audit summary (terminal-only loss: the journal still carried it).
+  // Pinned over the handler source, the same way the shell/dialog contracts are
+  // pinned elsewhere: handleStop needs a live agent loop to import.
+  it('calls presentResult() before reconcileTodoPriority()', () => {
+    const source = readFileSync(fileURLToPath(new URL('../../loop/states/stop.ts', import.meta.url)), 'utf8');
+    const present = source.indexOf('presentResult(triologue);\n\n    await reconcileTodoPriority(');
+    expect(present).toBeGreaterThan(-1);
+    // No earlier audit call may precede the letterbox in the main path.
+    const firstAudit = source.indexOf('await reconcileTodoPriority(env, chat.assistantContent)');
+    expect(firstAudit).toBeGreaterThan(present);
   });
 });
