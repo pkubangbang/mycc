@@ -19,7 +19,7 @@ import { getTokenThreshold } from '../config.js';
 import { estimateTextTokens } from '../utils/token.js';
 import { minifyMessages } from '../utils/llm-chat-minifier.js';
 import { readTranscript, collateMessages } from '../loop/triologue/transcript.js';
-import { OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../loop/prompts/common.js';
+import { OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING, OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../loop/prompts/common.js';
 
 /**
  * A summary pair: [user_message, assistant_message]
@@ -52,8 +52,12 @@ function isInfrastructureNote(raw: Message): boolean {
   if (raw.role !== 'user') return false;
   const content = typeof raw.content === 'string' ? raw.content : '';
   // The per-turn Output Behavior restatement is the one note whose retention is
-  // `zero` — re-emitted every COLLECT, identified by its constant marker.
+  // `zero` — re-emitted every COLLECT, identified by its constant marker. The
+  // marker names the row as stored (note() prepends `[NUDGE] `); the bare
+  // `Output Behavior (restated` form also matches, so a row written before that
+  // prefix was split out of the digest body is still recognised.
   if (content.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)) return true;
+  if (content.startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)) return true;
   if (!content.startsWith('[')) return false;
   const close = content.indexOf(']');
   if (close < 0) return false;

@@ -43,29 +43,61 @@ import { buildIntentLanguageSection } from './intent-lang.js';
  */
 const OUTPUT_BEHAVIOR_TAIL_LINES: readonly string[] = [
   "- Reply in the user's language.",
-  '- Use read_file/write_file/edit_file, not bash, to read or write files.',
-  '- Task unfinished? End the message with #requestContinuation.',
-  '- Only when a whole chapter ENDS, close the message with #requestConclusion.',
+  '- File IO: prefer read_file/write_file/edit_file over bash.',
+  '- Unfinished? End with #requestContinuation. A whole chapter done? End with #requestConclusion. Otherwise end plain.',
+  '- That token must be the very last characters — a period, backtick, bold marker or closing quote after it makes it plain text.',
   '- Conclusion first; no filler.'
+];
+
+/**
+ * The TAILSLUG rules of the HEAD — the lead only.
+ *
+ * Rendered by buildOutputBehaviorSection() when `scope === 'main'`. Both
+ * consumers of these tokens gate on main scope (stop-prevent-stop.ts arms the
+ * ending audit, stop-conclusion.ts names the chapter), so a child-process
+ * teammate must not be taught them: it would be asked to declare something the
+ * harness discards.
+ *
+ * Line 1 states the ENDING audit, line 2 the chapter naming, line 3 the silent
+ * third state, line 4 the position rule — the one rule whose violation is
+ * SILENT (CLOSING_RE only accepts `#name` followed by whitespace, so a period,
+ * a backtick or a `**` marker after the token makes it ordinary prose and no
+ * surface reports the loss).
+ */
+const OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD: readonly string[] = [
+  '- End an unfinished message with `#requestContinuation`; mycc re-judges that ending before letting the turn ' +
+    'end. It is never hidden: the terminal prints it verbatim, the WebUI draws it as a tag.',
+  '- Close a message with `#requestConclusion` only when the work just finished is a navigable unit. It never holds ' +
+    'the turn; it spends one checker call to name the chapter, and plan mode skips it entirely.',
+  '- With neither token the turn ends normally — silence is the ordinary, cost-free case and needs no declaration.',
+  '- One token at most, as the final characters. A period, backtick, bold marker, quote or anything after it turns ' +
+    'it into ordinary prose and the declaration is silently lost.'
 ];
 
 /**
  * The agent's speaking rules (HEAD): how a reply is shaped, what a `brief` is,
  * and how an explanation must be argued.
  *
- * ROLE-AGNOSTIC — deliberately rendered by buildCommonSections(), so both the
- * lead and teammate prompts receive it. These are harness mechanics (every
- * agent in this program speaks to a human through the same channel), not
- * project policy, so a project should not be able to retune them from its own
- * AGENTS.md, and they must not be duplicated there: one copy, one delivery
- * path. Project-owned prose still belongs in the project's AGENTS.md, which
- * the project-context populator injects verbatim.
+ * ROLE-AWARE — rendered by buildCommonSections() for both the lead and a
+ * teammate, but the TAILSLUG rules (OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD) appear
+ * only for the lead: both consumers gate on `env.scope === 'main'`, so teaching
+ * the tokens to a teammate would advertise two declarations that can never take
+ * effect.
+ *
+ * Everything else here is harness mechanics (every agent in this program speaks
+ * to a human through the same channel), not project policy, so a project should
+ * not be able to retune them from its own AGENTS.md, and they must not be
+ * duplicated there: one copy, one delivery path.
  *
  * This is the HEAD half; the TAIL half is buildOutputBehaviorDigest(),
  * re-emitted every COLLECT round. The two are independent by design (see the
  * note above).
+ *
+ * @param scope - 'main' for the lead, anything else for a child-process
+ *   teammate. Defaults to 'main' so a caller that only builds the lead prompt
+ *   needs no argument.
  */
-export function buildOutputBehaviorSection(): string {
+export function buildOutputBehaviorSection(scope: string = 'main'): string {
   return [
     '## Output Behavior',
     '**CRITICAL**: you MUST follow these instructions when you respond.',
@@ -76,11 +108,7 @@ export function buildOutputBehaviorSection(): string {
       'If it is informational, acknowledge it implicitly by continuing your task.',
     '- Prefer read_file / write_file / edit_file over bash for reading and writing files: ' +
       'bash bypasses the tool layer, so downstream features cannot tell which files you read.',
-    '- When the task is unfinished, end the message with `#requestContinuation`. mycc strips it from what ' +
-      'the user sees — never from the journal — and then re-judges your ending before letting the turn end.',
-    '- When a whole CHAPTER ends (the work you just finished is a navigable unit), close the message with ' +
-      '`#requestConclusion`. Use it ONLY when a chapter genuinely ends — not as a habit, and never together ' +
-      'with `#requestContinuation` (only the last tailslug of a message counts).',
+    ...(scope === 'main' ? OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD : []),
     '',
     '### How to Shape a Reply and an Explanation',
     'These govern how you SPEAK; they never change what you DO.',
@@ -110,8 +138,11 @@ export function buildOutputBehaviorSection(): string {
  * prepends `[<category>] ` itself. Emitting one here produced `[NUDGE] [NUDGE]`
  * on every row and made the digest marker below a no-op.
  */
+/** The digest BODY's opening line — what the text starts with before `note()` prefixes the category. */
+export const OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING = 'Output Behavior (restated';
+
 export function buildOutputBehaviorDigest(): string {
-  return [`${OUTPUT_BEHAVIOR_DIGEST_MARKER}):`, ...OUTPUT_BEHAVIOR_TAIL_LINES].join('\n');
+  return [`${OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING}:`, ...OUTPUT_BEHAVIOR_TAIL_LINES].join('\n');
 }
 
 /**
@@ -122,8 +153,13 @@ export function buildOutputBehaviorDigest(): string {
  * Identity has to be CONTENT, not `meta.topic`: the retention topic is
  * in-memory only and is stripped at both persistence boundaries
  * (docs/loop/reminder-retention.md §2.2), so a row read back from the backlog
- * has no topic at all. The digest opens with this marker on every emission, so
- * one constant answers "is this the restatement?" on both sides.
+ * has no topic at all.
+ *
+ * The constant names the STORED row, and the stored row carries the category
+ * prefix `triologue.note()` prepends — hence the leading `[NUDGE] ` here while
+ * the digest BODY starts with `Output Behavior (restated):`. One prefix, owned
+ * by the emitter: the digest must not repeat it, and the readback filter must
+ * compare against the row as written.
  */
 export const OUTPUT_BEHAVIOR_DIGEST_MARKER = '[NUDGE] Output Behavior (restated';
 
@@ -221,10 +257,11 @@ export function buildProjectIgnoreSection(): string {
 // Shared Common Sections (used by all normal mode prompts)
 // ============================================================================
 
-export function buildCommonSections(): string {
+export function buildCommonSections(scope: string = 'main'): string {
   // Output Behavior is shared by lead AND teammates: it is harness mechanics,
   // not project policy, so it is delivered here (once) instead of from a
-  // project's AGENTS.md, where every project would have to restate it.
+  // project's AGENTS.md, where every project would have to restate it. The
+  // TAILSLUG rules inside it are lead-only (see buildOutputBehaviorSection).
   return [
     buildLaunchArgsSection(),
     '',
@@ -234,7 +271,7 @@ export function buildCommonSections(): string {
     '',
     buildIntentLanguageSection(),
     '',
-    buildOutputBehaviorSection()
+    buildOutputBehaviorSection(scope)
   ].join('\n');
 }
 

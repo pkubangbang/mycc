@@ -40,5 +40,5 @@ Your very first tool call MUST be a mail_to to "lead" with an eta (seconds from 
 
 ${buildTeammateAgentMemorySection()}
 
-${buildCommonSections()}`;
+${buildCommonSections('teammate')}`;
 }

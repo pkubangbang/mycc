@@ -15,7 +15,11 @@ import type { MachineEnv } from '../../loop/state-machine.js';
 import type { Message } from '../../types.js';
 import { setSessionContext } from '../../config.js';
 import { buildPlanBasePrompt } from '../../loop/prompts/lead.js';
-import { buildOutputBehaviorDigest, OUTPUT_BEHAVIOR_DIGEST_MARKER } from '../../loop/prompts/common.js';
+import {
+  buildOutputBehaviorDigest,
+  OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING,
+  OUTPUT_BEHAVIOR_DIGEST_MARKER
+} from '../../loop/prompts/common.js';
 import { EXCLUDED_NOTE_CATEGORIES } from '../../session/restoration.js';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -283,8 +287,11 @@ describe('cadence registry', () => {
 });
 
 describe('restoration readback skips infrastructure notes', () => {
-  it('the digest opens with the constant marker the readback filter keys on', () => {
-    expect(buildOutputBehaviorDigest().startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+  it('the STORED row opens with the constant marker the readback filter keys on', () => {
+    // note() prepends the category, so the row as persisted is the digest body
+    // behind `[NUDGE] ` — that full string is what the marker names.
+    expect(`[NUDGE] ${buildOutputBehaviorDigest()}`.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+    expect(buildOutputBehaviorDigest().startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)).toBe(true);
   });
 
   it('EXCLUDED_NOTE_CATEGORIES still names the per-turn reminder tags', () => {
@@ -299,22 +306,33 @@ describe('restoration readback skips infrastructure notes', () => {
 describe('Output Behavior sandwich', () => {
   it('is NOT DRY: the tail is an independent, compact artifact', () => {
     const tail = buildOutputBehaviorDigest();
-    // triologue.note() prepends `[<category>] `; the digest supplies its own
-    // prefix because the marker constant carries it. A second, note-level
-    // prefix would produce `[NUDGE] [NUDGE]` on every row.
-    expect(tail.startsWith('[NUDGE]')).toBe(true);
-    // The marker resolves against the digest as emitted.
-    expect(tail.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+    // One prefix, owned by the emitter: note() supplies `[<category>] ` and the
+    // digest body opens with its own heading — never a second `[NUDGE]`.
+    expect(tail.startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)).toBe(true);
     expect(OUTPUT_BEHAVIOR_DIGEST_MARKER.startsWith('[NUDGE] ')).toBe(true);
     // The four rules a model actually forgets mid-turn ride every call…
     expect(tail).toContain("Reply in the user's language.");
-    expect(tail).toContain('read_file/write_file/edit_file');
+    expect(tail).toContain('File IO: prefer read_file/write_file/edit_file over bash');
     expect(tail).toContain('#requestContinuation');
+    expect(tail).toContain('#requestConclusion');
+    expect(tail).toContain('Otherwise end plain');
     expect(tail).toContain('Conclusion first');
     // …and nothing else: the tail must not grow back into a head summary.
     expect(tail).not.toContain('dilemma');
     expect(tail).not.toContain('BEFORE / AFTER');
     expect(tail).not.toContain('Provide your evidence');
+  });
+
+  it('carries NO [NUDGE] prefix — triologue.note() owns the category prefix', () => {
+    // One prefix, owned by the emitter: a digest that repeats it renders
+    // `[NUDGE] [NUDGE] …` on every row AND stops matching the marker the /load
+    // readback compares against.
+    const digest = buildOutputBehaviorDigest();
+    expect(digest.startsWith('[NUDGE]')).toBe(false);
+    expect(digest.startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)).toBe(true);
+    const stored = `[NUDGE] ${digest}`;
+    expect(stored.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+    expect(stored.match(/\[NUDGE\]/g)).toHaveLength(1);
   });
 
   it('is delivered in plan mode too (the head is not only in buildCommonSections)', () => {
