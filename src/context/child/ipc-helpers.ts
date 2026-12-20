@@ -5,7 +5,7 @@
  * Mail from teammates goes through ctx.mail (file-based), not here.
  */
 
-import type { TeammateStatus } from '../../types.js';
+import type { TeammateStatus, TeammateTerminalReason } from '../../types.js';
 
 /**
  * Pending request tracking
@@ -134,4 +134,17 @@ export const ipc = new IpcClient();
  */
 export function sendStatus(status: TeammateStatus): void {
   ipc.sendNotification('status', { status });
+}
+
+/**
+ * Report WHY this phase ended to the parent, which owns the teammate record.
+ *
+ * The child cannot write this itself: `MemoryStore` is a module-level Map, so
+ * the child's copy never contains the teammate row the parent created (the
+ * worker is a separate `spawnTsx` process). A local write returns `false` and
+ * the reason is lost — no exception to catch. The IPC notification is the only
+ * channel, so the reason travels the same wire as `status`.
+ */
+export function sendTerminalReason(reason: TeammateTerminalReason): void {
+  ipc.sendNotification('terminal_reason', { reason });
 }

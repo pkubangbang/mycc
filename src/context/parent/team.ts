@@ -9,6 +9,7 @@ import type {
   TeamModule,
   Teammate,
   TeammateStatus,
+  TeammateTerminalReason,
   TeammateRow,
   TeammateWaitReason,
   AgentContext,
@@ -308,9 +309,37 @@ Answer: ${answer}
     if (msg.type === 'status') {
       const status = msg.status as TeammateStatus;
       this.statuses.set(sender, status);
+      // A new working phase INVALIDATES the previous phase's outcome. The
+      // reason describes how ONE phase ended, so carrying it into the next
+      // phase would let a crash be reported as the earlier `completed`. The
+      // clear lives here (and not in the worker) because this record is the
+      // parent's: `working` is exactly the moment a fresh phase begins.
+      if (status === 'working') {
+        MemoryStore.updateTeammateTerminalReason(sender, undefined);
+      }
       MemoryStore.updateTeammateStatus(sender, status);
       // awaitTeammates polls this.statuses on each 1s tick, so a status
       // change is picked up on the next poll — no subscriber plumbing.
+      return;
+    }
+
+    if (msg.type === 'terminal_reason') {
+      // The worker reports WHY its phase ended; the parent owns the record.
+      // A child's local write cannot reach it (separate process, independent
+      // module-level Map), so this message is the only channel. The status is
+      // deliberately NOT touched here — the worker's own status flip follows,
+      // and a reason without it (a crash mid-transition) must still leave the
+      // row readable as "idle with a known outcome".
+      const reason = msg.reason as TeammateTerminalReason;
+      if (reason !== 'completed' && reason !== 'blocked' && reason !== 'gave_up') {
+        this.context.core.brief(
+          'warn',
+          `@${sender}/terminal_reason`,
+          `ignored unknown terminal reason '${String(reason)}'`
+        );
+        return;
+      }
+      MemoryStore.updateTeammateTerminalReason(sender, reason);
       return;
     }
 

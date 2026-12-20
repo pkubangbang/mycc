@@ -30,7 +30,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const WORKER_PATH = path.join(process.cwd(), 'src/context/teammate-worker.ts');
+const TEAM_PATH = path.join(process.cwd(), 'src/context/parent/team.ts');
 const worker = fs.readFileSync(WORKER_PATH, 'utf-8');
+const parent = fs.readFileSync(TEAM_PATH, 'utf-8');
 
 /** Index of `needle`, asserting it exists at least once. */
 function at(needle: string): number {
@@ -44,17 +46,6 @@ const NO_TOOL_BLOCK_END = '// Tool calls present — this is forward progress';
 /** The worker's no-tool-call branch, from its decision call to the tool loop. */
 function noToolBlock(): string {
   return worker.slice(at('decideNoToolCall('), at(NO_TOOL_BLOCK_END));
-}
-
-/**
- * The decision branches only — the reminder segment after the last branch is
- * excluded, so a `continue`/`note` count is about the branches themselves.
- */
-function branchRegion(): string {
-  const block = noToolBlock();
-  const lastBranch = block.lastIndexOf("if (verdict.decision === '");
-  const branchesEnd = block.indexOf('\n        }\n', lastBranch);
-  return block.slice(0, branchesEnd === -1 ? block.length : branchesEnd);
 }
 
 /**
@@ -184,10 +175,20 @@ describe('teammate-worker — terminal states are observable', () => {
   });
 
   it('every terminal reason has a writer and a reader', () => {
-    // The writer: markTerminal → MemoryStore.updateTeammateTerminalReason.
+    // The writer: markTerminal → IPC notification → parent-side record.
+    // A local `MemoryStore` write from the worker would be a SILENT no-op: the
+    // store is a module-level Map and the worker is a separate process that
+    // never holds the parent-created teammate row (`updateTeammateTerminalReason`
+    // returns false rather than throwing), so the reason must cross IPC.
     expect(worker.match(/markTerminal\('/g)).toHaveLength(3);
-    expect(worker).toContain('MemoryStore.updateTeammateTerminalReason(teammateName, reason);');
+    expect(worker).toContain('sendTerminalReason(reason);');
+    expect(worker).not.toContain('MemoryStore.updateTeammateTerminalReason');
     expect(worker).toContain('function markTerminal(reason: TeammateTerminalReason): void {');
+    // The receiver: the parent handles the notification and clears the reason
+    // when a new working phase begins (otherwise a crash inherits `completed`).
+    expect(parent).toContain("if (msg.type === 'terminal_reason') {");
+    expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, reason);');
+    expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, undefined);');
   });
 });
 

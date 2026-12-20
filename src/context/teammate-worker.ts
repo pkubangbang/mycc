@@ -16,7 +16,6 @@ import { StreamAbortedError } from '../engine/chat-provider.js';
 import type { AgentContext } from '../types.js';
 import type { ToolCall } from '../types.js';
 import type { TeammateTerminalReason } from '../types.js';
-import * as MemoryStore from './memory-store.js';
 import { decideNoToolCall } from './teammate-no-tool-decision.js';
 import { buildNormalModePrompt } from '../loop/prompts/lead.js';
 import {
@@ -36,7 +35,7 @@ import { cancelProcess, getProcessSignal } from '../loop/cancel-token.js';
 import { isCancellation } from '../loop/cancellation.js';
 import { composeTurnWatchdog, type TurnWatchdog } from './turn-watchdog.js';
 import { JsonlTranscriptWriter, asAppendablePiece } from '../loop/triologue/transcript.js';
-import { ipc, sendStatus } from './child/ipc-helpers.js';
+import { ipc, sendStatus, sendTerminalReason } from './child/ipc-helpers.js';
 import { parseIntent, isReadOnlyVerb } from '../context/grant/intent-parser.js';
 import { formatMailNote } from '../peer/mail-identity.js';
 
@@ -173,19 +172,20 @@ function sendTerminalMail(title: string, text: string): boolean {
  * Record WHY this phase ended, before the status flip to idle.
  *
  * Order matters: `awaitTeammates` stops the lead's wait the moment no teammate
- * is `working`, so a reason written after `enterIdleState()` would race the
- * wake-up it is supposed to explain. Writing it first means a woken lead can
- * always read a reason; writing it never means the lead reads a bare `idle`,
+ * is `working`, so a reason reported after `enterIdleState()` would race the
+ * wake-up it is supposed to explain. Reporting it first means a woken lead can
+ * always read a reason; reporting it never means the lead reads a bare `idle`,
  * which is indistinguishable from completion.
+ *
+ * The record lives in the PARENT process: `MemoryStore` is a module-level Map
+ * and this worker is a separate `spawnTsx` process whose copy holds no
+ * teammate row, so a local write is a silent no-op (`updateTeammateTerminalReason`
+ * returns false, it does not throw). The IPC notification is the only channel
+ * that reaches the authoritative record, which is why this goes through
+ * `sendTerminalReason` rather than the store.
  */
 function markTerminal(reason: TeammateTerminalReason): void {
-  try {
-    MemoryStore.updateTeammateTerminalReason(teammateName, reason);
-  } catch {
-    // The store is in-memory and must exist for this worker to run at all; a
-    // failure here cannot be repaired from the child, and losing the reason
-    // must never block the idle transition.
-  }
+  sendTerminalReason(reason);
 }
 
 /**
