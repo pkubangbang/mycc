@@ -257,7 +257,12 @@ class ChildTeam implements TeamModule {
 
 > **完成信不依赖 eta。** 完成出口走 `ctx.team.mailTo('lead', 'Teammate phase completed', …)`，其 `eta` 参数可省略（只有 `eta>0` 才额外发 `eta_update`），因此「ETA 必须」只约束 `mail_to` 工具调用，不约束完成信与 idle。完成出口排在预算提醒之前，`budgetSent` 为假不会阻塞队友进入 idle。
 
-> **三种终局都要能被 lead 看见，且必须可区分。** `enterIdleState()` 在**所有**终局分支上都会通过 `parent/team.ts` 的 `'all done'` 唤醒 `tm_await`，所以从不是「lead 看不到」——丢失的是**原因**：耗尽空回合重试后放弃的队友，与干完活的队友，在 lead 眼里一模一样。因此每条终局分支都写 `terminalReason`（`completed` / `blocked` / `gave_up`，`memory-store.ts` 的 `updateTeammateTerminalReason`）**再**翻状态，`tm_await` 的 `'all done'` 回执逐条列出该原因。
+> **三种终局都要能被 lead 看见，且必须可区分；「完成」与「送达」是两个事实。** `enterIdleState()` 在**所有**终局分支上都会唤醒 `tm_await`，所以从不是「lead 看不到」——丢失的是**原因**与**投递结果**：耗尽空回合重试后放弃的队友，与干完活的队友，在 lead 眼里一模一样；而报告写好了却没送到的队友，与报告已送达的队友，也一样。因此终局记录有**两个字段**（`src/types.ts`）：`terminalReason`（`completed` / `blocked` / `gave_up`，执行结果）与 `terminalDelivery`（`delivered` / `failed`，投递结果）。两者描述**同一个 phase**，同写同清，绝不合并成一个值——`completed` 且 `failed` 是合法且必须可读的组合。
+
+> **终局上报是一条原子 IPC 消息，父进程是权威记录。** 子进程不能写父进程的 `MemoryStore`（`memory-store.ts` 的 `teammates` 是模块级 Map，worker 是独立 `spawnTsx` 进程，本地的 `updateTeammateTerminalReason` 恒返回 `false` 且不抛异常）。因此 worker 在三个终局分支上 `await markTerminalAndIdle(reason, delivered)` —— `sendTerminalIdle`（`ipc-helpers.ts`）把 **reason + delivery + idle 状态放在同一条消息**里，并返回**带回调确认**的 Promise；父进程 `parent/team.ts` 的 `terminal_idle` 分支收到后一次写入两字段并把 status 置 `idle`。分成两条消息会输给进程退出竞态：worker 进入 idle 后很快被杀，状态到了原因没到，父进程只能记下「idle 但没有投递记录」。
+>
+> **`tm_await` 的回执必须能区分「未知」与「已送达」。** 聚合结论分四档：有未完成 / 有投递失败 / **有投递未记录** / 全部送达 —— `undefined` 不等于 `delivered`。聚合范围是**等待开始时仍在 working 的队友**：`'all done'` 的语义是「没人在 working」，团队本来就全 idle 时同样成立，把旁观者算进参与者在场会让它被报成未完成的 phase。
+
 
 > **提醒有上限。** 无工具调用的分支由 `decideNoToolCall`（`src/context/teammate-no-tool-decision.ts`，纯函数）收敛到终态：`MAX_BUDGET_NUDGES = 3` 限制「请求时间预算」提醒的注入次数，`MAX_NO_TOOL_STREAK = 4` 限制有 open todo 却没有工具调用的**连续**回合数（任何一次工具调用都是前进，把 streak 清零）。终局分支各发**恰好一封** `sendTerminalMail`，然后 `enterIdleState()`；空回合耗尽（`MAX_EMPTY_TURN_RETRIES = 3`）时给 `gave_up`，streak 达限时给 `blocked`——都不是把同一段文本无限再喂回模型。心跳由主循环入口的 `workStarted` 门控而非 `budgetSent`，时间基 `startTime` 也只在该处初始化（否则未报预算者会报出 `Date.now() - 0` ≈ 1.79e9 秒），未报预算时文案为 `budget not declared`；心跳走 `brief`（`type:'log'`）绝不进邮箱，否则 `hasNewMails()` 恒真、60s 阀门永不落 PROMPT。
 3. **IDLE → WORK**：收到新邮件或自动认领了任务

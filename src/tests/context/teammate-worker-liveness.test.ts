@@ -138,13 +138,14 @@ describe('teammate-worker — terminal states are observable', () => {
       expect(branch, `no '${t.decision}' branch`).toBeTruthy();
       const title = branch.indexOf(`'${t.title}'`);
       const mail = branch.indexOf('sendTerminalMail(');
-      const mark = branch.indexOf(`markTerminal('${t.reason}', delivered)`);
+      const mark = branch.indexOf(`await markTerminalAndIdle('${t.reason}', delivered)`);
       const idle = branch.indexOf('enterIdleState(triologue)');
       expect(title, `'${t.title}' missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
       expect(mail, `sendTerminalMail missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
-      expect(mark, `markTerminal('${t.reason}', delivered) missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(
-        0
-      );
+      expect(
+        mark,
+        `await markTerminalAndIdle('${t.reason}', delivered) missing from the ${t.decision} branch`
+      ).toBeGreaterThanOrEqual(0);
       expect(idle, `idle transition missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
       expect(branch).toContain('const delivered = sendTerminalMail(');
       // Delivery is decided BEFORE the outcome is recorded: recording first
@@ -174,7 +175,7 @@ describe('teammate-worker — terminal states are observable', () => {
     const block = noToolBlock();
     expect(block.match(/const delivered = sendTerminalMail\(/g)?.length).toBe(3);
     expect(block.match(/delivered\s*\n?\s*\?/g)?.length).toBe(2);
-    expect(block.match(/markTerminal\('[a-z_]+', delivered\)/g)?.length).toBe(3);
+    expect(block.match(/await markTerminalAndIdle\('[a-z_]+', delivered\)/g)?.length).toBe(3);
   });
 
   it('every terminal reason has a writer and a reader', () => {
@@ -186,16 +187,23 @@ describe('teammate-worker — terminal states are observable', () => {
     // The three branches carry the DELIVERY outcome with the reason: a phase
     // that completed while its report was lost is two facts, and the record
     // must hold both.
-    expect(worker.match(/markTerminal\('/g)).toHaveLength(3);
-    expect(worker.match(/markTerminal\('[a-z_]+', delivered\)/g)).toHaveLength(3);
-    expect(worker).toContain('sendTerminalReason(reason, delivered ?');
+    expect(worker.match(/await markTerminalAndIdle\('/g)).toHaveLength(3);
+    expect(worker.match(/await markTerminalAndIdle\('[a-z_]+', delivered\)/g)).toHaveLength(3);
+    expect(worker).toContain("await sendTerminalIdle(reason, delivered ?");
     expect(worker).not.toContain('MemoryStore.updateTeammateTerminalReason');
-    expect(worker).toContain('function markTerminal(reason: TeammateTerminalReason, delivered: boolean): void {');
-    // The receiver: the parent handles the notification and clears the reason
-    // when a new working phase begins (otherwise a crash inherits `completed`).
+    expect(worker).toContain(
+      'async function markTerminalAndIdle(reason: TeammateTerminalReason, delivered: boolean): Promise<void> {'
+    );
+    // The receiver: one message carries outcome AND status, so the pair cannot
+    // split across the exit race; `working` still clears the previous phase.
+    expect(parent).toContain("if (msg.type === 'terminal_idle') {");
     expect(parent).toContain("if (msg.type === 'terminal_reason') {");
     expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);');
     expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, undefined);');
+    // The row must CARRY the delivery fact: a row builder that copies only the
+    // reason makes every finished phase read "delivery unrecorded", whatever
+    // the worker reported (observed on five live runs before this assertion).
+    expect(parent).toContain('if (t.terminalDelivery) row.terminalDelivery = t.terminalDelivery;');
   });
 });
 
