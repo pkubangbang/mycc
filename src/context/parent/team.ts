@@ -10,6 +10,7 @@ import type {
   Teammate,
   TeammateStatus,
   TeammateTerminalReason,
+  TeammateDelivery,
   TeammateRow,
   TeammateWaitReason,
   AgentContext,
@@ -330,6 +331,10 @@ Answer: ${answer}
       // deliberately NOT touched here — the worker's own status flip follows,
       // and a reason without it (a crash mid-transition) must still leave the
       // row readable as "idle with a known outcome".
+      //
+      // `delivery` is stored ALONGSIDE the reason, never folded into it: the
+      // lead must be able to tell "the phase completed" from "its report
+      // reached me", and a phase whose report was lost is not a deliverable.
       const reason = msg.reason as TeammateTerminalReason;
       if (reason !== 'completed' && reason !== 'blocked' && reason !== 'gave_up') {
         this.context.core.brief(
@@ -339,7 +344,45 @@ Answer: ${answer}
         );
         return;
       }
-      MemoryStore.updateTeammateTerminalReason(sender, reason);
+      const delivery = msg.delivery as TeammateDelivery;
+      if (delivery !== 'delivered' && delivery !== 'failed') {
+        this.context.core.brief(
+          'warn',
+          `@${sender}/terminal_reason`,
+          `ignored unknown delivery outcome '${String(delivery)}'`
+        );
+        return;
+      }
+      MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
+      this.statuses.set(sender, 'idle');
+      MemoryStore.updateTeammateStatus(sender, 'idle');
+      return;
+    }
+
+    if (msg.type === 'terminal_idle') {
+      // Outcome AND its status in ONE message, so the pair cannot be split.
+      //
+      // The worker awaits the acknowledgement this handler does not need to
+      // send explicitly — `process.send`'s own callback confirms the write.
+      // Recording both here (rather than waiting for a separate `status` flip)
+      // is what makes the record survive: the worker is usually KILLED right
+      // after entering idle, and a reason recorded only when some later status
+      // message arrives would lose the race against the exit.
+      const reason = msg.reason as TeammateTerminalReason;
+      const delivery = msg.delivery as TeammateDelivery;
+      const knownReason = reason === 'completed' || reason === 'blocked' || reason === 'gave_up';
+      const knownDelivery = delivery === 'delivered' || delivery === 'failed';
+      if (!knownReason || !knownDelivery) {
+        this.context.core.brief(
+          'warn',
+          `@${sender}/terminal_idle`,
+          `ignored unknown terminal outcome '${String(reason)}'/'${String(delivery)}'`
+        );
+        return;
+      }
+      MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
+      this.statuses.set(sender, 'idle');
+      MemoryStore.updateTeammateStatus(sender, 'idle');
       return;
     }
 
@@ -579,6 +622,8 @@ Answer: ${answer}
       name: stored.name,
       role: stored.role,
       status: (this.statuses.get(name) || stored.status) as TeammateStatus,
+      terminalReason: stored.terminalReason,
+      terminalDelivery: stored.terminalDelivery,
       process: this.processes.get(name),
       prompt: stored.prompt,
       createdAt: stored.createdAt
@@ -601,7 +646,12 @@ Answer: ${answer}
       // A row that carries it is a FINISHED phase whose outcome is known;
       // `status: 'idle'` alone is a teammate resting between phases and must
       // not be read as completion.
+      //
+      // `terminalDelivery` MUST travel with it: the receipt answers "did the
+      // report reach me", and a row that drops this field makes every finished
+      // phase read as "delivery unrecorded" no matter what the worker reported.
       if (t.terminalReason) row.terminalReason = t.terminalReason;
+      if (t.terminalDelivery) row.terminalDelivery = t.terminalDelivery;
       return row;
     });
   }

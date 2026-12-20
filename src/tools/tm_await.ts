@@ -4,7 +4,7 @@
  * Scope: ['main'] - Only lead agent can await teammates
  */
 
-import type { ToolDefinition, AgentContext, TeammateTerminalReason } from '../types.js';
+import type { ToolDefinition, AgentContext, TeammateTerminalReason, TeammateDelivery } from '../types.js';
 
 /**
  * Longest single slice handed to awaitTeammates when a budget is in play.
@@ -65,8 +65,24 @@ export const tmAwaitTool: ToolDefinition = {
       // so a teammate that gave up after N empty turns reports exactly like one
       // that finished its work. Attach the recorded terminal reason so the lead
       // can tell "completed" from "blocked" from "gave up".
+      //
+      // The aggregate receipt covers ONLY the teammates that were still working
+      // when this wait began. `all done` means "nobody is working", which also
+      // holds when every teammate was already idle before the call; counting
+      // those as participants would report an idle-onlooker as an unfinished
+      // phase it was never part of. A NAMED wait reports just that one.
+      const participants = name
+        ? [name]
+        : ctx.team
+            .listTeammates()
+            .filter((t) => t.status === 'working')
+            .map((t) => t.name);
       const receipt =
-        reason === 'timeout' ? teammateEvidence(ctx, name) : reason === 'all done' ? terminalReceipt(ctx, name) : '';
+        reason === 'timeout'
+          ? teammateEvidence(ctx, name)
+          : reason === 'all done'
+            ? terminalReceipt(ctx, participants)
+            : '';
       return reasonToMessage(reason) + receipt;
     } catch (error: unknown) {
       const err = error as Error;
@@ -175,17 +191,53 @@ function teammateEvidence(ctx: AgentContext, name: string | undefined): string {
  * silently omitted (an old worker row, or a terminal branch that skipped the
  * write) — silence would read as "completed".
  */
-function terminalReceipt(ctx: AgentContext, name: string | undefined): string {
-  const scoped = name ? ctx.team.listTeammates().filter((t) => t.name === name) : ctx.team.listTeammates();
+function terminalReceipt(ctx: AgentContext, scope: string[] | undefined): string {
+  const all = ctx.team.listTeammates();
+  const scoped = scope ? all.filter((t) => scope.includes(t.name)) : all;
   if (scoped.length === 0) return '';
-  const lines = scoped.map((t) => `- ${t.name}: ${terminalReasonText(t.terminalReason)} (status=${t.status})`);
+  const lines = scoped.map(
+    (t) =>
+      `- ${t.name}: ${terminalReasonText(t.terminalReason)}${deliveryText(t.terminalDelivery)} (status=${t.status})`
+  );
   const completed = scoped.filter((t) => t.terminalReason === 'completed').length;
+  const delivered = scoped.filter((t) => t.terminalReason === 'completed' && t.terminalDelivery === 'delivered').length;
+  const undelivered = scoped.filter((t) => t.terminalReason === 'completed' && t.terminalDelivery === 'failed').length;
   const unfinished = scoped.length - completed;
+  // "No delivery recorded" is NOT delivery: it is the absence of the fact. A
+  // verdict that reads it as success would contradict its own per-teammate
+  // lines, claiming the report reached the lead while the detail says nothing
+  // is known — the exact false success this record exists to prevent.
   const verdict =
-    unfinished === 0
-      ? 'Every waited-for teammate recorded a completed phase.'
-      : `${completed} of ${scoped.length} teammates completed; ${unfinished} ended WITHOUT completing — inspect the reason above before treating the phase as delivered.`;
+    unfinished > 0
+      ? `${completed} of ${scoped.length} teammates completed; ${unfinished} ended WITHOUT completing — ` +
+        'inspect the reason above before treating the phase as delivered.'
+      : undelivered > 0
+        ? `${completed} teammate(s) completed, but only ${delivered} report(s) were DELIVERED and ` +
+          `${undelivered} FAILED to reach you — the work is reported as done yet its result never arrived. ` +
+          'Ask for the report again.'
+        : delivered < completed
+          ? `${completed} teammate(s) completed; delivery is UNRECORDED for ${completed - delivered} of them, ` +
+            'so whether the result reached you is unknown. Read the report before relying on it.'
+          : 'Every waited-for teammate completed its phase and its report reached you.';
   return `\nTerminal outcomes:\n${lines.join('\n')}\n${verdict}`;
+}
+
+/**
+ * Whether the report for a recorded outcome reached the lead's mailbox.
+ *
+ * A separate sentence from the outcome on purpose: a completed phase whose
+ * mail failed is still completed work, but its deliverable never arrived — the
+ * lead must be able to act on the second fact without doubting the first.
+ */
+function deliveryText(delivery: TeammateDelivery | undefined): string {
+  switch (delivery) {
+    case 'delivered':
+      return '';
+    case 'failed':
+      return ' — its report was NOT DELIVERED to your mailbox';
+    default:
+      return ' (no delivery recorded)';
+  }
 }
 
 /** Human wording for a recorded terminal reason (and for its absence). */

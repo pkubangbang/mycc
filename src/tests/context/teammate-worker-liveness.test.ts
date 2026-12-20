@@ -128,29 +128,29 @@ describe('teammate-worker — terminal states are observable', () => {
   ] as const;
 
   for (const t of TERMINALS) {
-    it(`'${t.decision}' mails, marks '${t.reason}', then idles — in that order`, () => {
+    it(`'${t.decision}' mails, then marks '${t.reason}' WITH its delivery, then idles — in that order`, () => {
       // Order is the contract: `enterIdleState` stops the lead's `tm_await`
       // (parent/team.ts), so a reason or a mail written after it races the
-      // wake-up it exists to explain. `finish` is measured from its own
-      // `markTerminal` call (a branch with a single mail statement has no
-      // separate mail anchor before it).
+      // wake-up it exists to explain. Every branch orders the same way:
+      // deliver first, then record the outcome together with whether the
+      // delivery actually landed.
       const branch = branches()[t.decision];
       expect(branch, `no '${t.decision}' branch`).toBeTruthy();
       const title = branch.indexOf(`'${t.title}'`);
-      const mark = branch.indexOf(`markTerminal('${t.reason}')`);
+      const mail = branch.indexOf('sendTerminalMail(');
+      const mark = branch.indexOf(`markTerminal('${t.reason}', delivered)`);
       const idle = branch.indexOf('enterIdleState(triologue)');
       expect(title, `'${t.title}' missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
-      expect(mark, `markTerminal('${t.reason}') missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+      expect(mail, `sendTerminalMail missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+      expect(mark, `markTerminal('${t.reason}', delivered) missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(
+        0
+      );
       expect(idle, `idle transition missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
-      // The mail precedes the mark, and the mark precedes the idle — the order
-      // the lead's wake-up depends on. A branch that carries its mail inside
-      // the mark statement itself has no separate title to order, so only the
-      // mark/idle order is checked there.
-      if (t.decision !== 'finish') {
-        const mail = branch.indexOf('sendTerminalMail(');
-        expect(mail, `sendTerminalMail missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
-        expect(mail).toBeLessThan(mark);
-      }
+      expect(branch).toContain('const delivered = sendTerminalMail(');
+      // Delivery is decided BEFORE the outcome is recorded: recording first
+      // would persist a completion whose report is then lost, which is the
+      // false-success receipt this ordering exists to prevent.
+      expect(mail).toBeLessThan(mark);
       expect(mark).toBeLessThan(idle);
     });
   }
@@ -166,12 +166,15 @@ describe('teammate-worker — terminal states are observable', () => {
   });
 
   it('the terminal notice is worded from its delivery result, never asserted', () => {
-    // `sendTerminalMail` returns false when the mailbox write throws; a note
-    // that claims "the lead has been notified" regardless would be a lie in
-    // the one case that matters.
+    // `sendTerminalMail` returns false when the mailbox write throws. Every
+    // branch now reads that boolean: the two that word a SYSTEM note use it to
+    // pick their wording, and `finish` — the one that used to DISCARD it — now
+    // marks the phase with the delivery outcome and warns when the report was
+    // lost.
     const block = noToolBlock();
-    expect(block.match(/const delivered = sendTerminalMail\(/g)?.length).toBe(2);
+    expect(block.match(/const delivered = sendTerminalMail\(/g)?.length).toBe(3);
     expect(block.match(/delivered\s*\n?\s*\?/g)?.length).toBe(2);
+    expect(block.match(/markTerminal\('[a-z_]+', delivered\)/g)?.length).toBe(3);
   });
 
   it('every terminal reason has a writer and a reader', () => {
@@ -180,14 +183,18 @@ describe('teammate-worker — terminal states are observable', () => {
     // store is a module-level Map and the worker is a separate process that
     // never holds the parent-created teammate row (`updateTeammateTerminalReason`
     // returns false rather than throwing), so the reason must cross IPC.
+    // The three branches carry the DELIVERY outcome with the reason: a phase
+    // that completed while its report was lost is two facts, and the record
+    // must hold both.
     expect(worker.match(/markTerminal\('/g)).toHaveLength(3);
-    expect(worker).toContain('sendTerminalReason(reason);');
+    expect(worker.match(/markTerminal\('[a-z_]+', delivered\)/g)).toHaveLength(3);
+    expect(worker).toContain('sendTerminalReason(reason, delivered ?');
     expect(worker).not.toContain('MemoryStore.updateTeammateTerminalReason');
-    expect(worker).toContain('function markTerminal(reason: TeammateTerminalReason): void {');
+    expect(worker).toContain('function markTerminal(reason: TeammateTerminalReason, delivered: boolean): void {');
     // The receiver: the parent handles the notification and clears the reason
     // when a new working phase begins (otherwise a crash inherits `completed`).
     expect(parent).toContain("if (msg.type === 'terminal_reason') {");
-    expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, reason);');
+    expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);');
     expect(parent).toContain('MemoryStore.updateTeammateTerminalReason(sender, undefined);');
   });
 });

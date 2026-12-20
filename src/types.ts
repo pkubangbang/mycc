@@ -488,6 +488,21 @@ export type TeammateWaitReason = 'all done' | 'failed' | 'holding' | 'mail' | 's
 export type TeammateTerminalReason = 'completed' | 'blocked' | 'gave_up';
 
 /**
+ * Whether the mail carrying the terminal report actually reached the lead's
+ * mailbox — a SEPARATE dimension from {@link TeammateTerminalReason}.
+ *
+ * Execution outcome answers "what did the worker decide about its work";
+ * delivery answers "did the lead receive the report". Collapsing them into one
+ * field would lose one of the two: a phase can complete and still have its
+ * report lost, and the lead must never read that as a delivered result.
+ *
+ * `'failed'` means `ctx.team.mailTo` threw while appending the mailbox file,
+ * so nothing is on disk. A worker that never reported (crash, clean exit)
+ * leaves this field absent.
+ */
+export type TeammateDelivery = 'delivered' | 'failed';
+
+/**
  * Teammate - child process agent
  */
 export interface Teammate {
@@ -498,6 +513,10 @@ export interface Teammate {
    *  {@link TeammateTerminalReason}). Absent while working, or on a
    *  crash/clean-exit where `status` already says what happened. */
   terminalReason?: TeammateTerminalReason;
+  /** Whether the report for that terminal state reached the lead (see
+   *  {@link TeammateDelivery}). Travels with `terminalReason`: both describe
+   *  the SAME phase and are cleared together. */
+  terminalDelivery?: TeammateDelivery;
   process?: ChildProcess;
   prompt?: string;
   createdAt: Date;
@@ -515,6 +534,7 @@ export interface TeammateRow {
   role: string;
   status: TeammateStatus;
   terminalReason?: TeammateTerminalReason;
+  terminalDelivery?: TeammateDelivery;
 }
 
 // ============================================================================

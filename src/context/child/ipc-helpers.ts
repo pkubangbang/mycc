@@ -5,7 +5,7 @@
  * Mail from teammates goes through ctx.mail (file-based), not here.
  */
 
-import type { TeammateStatus, TeammateTerminalReason } from '../../types.js';
+import type { TeammateStatus, TeammateTerminalReason, TeammateDelivery } from '../../types.js';
 
 /**
  * Pending request tracking
@@ -144,7 +144,55 @@ export function sendStatus(status: TeammateStatus): void {
  * worker is a separate `spawnTsx` process). A local write returns `false` and
  * the reason is lost — no exception to catch. The IPC notification is the only
  * channel, so the reason travels the same wire as `status`.
+ *
+ * `delivery` rides along because the transport outcome is a fact only this side
+ * can observe (it is the side that attempted the mailbox append), while the lead
+ * is the side that needs it.
+ *
+ * `process.send` is ASYNCHRONOUS, and a worker can be killed between sending
+ * and flushing (see the lifecycle handlers in teammate-worker.ts). The returned
+ * promise settles once the message is on the wire, so a caller that cannot rely
+ * on later turns can await it instead of hoping the process outlives the write.
  */
-export function sendTerminalReason(reason: TeammateTerminalReason): void {
-  ipc.sendNotification('terminal_reason', { reason });
+export function sendTerminalReason(reason: TeammateTerminalReason, delivery: TeammateDelivery): Promise<void> {
+  return new Promise((resolve) => {
+    if (!process.send) {
+      resolve();
+      return;
+    }
+    try {
+      process.send({ type: 'terminal_reason', reason, delivery }, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Report the terminal reason AND the idle status as ONE acknowledged write, and
+ * resolve only once the message is on the wire.
+ *
+ * Two separate sends are not safe here. The parent stops waiting the moment no
+ * teammate is `working`, so the status must arrive — but the worker is usually
+ * killed rather than unwound (the lifecycle handlers call `process.exit` from a
+ * `setImmediate`), and that gives an in-flight `process.send` no chance to
+ * flush. A real run showed the consequence: the parent saw the teammate go idle
+ * while the reason/delivery it had just been told never landed, and the receipt
+ * read "completed (no delivery recorded)".
+ *
+ * Combining them makes the pair atomic at the receiving end too: the parent
+ * handles one message, so it cannot see `idle` derived from a reason-less state.
+ */
+export function sendTerminalIdle(reason: TeammateTerminalReason, delivery: TeammateDelivery): Promise<void> {
+  return new Promise((resolve) => {
+    if (!process.send) {
+      resolve();
+      return;
+    }
+    try {
+      process.send({ type: 'terminal_idle', reason, delivery }, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
 }

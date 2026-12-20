@@ -35,7 +35,7 @@ import { cancelProcess, getProcessSignal } from '../loop/cancel-token.js';
 import { isCancellation } from '../loop/cancellation.js';
 import { composeTurnWatchdog, type TurnWatchdog } from './turn-watchdog.js';
 import { JsonlTranscriptWriter, asAppendablePiece } from '../loop/triologue/transcript.js';
-import { ipc, sendStatus, sendTerminalReason } from './child/ipc-helpers.js';
+import { ipc, sendStatus, sendTerminalIdle } from './child/ipc-helpers.js';
 import { parseIntent, isReadOnlyVerb } from '../context/grant/intent-parser.js';
 import { formatMailNote } from '../peer/mail-identity.js';
 
@@ -153,29 +153,35 @@ function notifyLeadInBestEffort(title: string, text: string): boolean {
 /**
  * Mail the lead a TERMINAL notice, and tell the caller whether it landed.
  *
- * Unlike {@link notifyLeadInBestEffort} this is not best-effort by contract: a
- * terminal phase has no later turn in which to retry, so a silent delivery
- * failure would leave the lead concluding "finished" from a message it never
- * received. The caller uses the boolean to word its own SYSTEM note instead of
- * asserting a delivery that may not have happened.
- *
  * `ctx.team.mailTo` (child/team.ts) is a SYNCHRONOUS file append with no
  * internal try/catch, so "no throw" means the bytes are on disk. What it cannot
  * promise is that the LEAD is still alive to read them — that is out of scope
  * here and is what the status flip covers.
  */
 function sendTerminalMail(title: string, text: string): boolean {
-  return notifyLeadInBestEffort(title, text);
+  try {
+    ctx.team.mailTo('lead', title, text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Record WHY this phase ended, before the status flip to idle.
+ * Record WHY this phase ended AND whether the report reached the lead, before
+ * the status flip to idle.
  *
  * Order matters: `awaitTeammates` stops the lead's wait the moment no teammate
  * is `working`, so a reason reported after `enterIdleState()` would race the
  * wake-up it is supposed to explain. Reporting it first means a woken lead can
  * always read a reason; reporting it never means the lead reads a bare `idle`,
  * which is indistinguishable from completion.
+ *
+ * The two fields answer different questions and are reported together:
+ * `reason` is what the worker decided about its WORK, `delivered` is whether
+ * the report carrying it reached the lead's mailbox. A completed phase whose
+ * report was lost must not read as a delivered result, so the transport outcome
+ * travels as its own field instead of being folded into the reason.
  *
  * The record lives in the PARENT process: `MemoryStore` is a module-level Map
  * and this worker is a separate `spawnTsx` process whose copy holds no
@@ -184,8 +190,19 @@ function sendTerminalMail(title: string, text: string): boolean {
  * that reaches the authoritative record, which is why this goes through
  * `sendTerminalReason` rather than the store.
  */
-function markTerminal(reason: TeammateTerminalReason): void {
-  sendTerminalReason(reason);
+/**
+ * Close a phase: report the outcome AND the idle status in one acknowledged IPC
+ * write.
+ *
+ * The two facts belong on the same message. `enterIdleState` is normally
+ * entered and the worker KILLED soon after (the lifecycle handlers exit from a
+ * `setImmediate`), so a reason sent separately can lose the race against the
+ * exit while the status arrives — the parent then records `idle` with no
+ * delivery, which is exactly what a real run reported. Awaiting this promise
+ * before entering the wait loop means the bytes are on the wire first.
+ */
+async function markTerminalAndIdle(reason: TeammateTerminalReason, delivered: boolean): Promise<void> {
+  await sendTerminalIdle(reason, delivered ? 'delivered' : 'failed');
 }
 
 /**
@@ -692,7 +709,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
               `was sent, and this is an EMPTY OUTPUT stall rather than a no-tool-call stall. ` +
               `Consider sending mail with explicit instructions, or tm_remove.`
           );
-          markTerminal('gave_up');
+          await markTerminalAndIdle('gave_up', delivered);
           triologue.note(
             'SYSTEM',
             delivered
@@ -711,16 +728,28 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
         if (verdict.decision === 'finish') {
           // A contentful text-only turn with no open todo is the teammate saying
           // it has finished. The mail names the OUTCOME rather than being the
-          // outcome itself: `mailTo` returns void, so the authoritative record
-          // is the teammate row, and the mail is what the lead reads when it
-          // wakes. Neither needs a budget to have been declared (INV-1).
-          markTerminal('completed');
-          sendTerminalMail('Teammate phase completed', assistantMessage.content || '');
+          // outcome itself: the authoritative record is the teammate row, and
+          // the mail is what the lead reads when it wakes. Neither needs a
+          // budget to have been declared (INV-1).
+          //
+          // Delivery is recorded SEPARATELY from the decision: a completed
+          // phase whose report never left this process is not a delivered
+          // result, and the lead must be able to tell the two apart.
+          const delivered = sendTerminalMail('Teammate phase completed', assistantMessage.content || '');
+          await markTerminalAndIdle('completed', delivered);
+          if (!delivered) {
+            triologue.note(
+              'SYSTEM',
+              'This phase completed but the completion mail could NOT be delivered — the lead will see this ' +
+                'teammate go idle without the report. Entering idle; recover by mailing again on the next phase.'
+            );
+          }
           const result = await enterIdleState(triologue);
           if (result === 'shutdown') {
             process.exit(0);
           }
-          // Resume work phase — re-arm the bounded reminders for the next phase.
+          // Resume work phase — the reminders re-arm for the next phase; the
+          // PARENT clears the finished phase's reason when it sees `working`.
           budgetNudges = 0;
           noToolStreak = 0;
           continue;
@@ -744,7 +773,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
 [BLOCKED: ${streakNote} while todos were still open — this phase is NOT complete. ` +
               `Send explicit instructions, or tm_remove to release the name.]`
           );
-          markTerminal('blocked');
+          await markTerminalAndIdle('blocked', delivered);
           triologue.note(
             'SYSTEM',
             delivered
