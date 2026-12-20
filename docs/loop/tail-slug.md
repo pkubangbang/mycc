@@ -3,13 +3,13 @@
 An agent turn's reply is printed in a **letterbox**, and the reply's closing
 segment is its **finale**. A **tailslug** is the registry-checked token a model
 may hang off the very END of the finale (`#requestContinuation`,
-`#requestConclusion`, `#requestPriority`): the model declares a state about its own reply, and the
+`#requestConclusion`): the model declares a state about its own reply, and the
 harness audits that declaration instead of inferring one — it is a declaration,
 not a skill keyword, and nothing about it is ever scored or matched.
 
 A tailslug changes how `stop.ts` treats the end of the turn. Implemented in
 `src/utils/tail-slug.ts` (`END_TAIL_SLUGS`, `parseTailSlug`, `splitTailSlug`,
-`closesWithConclusion`, `closesWithPriority`); module and identifiers use the same tailslug vocabulary
+`closesWithConclusion`); module and identifiers use the same tailslug vocabulary
 as this document.
 
 ## Grammar
@@ -33,7 +33,6 @@ closes with a registered tailslug, and the result is `{}` otherwise (never
 |---|---|
 | `#requestContinuation` | "I am not finished." With zero pinned guards, arms the zero-guard check in `stop-prevent-stop.ts` (see below). |
 | `#requestConclusion` | "This reply closes a chapter." Never holds the turn. STOP runs ONE checker fork to judge the claim and, when it holds, synthesizes a `mycc_title` round-trip in front of the reply before the letterbox prints — which is what triggers title-anchor archiving. |
-| `#requestPriority` | "Audit my todo list." Never holds the turn. STOP runs ONE checker fork (`states/stop-priority.ts`) over the conversation plus the current todo list; when the verdict says the list is deficient (`replace:true`), the list is replaced — items recreated in priority order (`replace:true` + `[]` clears it) — and a `todo_update` brief updates the WebUI TodoCard. |
 
 ## What `#requestConclusion` does
 

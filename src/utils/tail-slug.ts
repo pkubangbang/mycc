@@ -53,15 +53,7 @@ export const END_TAIL_SLUGS = {
    * round-trip in front of the reply (see states/stop-conclusion.ts) so the
    * chapter is named and title-anchor archiving fires.
    */
-  requestConclusion: true,
-  /**
-   * "Audit my todo list." Never holds the turn: STOP runs one checker fork
-   * over the conversation plus the current todo list and, when the verdict
-   * says the list is deficient, replaces it (recreated items in priority
-   * order; an empty item list on replace:true CLEARS the list) — see
-   * states/stop-priority.ts.
-   */
-  requestPriority: true
+  requestConclusion: true
 } as const;
 
 export type TailSlugName = keyof typeof END_TAIL_SLUGS;
@@ -74,14 +66,6 @@ export type TailSlugName = keyof typeof END_TAIL_SLUGS;
  */
 export function closesWithConclusion(text: string | undefined): boolean {
   return parseTailSlug(text ?? '').name === 'requestConclusion';
-}
-
-/**
- * Whether `text` CLOSES with `#requestPriority` — read by STOP to decide
- * whether to run the todo-list audit (states/stop-priority.ts).
- */
-export function closesWithPriority(text: string | undefined): boolean {
-  return parseTailSlug(text ?? '').name === 'requestPriority';
 }
 
 /**

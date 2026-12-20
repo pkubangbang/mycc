@@ -16,29 +16,15 @@ describe('END_TAIL_SLUGS registry', () => {
     expect(END_TAIL_SLUGS.requestContinuation).toBe(true);
   });
 
-  it('registers requestConclusion and requestPriority', () => {
+  it('registers requestConclusion', () => {
     expect(END_TAIL_SLUGS.requestConclusion).toBe(true);
-    expect(END_TAIL_SLUGS.requestPriority).toBe(true);
   });
 });
 
-describe('parseTailSlug — requestPriority', () => {
-  it('detects a closing #requestPriority', () => {
-    expect(parseTailSlug('Audit my list. #requestPriority').name).toBe('requestPriority');
-    expect(parseTailSlug('Done #requestPriority\r\n \u00a0').name).toBe('requestPriority');
-  });
-
-  it('rejects a non-closing or punctuation-tailed #requestPriority', () => {
-    expect(parseTailSlug('#requestPriority.').name).toBeUndefined();
-    expect(parseTailSlug('mid #requestPriority body').name).toBeUndefined();
-    expect(parseTailSlug('foo#requestPriority').name).toBeUndefined();
-  });
-
-  it('splits the closing #requestPriority from the body', () => {
-    expect(splitTailSlug('List looks stale. #requestPriority')).toEqual({
-      name: 'requestPriority',
-      body: 'List looks stale.'
-    });
+describe('parseTailSlug — requestConclusion', () => {
+  it('detects a closing #requestConclusion', () => {
+    expect(parseTailSlug('Chapter closed. #requestConclusion').name).toBe('requestConclusion');
+    expect(parseTailSlug('Done #requestConclusion\r\n \u00a0').name).toBe('requestConclusion');
   });
 });
 

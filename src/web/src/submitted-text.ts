@@ -24,7 +24,7 @@ const ANSI_ESC = /\x1b[@-Z\\-_]/g;
 // sees it (src/utils/tail-slug.ts END_TAIL_SLUGS); an unregistered `#123` issue
 // reference, or a registered tailslug quoted inside prose, is user text and must
 // keep matching.
-const REGISTERED_TAIL_SLUGS = new Set(['requestContinuation', 'requestConclusion', 'requestPriority']);
+const REGISTERED_TAIL_SLUGS = new Set(['requestContinuation', 'requestConclusion']);
 // MUST stay byte-identical in behaviour to CLOSING_RE in src/utils/tail-slug.ts:
 // this is the client's copy of the server's rule, so a tail accepted there and
 // refused here makes the echo miss its durable row (a duplicated user bubble).

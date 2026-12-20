@@ -39,17 +39,6 @@ triggers title-anchor archiving of the transcript.
 Use it only when a whole chapter genuinely ends — never as a habit, and never
 together with `#requestContinuation` (only the last token counts).
 
-### `#requestPriority` — "Audit my todo list."
-
-Never holds the turn. STOP runs one checker fork over the same conversation
-plus the current todo list and recreates the list **only when deficient**:
-`replace:true` with items rebuilds it in priority order (re-pinning
-pinned/preventStop entries, creating the list from scratch when it was empty),
-`replace:true` with an empty array clears it, and `replace:false` (also the
-fail-closed parse of any malformed verdict) leaves it alone. A `todo_update`
-brief after a replace updates the WebUI todo card. Fail-open on every fork
-error; the slug never blocks stopping.
-
 ## Display: rendered verbatim, never stripped
 
 Every surface shows the closing token exactly as written — terminal letterbox,
