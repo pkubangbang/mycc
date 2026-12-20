@@ -57,6 +57,23 @@ let budgetSent = false;
 let startTime = 0;
 let deadlineMs = 0; // Absolute deadline in ms (computed from eta)
 
+// True once the first LLM turn has actually run — i.e. the worker is working,
+// independent of whether it ever declared an ETA. Heartbeats are gated on this,
+// not on `budgetSent`: a teammate forbidden to call mail_to still needs its
+// liveness visible to the lead.
+let workStarted = false;
+
+// === Bounded no-tool-call reminders ===
+// A REMINDER the model cannot satisfy (it is forbidden to call the tool being
+// requested) re-enters the loop verbatim and becomes a pure text self-loop: no
+// tool call, no idle, and no event that could wake the lead's tm_await. Every
+// such reminder therefore saturates after a bounded number of injections, and
+// the turn is then closed into a terminal state (completion mail + idle).
+// MAX_BUDGET_NUDGES bounds the "request a time budget" nag;
+// MAX_NO_TOOL_STREAK bounds text-only turns that made no tool call at all.
+const MAX_BUDGET_NUDGES = 3;
+const MAX_NO_TOOL_STREAK = 4;
+
 // Heartbeat interval (30s)
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
@@ -357,6 +374,15 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
   let emptyTurnRetries = 0;
   const MAX_EMPTY_TURN_RETRIES = 3;
 
+  // Bounded reminder counters (see MAX_BUDGET_NUDGES / MAX_NO_TOOL_STREAK).
+  // `budgetNudges` counts injections of the "request a time budget" reminder;
+  // `noToolStreak` counts contentful text-only turns that made no tool call.
+  // Both reset on any tool call (forward progress) and are re-armed after a
+  // bounded-exhaustion idle, so a teammate that is later woken by fresh mail
+  // gets a fresh allowance instead of being forced idle on its first turn.
+  let budgetNudges = 0;
+  let noToolStreak = 0;
+
   // Check if tool result indicates error
   function isErrorResult(result: string): boolean {
     if (!result) return false;
@@ -384,6 +410,9 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
 
   while (!shutdownRequested) {
     sendStatus('working');
+    // The worker is running from its first turn on — heartbeat liveness must
+    // not wait for a mail_to(eta) that may never be permitted (see P3).
+    workStarted = true;
 
     const lastRole = triologue.getLastRole();
 
@@ -625,12 +654,15 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           continue;
         }
 
-        if (!budgetSent) {
-          triologue.note(
-            'REMINDER',
-            'Request a time budget from lead via mail_to(name="lead", eta=<seconds>, title="<subject>", content="<details>").'
-          );
-        } else if (!ctx.todo.hasOpenTodo()) {
+        // Completion FIRST (INV-1: liveness must not depend on telemetry).
+        // A contentful text-only turn with no open todo is the teammate saying
+        // it has finished; the completion mail goes through ctx.team.mailTo,
+        // whose eta argument is OPTIONAL — so neither the mail nor the idle
+        // transition needs a budget to have been declared via the mail_to tool.
+        // Gating this behind `!budgetSent` (the old branch order) made the
+        // terminal state unreachable for any teammate that could not or was
+        // not allowed to call mail_to.
+        if (!ctx.todo.hasOpenTodo()) {
           // No open todos and the LLM produced a CONTENTFUL text-only turn —
           // likely done. Auto-mail that content to lead (never empty; the
           // empty case was handled above).
@@ -639,8 +671,66 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           if (result === 'shutdown') {
             process.exit(0);
           }
-          // Resume work phase
+          // Resume work phase — re-arm the bounded reminders for the next phase.
+          budgetNudges = 0;
+          noToolStreak = 0;
           continue;
+        }
+
+        // Open todo + a text-only turn. `noToolStreak` bounds this branch: an
+        // unbounded reminder here spins the same text forever (INV-2).
+        noToolStreak++;
+        if (noToolStreak > MAX_NO_TOOL_STREAK) {
+          // The turn never converts into a tool call. Close it into a terminal
+          // state instead of re-prompting a fifth time, and make the close
+          // OBSERVABLE: `enterIdleState` only reports status, so a lead sitting
+          // in `tm_await` would see "idle" with no reason and no deliverable.
+          // The completion mail is what ends that wait, and its title says
+          // whether the phase finished or stalled.
+          notifyLeadInBestEffort(
+            `WARNING: ${teammateName} made no tool call`,
+            `Teammate "${teammateName}" produced ${MAX_NO_TOOL_STREAK} consecutive turns with no tool call ` +
+              `while todos were still open, and is entering idle. Partial output:\n${assistantMessage.content || '(none)'}`
+          );
+          // The cap exit required by the model's OpenTodoAtCap: mail, THEN idle.
+          ctx.team.mailTo(
+            'lead',
+            'Teammate phase blocked',
+            `${assistantMessage.content || ''}
+
+[todos still open after ${MAX_NO_TOOL_STREAK} consecutive turns with no tool call — this phase is BLOCKED, not complete. Send explicit instructions or tm_remove.]`
+          );
+          triologue.note(
+            'SYSTEM',
+            `Made no tool call for ${MAX_NO_TOOL_STREAK} consecutive turns. The lead has been notified; ` +
+              `entering idle to resume mail polling.`
+          );
+          noToolStreak = 0;
+          budgetNudges = 0;
+          const result = await enterIdleState(triologue);
+          if (result === 'shutdown') {
+            process.exit(0);
+          }
+          continue;
+        }
+
+        // Budget reminder, saturating at MAX_BUDGET_NUDGES. It no longer
+        // `continue`s into a self-loop: the nudge is injected and the turn then
+        // falls through to the same terminal-state decision, so a teammate that
+        // genuinely cannot mail still reaches idle in bounded turns.
+        if (!budgetSent && budgetNudges < MAX_BUDGET_NUDGES) {
+          budgetNudges++;
+          triologue.note(
+            'REMINDER',
+            'Request a time budget from lead via mail_to(name="lead", eta=<seconds>, title="<subject>", content="<details>").'
+          );
+        } else if (!budgetSent) {
+          triologue.note(
+            'SYSTEM',
+            `The time-budget reminder was suppressed after ${MAX_BUDGET_NUDGES} attempts — mail_to is evidently ` +
+              `unavailable to this teammate. Deliver in your reply instead: your ending words are mailed to the lead ` +
+              `automatically on a text-only turn with no open todos.`
+          );
         } else {
           triologue.note(
             'REMINDER',
@@ -679,6 +769,12 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
 
           // Track budget from mail_to call.
           //
+          // A REJECTED call must not latch `budgetSent`: mail_to.ts returns
+          // without emitting `eta_update` when eta is missing, non-integer or
+          // above 86400s, so a latched flag would hide the missing budget from
+          // the nudge and the heartbeat (and the lead would never get a
+          // deadline). Only a successful call with eta>0 counts as declared.
+          //
           // The deadline must be refreshed on EVERY eta>0 mail — not only the
           // first — otherwise a teammate's own view of its budget freezes at
           // the initial eta while the LEAD's view keeps extending (mail_to.ts
@@ -695,23 +791,27 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // the turn cap after an extension and makes the nudge followable.
           //
           // `budgetSent` remains a one-way latch (it gates the "request a
-          // budget" nudge and the heartbeat), so the one-time side effects
-          // (startTime / lastHeartbeatTime) are initialized only on the first
-          // budget — heartbeat elapsed time must not reset on each extension.
-          if (toolName === 'mail_to') {
+          // budget" nudge), so the one-time side effect (startTime) is
+          // initialized only on the first budget. The heartbeat is NOT gated on
+          // it — see `workStarted`.
+          if (toolName === 'mail_to' && !isErrorResult(output)) {
             const eta = args?.eta as number | undefined;
-            if (eta && eta > 0) {
+            if (typeof eta === 'number' && eta > 0) {
               const firstBudget = !budgetSent;
               budgetSent = true;
               deadlineMs = Date.now() + eta * 1000;
               if (firstBudget) {
                 startTime = Date.now();
-                lastHeartbeatTime = Date.now();
               }
             }
           }
 
           // Heartbeat every 30s to lead.
+          //
+          // Gated on `workStarted`, not `budgetSent`: the beat is the lead's
+          // only liveness evidence for a teammate that never declared (or was
+          // not allowed to declare) a budget, and withholding it is exactly what
+          // makes such a teammate indistinguishable from a dead one.
           //
           // Observation, not wake-up: this goes over `brief` (the `type:'log'`
           // IPC path the parent renders as an `@<name>/progress` line), NOT the
@@ -720,12 +820,12 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // COLLECT->LLM->STOP (a 30s beat beats the 60s wait valve, so the
           // cycle never ends). `mail` = "there is something to act on";
           // `brief` = "here is something to watch".
-          if (budgetSent && Date.now() - lastHeartbeatTime >= HEARTBEAT_INTERVAL_MS) {
+          if (workStarted && Date.now() - lastHeartbeatTime >= HEARTBEAT_INTERVAL_MS) {
             const elapsed = Math.round((Date.now() - startTime) / 1000);
-            ctx.core.brief('info', 'progress', `${elapsed}s elapsed, still working.`);
+            const budget = budgetSent ? '' : ', budget not declared';
+            ctx.core.brief('info', 'progress', `${elapsed}s elapsed, still working${budget}.`);
             lastHeartbeatTime = Date.now();
           }
-
           // Confusion scoring based on tool classification
           // Check for repetition (same tool in last 5 calls)
           const isRepetition = recentToolCalls.includes(toolName);

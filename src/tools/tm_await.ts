@@ -54,7 +54,13 @@ export const tmAwaitTool: ToolDefinition = {
       }
 
       const reason = await waitInSlices(ctx, name, explicitTimeout);
-      return reasonToMessage(reason);
+      // INV-5: a timeout must be diagnosable. "Timeout waiting for teammates"
+      // alone leaves the lead unable to tell a slow teammate from a silent one
+      // — and the silent one is exactly the case where the phase-complete mail
+      // never arrived. Attach each waited-for teammate's status and declared
+      // deadline so the lead can decide between waiting, mailing, and removing.
+      const receipt = reason === 'timeout' ? teammateEvidence(ctx, name) : '';
+      return reasonToMessage(reason) + receipt;
     } catch (error: unknown) {
       const err = error as Error;
       ctx.core.brief('error', 'tm_await', err.message);
@@ -120,6 +126,33 @@ async function waitInSlices(
     const declared = declaredDeadline();
     if (declared > deadline) deadline = declared;
   }
+}
+
+/**
+ * Liveness evidence for the waited-for teammates, appended to a timeout receipt.
+ *
+ * Reports `status` (working / idle / holding / failed) and the declared deadline
+ * (`getTeammateEtaDeadline`, already formatted) — the two facts that separate
+ * "still working but slow" from "never mailed completion". A teammate with no
+ * declared deadline is spelled out, because "no eta" is the exact symptom of a
+ * phase-complete mail that will never arrive.
+ */
+function teammateEvidence(ctx: AgentContext, name: string | undefined): string {
+  const scoped = name ? ctx.team.listTeammates().filter((t) => t.name === name) : ctx.team.listTeammates();
+  if (scoped.length === 0) return '';
+  const lines = scoped.map((t) => {
+    const deadline = ctx.team.getTeammateEtaDeadline(t.name);
+    const budget =
+      deadline === undefined
+        ? 'no ETA declared (mail_to(eta=…) never accepted)'
+        : `${deadline <= Date.now() ? 'ETA elapsed' : 'ETA'} at ${new Date(deadline).toISOString()}`;
+    return `- ${t.name}: status=${t.status}, ${budget}`;
+  });
+  return (
+    `\nWaited-for teammates at timeout:\n${lines.join('\n')}\n` +
+    `A teammate still 'working' without a fresh ETA may be emitting text-only turns — mail it an explicit instruction, ` +
+    `or tm_remove it to release the name.`
+  );
 }
 
 /** Map a TeammateWaitReason to a user-facing message. */

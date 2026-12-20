@@ -186,4 +186,31 @@ describe('tm_await — wait bound', () => {
     expect(awaitSpy).not.toHaveBeenCalled();
     expect(out).toContain('No teammates to wait for');
   });
+
+  it('a timeout receipt names each teammate status and declared deadline', async () => {
+    // INV-5: the lead must be able to tell "slow" from "silent" without another
+    // round trip. Delete `teammateEvidence` from the handler and these two
+    // assertions fail.
+    const { ctx } = makeCtx({
+      teammates: [
+        { name: 'dev1', status: 'working' },
+        { name: 'dev2', status: 'idle' }
+      ],
+      eta: { dev2: clock + 60_000 },
+      reasons: ['timeout']
+    });
+
+    const out = await run(ctx, { timeout: 1000 });
+
+    expect(out).toContain('dev1: status=working, no ETA declared');
+    expect(out).toContain('dev2: status=idle, ETA at');
+  });
+
+  it('a non-timeout reason carries no teammate evidence', async () => {
+    const { ctx } = makeCtx({ reasons: ['mail'] });
+
+    const out = await run(ctx, { name: 'dev1' });
+
+    expect(out).not.toContain('status=');
+  });
 });

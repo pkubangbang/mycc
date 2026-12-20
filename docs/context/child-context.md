@@ -253,7 +253,11 @@ class ChildTeam implements TeamModule {
 ### 状态转换
 
 1. **spawn → WORK**：收到 spawn 消息后开始工作
-2. **WORK → IDLE**：LLM 返回无工具调用，且无未完成的 todo（若仍有 open todo 则仅注入提醒继续工作，不进入 idle）；或连续网络失败达到上限（`MAX_CONSECUTIVE_FAILURES = 3`）后进入 idle 恢复邮件轮询
+2. **WORK → IDLE**：LLM 返回无工具调用，且无未完成的 todo（若仍有 open todo 则仅注入提醒继续工作，不进入 idle，但该提醒有上限）；或连续网络失败达到上限（`MAX_CONSECUTIVE_FAILURES = 3`）后进入 idle 恢复邮件轮询
+
+> **完成信不依赖 eta。** 完成出口走 `ctx.team.mailTo('lead', 'Teammate phase completed', …)`，其 `eta` 参数可省略（只有 `eta>0` 才额外发 `eta_update`），因此「ETA 必须」只约束 `mail_to` 工具调用，不约束完成信与 idle。完成出口排在预算提醒之前，`budgetSent` 为假不会阻塞队友进入 idle。
+
+> **提醒有上限。** 无工具调用的分支由两个计数器收敛到终态（`src/context/teammate-worker.ts:74-75` 的常量、`:377` 的计数器）：`MAX_BUDGET_NUDGES = 3` 限制「请求时间预算」提醒的注入次数，`MAX_NO_TOOL_STREAK = 4` 限制有 open todo 却没有工具调用的连续回合数；任一达限即给 lead 一次通知并 `enterIdleState()`，而不是把同一段文本无限再喂回模型。心跳由主循环入口的 `workStarted`（`:415`）门控而非 `budgetSent`（`:812`），未报预算时文案为 `budget not declared`。
 3. **IDLE → WORK**：收到新邮件或自动认领了任务
 4. **WORK → HOLDING**：调用 `question()` 等待用户回答
 5. **HOLDING → WORK**：收到用户回答后恢复工作
