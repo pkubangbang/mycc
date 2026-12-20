@@ -1,16 +1,28 @@
 /**
- * teammate-worker-liveness.test.ts — source-shape assertions for the teammate
+ * teammate-worker-liveness.test.ts — SOURCE-SHAPE assertions for the teammate
  * loop's terminal-state guarantees.
  *
  * `teammate-worker.ts` is a process entry point (it owns an IPC link, a
  * triologue file and a model loop), so it cannot be instantiated in a unit
- * test. What CAN be pinned is the ORDER AND GATING of its no-tool-call branch,
- * which is exactly what the defect was about: a reminder that sat in front of
- * the completion exit and re-entered itself forever whenever the model could
- * not (or was told not to) call mail_to.
+ * test. Its BEHAVIOUR — which branch a tool-less turn takes and how the
+ * counters move — is covered by `teammate-no-tool-decision.test.ts`, which
+ * calls the pure `decideNoToolCall` directly.
  *
- * Each assertion fails on the pre-fix source shape, so the file is a
- * regression gate, not documentation of the current text.
+ * What is left here is only what a pure function cannot express, because the
+ * contract IS the order of side effects inside the worker:
+ *
+ *   1. the branch decision is delegated (one call, no inline arithmetic), and
+ *      the completion exit is reachable without a declared budget (INV-1);
+ *   2. the budget reminder saturates instead of looping (INV-2);
+ *   3. every terminal branch mails the lead, marks the reason, THEN idles —
+ *      `enterIdleState` alone only wakes `tm_await`, it does not say why;
+ *   4. exactly ONE terminal mail per terminal event, worded from its delivery
+ *      result instead of asserting delivery;
+ *   5. the heartbeat keeps its time base (the first turn) and its channel.
+ *
+ * An anchor is a LITERAL fragment whose survival is itself part of the
+ * contract, never a proxy for "the branch still works" — that is the
+ * pure-function test's job.
  */
 
 import { describe, it, expect } from 'vite-plus/test';
@@ -20,83 +32,201 @@ import * as path from 'path';
 const WORKER_PATH = path.join(process.cwd(), 'src/context/teammate-worker.ts');
 const worker = fs.readFileSync(WORKER_PATH, 'utf-8');
 
-/** Index of `needle`, asserting it exists exactly once so order is meaningful. */
+/** Index of `needle`, asserting it exists at least once. */
 function at(needle: string): number {
   const first = worker.indexOf(needle);
   expect(first, `missing anchor: ${needle}`).toBeGreaterThanOrEqual(0);
-  expect(worker.indexOf(needle, first + 1), `duplicated anchor: ${needle}`).toBe(-1);
   return first;
 }
 
-describe('teammate-worker — liveness of the no-tool-call branch', () => {
-  it('declares the bounded-reminder constants', () => {
-    expect(worker).toContain('const MAX_BUDGET_NUDGES = 3;');
-    expect(worker).toContain('const MAX_NO_TOOL_STREAK = 4;');
+const NO_TOOL_BLOCK_END = '// Tool calls present — this is forward progress';
+
+/** The worker's no-tool-call branch, from its decision call to the tool loop. */
+function noToolBlock(): string {
+  return worker.slice(at('decideNoToolCall('), at(NO_TOOL_BLOCK_END));
+}
+
+/**
+ * The decision branches only — the reminder segment after the last branch is
+ * excluded, so a `continue`/`note` count is about the branches themselves.
+ */
+function branchRegion(): string {
+  const block = noToolBlock();
+  const lastBranch = block.lastIndexOf("if (verdict.decision === '");
+  const branchesEnd = block.indexOf('\n        }\n', lastBranch);
+  return block.slice(0, branchesEnd === -1 ? block.length : branchesEnd);
+}
+
+/**
+ * The reminder segment: the budget reminder and its two alternatives, which
+ * fall through to the single `continue` that closes the turn.
+ */
+function reminderRegion(): string {
+  return noToolBlock().slice(noToolBlock().indexOf('!budgetSent && budgetNudges < MAX_BUDGET_NUDGES'));
+}
+
+/** Split the no-tool block into its decision branches, keyed by decision. */
+function branches(): Record<string, string> {
+  const block = noToolBlock();
+  const marks: Array<{ decision: string; start: number }> = [];
+  const marker = "if (verdict.decision === '";
+  let pos = block.indexOf(marker);
+  while (pos !== -1) {
+    const end = block.indexOf("'", pos + marker.length);
+    marks.push({ decision: block.slice(pos + marker.length, end), start: pos });
+    pos = block.indexOf(marker, end);
+  }
+  expect(marks.length, 'expected one branch per decision').toBeGreaterThan(0);
+  const out: Record<string, string> = {};
+  marks.forEach((m, i) => {
+    out[m.decision] = block.slice(m.start, i + 1 < marks.length ? marks[i + 1].start : block.length);
+  });
+  return out;
+}
+
+describe('teammate-worker — no-tool-call branch wiring', () => {
+  it('delegates the branch decision to the pure function and persists what it returns', () => {
+    // The order of the four branches, and the counter arithmetic, live in
+    // teammate-no-tool-decision.ts — the worker only forwards state in and
+    // writes the returned counters back. A second inline copy of the decision
+    // would silently drift from the tested one.
+    expect(worker.match(/decideNoToolCall\(/g)).toHaveLength(1);
+    const block = noToolBlock();
+    const call = block.indexOf('decideNoToolCall(');
+    expect(block.indexOf('emptyTurnRetries = verdict.emptyTurnRetries;')).toBeGreaterThan(call);
+    expect(block.indexOf('noToolStreak = verdict.noToolStreak;')).toBeGreaterThan(call);
+    // Nothing may pre-increment before asking.
+    expect(block).not.toMatch(/emptyTurnRetries\+\+/);
+    expect(block).not.toMatch(/noToolStreak\+\+/);
   });
 
-  it('finishes BEFORE it nudges: the completion exit does not depend on budgetSent', () => {
-    // The completion mail and the idle transition are the terminal state; the
-    // budget reminder may only follow them, and must not gate them.
-    const completion = at('if (!ctx.todo.hasOpenTodo()) {\n          // No open todos');
-    const budgetNudge = at('budgetNudges < MAX_BUDGET_NUDGES');
-    expect(completion).toBeLessThan(budgetNudge);
-
-    // The old shape — "if (!budgetSent) { REMINDER } else if (!hasOpenTodo())"
-    // — put the reminder first. The bare `if (!budgetSent) {` that opened it may
-    // not survive; only the `!budgetSent && budgetNudges < MAX_…` cap may start
-    // a line. (A trailing `} else if (!budgetSent)` is the saturating branch's
-    // SYSTEM notice, which is intentional.)
+  it('the completion exit sits before the budget reminder and does not depend on budgetSent', () => {
+    const block = noToolBlock();
+    const finish = block.indexOf("if (verdict.decision === 'finish')");
+    const budgetGate = block.indexOf('!budgetSent && budgetNudges < MAX_BUDGET_NUDGES');
+    expect(finish).toBeGreaterThanOrEqual(0);
+    expect(budgetGate).toBeGreaterThan(finish);
+    // The old shape put the reminder first, keyed on `!budgetSent` alone.
     expect(worker).not.toMatch(/^\s{8}if \(!budgetSent\) \{/m);
     expect(worker).not.toMatch(/budgetSent\s*&&\s*!ctx\.todo\.hasOpenTodo\(\)/);
+    // ...and the finish branch carries no budget condition of its own.
+    expect(branches().finish).not.toContain('budgetSent');
   });
 
   it('the budget reminder saturates and falls through instead of looping', () => {
-    // `budgetNudges++` without a cap, or a `continue` straight after the note,
-    // would restore the self-loop this test exists to prevent.
-    const block = worker.slice(at('budgetNudges < MAX_BUDGET_NUDGES'), at('// Tool calls present — this is forward progress'));
-    expect(block).toContain('budgetNudges++;');
-    // The saturating branch injects at most one note; the terminal-state
-    // decision was already taken above it.
-    expect(block.match(/triologue\.note\(/g)?.length).toBe(3);
+    const reminder = reminderRegion();
+    expect(reminder).toContain('budgetNudges++;');
+    // Three branches for the segment as a whole (one note per terminal branch),
+    // and the REMINDER segment itself injects exactly ONE note per turn: the
+    // saturating REMINDER / its SYSTEM exhaustion notice, or the plain "no tool
+    // calls" reminder — never both, never a self-re-entry.
+    expect(reminder.match(/triologue\.note\(/g)?.length).toBe(3);
+    // Exactly one `continue` closes the turn, and it comes AFTER the note:
+    // a `continue` before it would re-enter the reminder forever.
+    expect(reminder.match(/continue;/g)?.length).toBe(1);
+    expect(reminder.indexOf('continue;')).toBeGreaterThan(reminder.lastIndexOf('triologue.note('));
+  });
+});
+
+describe('teammate-worker — terminal states are observable', () => {
+  /** Per terminal branch: the mark call, its reason, and its mail title. */
+  const TERMINALS = [
+    { decision: 'emptyGiveUp', reason: 'gave_up', title: 'Teammate phase blocked' },
+    { decision: 'finish', reason: 'completed', title: 'Teammate phase completed' },
+    { decision: 'blocked', reason: 'blocked', title: 'Teammate phase blocked' }
+  ] as const;
+
+  for (const t of TERMINALS) {
+    it(`'${t.decision}' mails, marks '${t.reason}', then idles — in that order`, () => {
+      // Order is the contract: `enterIdleState` stops the lead's `tm_await`
+      // (parent/team.ts), so a reason or a mail written after it races the
+      // wake-up it exists to explain. `finish` is measured from its own
+      // `markTerminal` call (a branch with a single mail statement has no
+      // separate mail anchor before it).
+      const branch = branches()[t.decision];
+      expect(branch, `no '${t.decision}' branch`).toBeTruthy();
+      const title = branch.indexOf(`'${t.title}'`);
+      const mark = branch.indexOf(`markTerminal('${t.reason}')`);
+      const idle = branch.indexOf('enterIdleState(triologue)');
+      expect(title, `'${t.title}' missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+      expect(mark, `markTerminal('${t.reason}') missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+      expect(idle, `idle transition missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+      // The mail precedes the mark, and the mark precedes the idle — the order
+      // the lead's wake-up depends on. A branch that carries its mail inside
+      // the mark statement itself has no separate title to order, so only the
+      // mark/idle order is checked there.
+      if (t.decision !== 'finish') {
+        const mail = branch.indexOf('sendTerminalMail(');
+        expect(mail, `sendTerminalMail missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+        expect(mail).toBeLessThan(mark);
+      }
+      expect(mark).toBeLessThan(idle);
+    });
+  }
+
+  it('each terminal branch sends exactly ONE mail', () => {
+    // The blocked branch used to send a best-effort WARNING and then a
+    // 'Teammate phase blocked' notice: both landed in unread-lead.jsonl, and
+    // COLLECT drains that mailbox in one pass — the same event, twice, with
+    // one write failure able to kill both.
+    const block = noToolBlock();
+    expect(block.match(/sendTerminalMail\(/g)?.length).toBe(3);
+    expect(block).not.toContain('notifyLeadInBestEffort(');
   });
 
-  it('an open-todo text-only turn is bounded and ends in enterIdleState', () => {
-    const streakCheck = at('if (noToolStreak > MAX_NO_TOOL_STREAK)');
-    const idleInside = worker.indexOf('enterIdleState(triologue)', streakCheck);
-    expect(idleInside).toBeGreaterThan(streakCheck);
-    // Re-armed before the idle so a later phase woken by mail is not forced
-    // idle on its first turn.
-    expect(worker.slice(streakCheck, idleInside)).toContain('noToolStreak = 0;');
+  it('the terminal notice is worded from its delivery result, never asserted', () => {
+    // `sendTerminalMail` returns false when the mailbox write throws; a note
+    // that claims "the lead has been notified" regardless would be a lie in
+    // the one case that matters.
+    const block = noToolBlock();
+    expect(block.match(/const delivered = sendTerminalMail\(/g)?.length).toBe(2);
+    expect(block.match(/delivered\s*\n?\s*\?/g)?.length).toBe(2);
   });
 
-  it('the open-todo cap mails the lead BEFORE it idles (the terminal state is observable)', () => {
-    // `enterIdleState` only flips the status; a lead inside tm_await learns
-    // nothing from it. The model's OpenTodoAtCap requires the cap to emit the
-    // completion mail and then idle, so the order is pinned here.
-    const streakCheck = at('if (noToolStreak > MAX_NO_TOOL_STREAK)');
-    const mail = worker.indexOf("'Teammate phase blocked'", streakCheck);
-    const idleInside = worker.indexOf('enterIdleState(triologue)', streakCheck);
-    expect(mail).toBeGreaterThan(streakCheck);
-    expect(idleInside).toBeGreaterThan(mail);
-    // The title must distinguish "blocked" from the completion path's
-    // "Teammate phase completed": the lead treats them differently.
-    expect(worker).toContain("ctx.team.mailTo('lead', 'Teammate phase completed'");
-    expect(worker).not.toMatch(/mailTo\('lead', 'Teammate phase completed',[\s\S]{0,400}blocked/);
+  it('every terminal reason has a writer and a reader', () => {
+    // The writer: markTerminal → MemoryStore.updateTeammateTerminalReason.
+    expect(worker.match(/markTerminal\('/g)).toHaveLength(3);
+    expect(worker).toContain('MemoryStore.updateTeammateTerminalReason(teammateName, reason);');
+    expect(worker).toContain('function markTerminal(reason: TeammateTerminalReason): void {');
   });
+});
 
-  it('the heartbeat is gated on workStarted, and says so when no budget was declared', () => {
+describe('teammate-worker — heartbeat liveness', () => {
+  it('is gated on workStarted, and says so when no budget was declared', () => {
     expect(worker).not.toContain('if (budgetSent && Date.now() - lastHeartbeatTime');
     expect(worker).toContain('if (workStarted && Date.now() - lastHeartbeatTime >= HEARTBEAT_INTERVAL_MS)');
     expect(worker).toContain("const budget = budgetSent ? '' : ', budget not declared';");
-    // workStarted flips at the top of the main loop, before any mail_to can run.
-    // (`while (!shutdownRequested)` also opens the idle poller, so the flag's
-    // position is what distinguishes the two loops, not the anchor's count.)
-    const loopTop = worker.indexOf('while (!shutdownRequested) {');
-    const flag = worker.indexOf('workStarted = true;', loopTop);
-    expect(flag).toBeGreaterThan(loopTop);
-    expect(flag).toBeLessThan(at('if (ctx.todo.hasOpenTodo()) {\n        const currentTodoState'));
   });
 
+  it('keeps its time base at the FIRST turn, not at the first declared budget', () => {
+    // Initialising `startTime` on the first `mail_to(eta>0)` makes an
+    // undeclared-budget heartbeat report `Date.now() - 0` ≈ 1.79e9 seconds.
+    // One assignment only, guarded by `startTime === 0`, inside the main loop.
+    expect(worker.match(/startTime = Date\.now\(\)/g)).toHaveLength(1);
+    expect(worker).toContain('if (startTime === 0) startTime = Date.now();');
+    const loopTop = worker.indexOf('while (!shutdownRequested) {');
+    expect(worker.indexOf('if (startTime === 0) startTime = Date.now();')).toBeGreaterThan(loopTop);
+    // The mail_to branch must not re-anchor it on a budget extension.
+    const mailBranch = worker.slice(at("if (toolName === 'mail_to' && !isErrorResult(output)) {"));
+    expect(mailBranch.slice(0, 300)).not.toContain('startTime =');
+  });
+
+  it('stays on the brief channel — never a mailbox write', () => {
+    // `hasNewMails()` is a `size > 0` check, so a heartbeat written into the
+    // mailbox makes every STOP see "new mail" forever and the 60s valve never
+    // drains: the lead could never go back to the prompt.
+    const beat = worker.slice(at("ctx.core.brief('info', 'progress'"));
+    const beatLine = beat.slice(0, beat.indexOf('\n'));
+    expect(beatLine).not.toContain('mailTo');
+    expect(beatLine).not.toContain('appendMail');
+    // `mail` = "there is something to act on"; `brief` = "watch this".
+    expect(worker.slice(at('if (workStarted && Date.now() - lastHeartbeatTime'), at("ctx.core.brief('info', 'progress'"))).not.toContain(
+      'appendMail'
+    );
+  });
+});
+
+describe('teammate-worker — budget latching', () => {
   it('a rejected mail_to does not latch budgetSent', () => {
     // mail_to.ts returns without emitting eta_update for a missing,
     // non-integer or out-of-range eta; latching on it would hide the missing

@@ -5,7 +5,7 @@
  * duration of the session. Data is lost when the process exits.
  */
 
-import type { Issue, Teammate, TeammateStatus } from '../types.js';
+import type { Issue, Teammate, TeammateStatus, TeammateTerminalReason } from '../types.js';
 
 // In-memory stores (session-scoped)
 const issues: Map<number, Issue> = new Map();
@@ -135,6 +135,26 @@ export function updateTeammateStatus(name: string, status: TeammateStatus): bool
   const teammate = teammates.get(name);
   if (!teammate) return false;
   teammate.status = status;
+  return true;
+}
+
+/**
+ * Record WHY a teammate reached its terminal state.
+ *
+ * Kept separate from `updateTeammateStatus` on purpose: a status write also
+ * happens for crashes and clean exits (where `status` alone is the whole
+ * story), while this field only exists when the WORKER decided it was done or
+ * blocked. Storing the reason with the status would let a later plain status
+ * write inherit a stale reason and re-label a crash as a finished phase.
+ */
+export function updateTeammateTerminalReason(name: string, reason: TeammateTerminalReason | undefined): boolean {
+  const teammate = teammates.get(name);
+  if (!teammate) return false;
+  if (reason === undefined) {
+    delete teammate.terminalReason;
+  } else {
+    teammate.terminalReason = reason;
+  }
   return true;
 }
 

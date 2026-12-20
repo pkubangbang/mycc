@@ -474,15 +474,47 @@ export type TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown' | 'fail
 export type TeammateWaitReason = 'all done' | 'failed' | 'holding' | 'mail' | 'steering' | 'esc' | 'timeout';
 
 /**
+ * Why a teammate stopped working, when it did so without crashing.
+ *
+ * `status = 'idle'` alone is AMBIGUOUS: a teammate goes idle both when its
+ * phase finished and when it gave up (no-tool-call cap, empty-turn cap). The
+ * lead's wait primitive reports the same `'all done'` for both, so without this
+ * field a failed phase is reported as a completed one — a WRONG answer, which
+ * the lead does not think to question, rather than a missing one.
+ *
+ * Written by the worker immediately before `enterIdleState()`, carried on the
+ * teammate record, and consumed by `tm_await`'s receipt.
+ */
+export type TeammateTerminalReason = 'completed' | 'blocked' | 'gave_up';
+
+/**
  * Teammate - child process agent
  */
 export interface Teammate {
   name: string;
   role: string;
   status: TeammateStatus;
+  /** Set when the teammate reached a terminal state it can explain (see
+   *  {@link TeammateTerminalReason}). Absent while working, or on a
+   *  crash/clean-exit where `status` already says what happened. */
+  terminalReason?: TeammateTerminalReason;
   process?: ChildProcess;
   prompt?: string;
   createdAt: Date;
+}
+
+/**
+ * The row shape `TeamModule.getTeammate` / `listTeammates` return.
+ *
+ * A row carrying `status: 'idle'` together with `terminalReason` is a FINISHED
+ * phase whose outcome is known; `'idle'` alone means the teammate is resting
+ * between phases and nothing should be concluded from it.
+ */
+export interface TeammateRow {
+  name: string;
+  role: string;
+  status: TeammateStatus;
+  terminalReason?: TeammateTerminalReason;
 }
 
 // ============================================================================
@@ -1218,7 +1250,7 @@ export interface IpcHandlerRegistration {
 export interface TeamModule {
   createTeammate(name: string, role: string, prompt: string): Promise<string>;
   getTeammate(name: string): Teammate | undefined;
-  listTeammates(): { name: string; role: string; status: TeammateStatus }[];
+  listTeammates(): TeammateRow[];
   /**
    * Absolute deadline (epoch ms) declared by `mail_to(eta=…)`, or undefined
    * when the teammate never declared a budget. A display/wait hint, NOT a

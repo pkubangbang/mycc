@@ -4,7 +4,7 @@
  * Scope: ['main'] - Only lead agent can await teammates
  */
 
-import type { ToolDefinition, AgentContext } from '../types.js';
+import type { ToolDefinition, AgentContext, TeammateTerminalReason } from '../types.js';
 
 /**
  * Longest single slice handed to awaitTeammates when a budget is in play.
@@ -59,7 +59,14 @@ export const tmAwaitTool: ToolDefinition = {
       // — and the silent one is exactly the case where the phase-complete mail
       // never arrived. Attach each waited-for teammate's status and declared
       // deadline so the lead can decide between waiting, mailing, and removing.
-      const receipt = reason === 'timeout' ? teammateEvidence(ctx, name) : '';
+      //
+      // 'all done' is the other receipt that has to be diagnosable: it is
+      // raised by `enterIdleState` for EVERY terminal branch (parent/team.ts),
+      // so a teammate that gave up after N empty turns reports exactly like one
+      // that finished its work. Attach the recorded terminal reason so the lead
+      // can tell "completed" from "blocked" from "gave up".
+      const receipt =
+        reason === 'timeout' ? teammateEvidence(ctx, name) : reason === 'all done' ? terminalReceipt(ctx, name) : '';
       return reasonToMessage(reason) + receipt;
     } catch (error: unknown) {
       const err = error as Error;
@@ -153,6 +160,46 @@ function teammateEvidence(ctx: AgentContext, name: string | undefined): string {
     `A teammate still 'working' without a fresh ETA may be emitting text-only turns — mail it an explicit instruction, ` +
     `or tm_remove it to release the name.`
   );
+}
+
+/**
+ * Terminal-reason receipt appended to the `'all done'` result.
+ *
+ * `'all done'` is a liveness verdict, not an outcome: it fires for every
+ * terminal branch, including a teammate that gave up after exhausting its
+ * empty-turn retries or one that was blocked after too many text-only turns.
+ * Only `terminalReason` separates those from a genuine completion, so the lead
+ * gets the recorded reason per teammate instead of inferring it from `status`.
+ *
+ * A teammate reported here without a reason is spelled out rather than
+ * silently omitted (an old worker row, or a terminal branch that skipped the
+ * write) — silence would read as "completed".
+ */
+function terminalReceipt(ctx: AgentContext, name: string | undefined): string {
+  const scoped = name ? ctx.team.listTeammates().filter((t) => t.name === name) : ctx.team.listTeammates();
+  if (scoped.length === 0) return '';
+  const lines = scoped.map((t) => `- ${t.name}: ${terminalReasonText(t.terminalReason)} (status=${t.status})`);
+  const completed = scoped.filter((t) => t.terminalReason === 'completed').length;
+  const unfinished = scoped.length - completed;
+  const verdict =
+    unfinished === 0
+      ? 'Every waited-for teammate recorded a completed phase.'
+      : `${completed} of ${scoped.length} teammates completed; ${unfinished} ended WITHOUT completing — inspect the reason above before treating the phase as delivered.`;
+  return `\nTerminal outcomes:\n${lines.join('\n')}\n${verdict}`;
+}
+
+/** Human wording for a recorded terminal reason (and for its absence). */
+function terminalReasonText(reason: TeammateTerminalReason | undefined): string {
+  switch (reason) {
+    case 'completed':
+      return 'completed';
+    case 'blocked':
+      return 'blocked (stopped after N turns with no tool call)';
+    case 'gave_up':
+      return 'gave up (empty-turn retries exhausted)';
+    default:
+      return 'no terminal reason recorded — treat as unfinished';
+  }
 }
 
 /** Map a TeammateWaitReason to a user-facing message. */

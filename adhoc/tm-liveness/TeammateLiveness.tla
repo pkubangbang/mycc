@@ -31,51 +31,66 @@
 (* than a timeout.                                                          *)
 (*                                                                          *)
 (* THE FLAW (REMINDER_MODE = "Unbounded", the shipped worker)              *)
-(*   Nothing in the worker can ever set `done`: the completion mail is       *)
-(*   gated behind a latch that a tool-less teammate never flips. The worker *)
-(*   does NOT stand still — `RemindedToWork` is enabled on the baseline too, *)
-(*   so it cycles work -> reminded -> work -> reminded forever. The defect   *)
-(*   is UNREACHABILITY OF `done`, i.e. an unbounded cycle, NOT a missing     *)
-(*   single edge out of "reminded".                                         *)
+(*   Nothing in the worker can ever reach a TERMINAL state: the completion  *)
+(*   mail is gated behind a latch that a tool-less teammate never flips.    *)
+(*   The worker does NOT stand still — `RemindedToWork` is enabled on the   *)
+(*   baseline too, so it cycles work -> reminded -> work -> reminded        *)
+(*   forever. The defect is UNREACHABILITY OF EVERY TERMINAL STATE, i.e.    *)
+(*   an unbounded cycle, NOT a missing single edge out of "reminded".       *)
 (*                                                                          *)
 (* THE FIX (REMINDER_MODE = "Bounded", the plan's P1/P2)                    *)
-(*   FinishFirst runs BEFORE the reminder and is ungated; the reminder       *)
-(*   saturates at MaxNudges; at the cap the turn closes (FinishAtCap ->      *)
-(*   "done").                                                              *)
+(*   FinishFirst runs BEFORE the reminder and is ungated; the reminder      *)
+(*   saturates at MaxNudges; at the cap the turn closes into a terminal      *)
+(*   state (FinishAtCap / ForcedIdle -> "blocked").                        *)
 (*                                                                          *)
-(* "done" == enterIdleState() AND a completion mail in the lead's mailbox.  *)
-(* It is the system's quiescent COMPLETION state (worker idle, mail queued), *)
-(* which is why CHECK_DEADLOCK is FALSE — quitting there is success. The    *)
-(* NON-completion defect is what CLAIM 1 rejects on the baseline, and it     *)
-(* rejects it as a whole REACHABLE STATE SET, so turning the deadlock check   *)
-(* off hides nothing.                                                       *)
+(* TERMINAL STATES ARE THREE, NOT ONE. `completed`, `blocked` and `gaveup`  *)
+(* are the worker's own `TeammateTerminalReason` values, and they are what   *)
+(* the lead reads after `enterIdleState()` wakes it. Collapsing them into a *)
+(* single `done` makes CLAIM 5 ("a terminal outcome was reported")           *)
+(* unstateable — not a naming problem but an expressiveness one. Terminal   *)
+(* states ARE the system's quiescent states (worker idle, terminal mail     *)
+(* queued), which is why CHECK_DEADLOCK is FALSE — quitting there is        *)
+(* success. The NON-completion defect is what CLAIM 1 rejects on the        *)
+(* baseline, and it rejects the whole REACHABLE STATE SET, so turning the    *)
+(* deadlock check off hides nothing.                                       *)
 (*                                                                          *)
 (* HOW VERDICTS ARE READ — WHICH SIDE DECIDES WHICH CLAIM                   *)
 (*   "reminded" IS A TURN IN PROGRESS, NOT A FINAL STATE, and it is LEGAL on *)
 (*   both sides. NO claim below forbids it. What CLAIM 1 claims is that a    *)
-(*   run cannot STAY inside the cycle for ever, i.e. that "done" is never    *)
-(*   reached.                                                              *)
+(*   run cannot STAY inside the cycle for ever, i.e. that no terminal state  *)
+(*   is ever reached.                                                      *)
 (*                                                                          *)
-(*   TWO claims carry a REMINDER_MODE guard (CLAIM 2 `CapClosesTheTurn` and   *)
-(*   `TypeOK`); TWO claims are mode-free (CLAIM 1 `DoneUnreachable` and CLAIM  *)
-(*   3 `LeadNotStarved`, the latter true by construction on both sides).       *)
-(*   Verdicts are produced by the per-claim cell configs                        *)
-(*   cell-<claim>-<mode>.cfg, each asserting TypeOK plus exactly ONE claim, so  *)
+(*   ONE claim carries a REMINDER_MODE guard (CLAIM 2 `CapLeadsToTerminal`); *)
+(*   the rest are mode-free (CLAIM 1 `DoneUnreachable`, CLAIM 3             *)
+(*   `StuckReminded`, CLAIM 4 `LeadNotStarved`, CLAIM 5                     *)
+(*   `TerminalIsNotified`). `TypeOK` is asserted by EVERY cell config.       *)
+(*   Verdicts are produced by the per-claim cell configs                     *)
+(*   cell-<claim>-<mode>.cfg, each asserting TypeOK plus exactly ONE claim, so *)
 (*   no other claim can mask the one being read.                              *)
 (*                                                                          *)
 (*   DoneUnreachable     Mode-free, THE non-vacuous pair: the SAME predicate   *)
-(*                       is HOLDS on the baseline (exhaustive: "done" is      *)
-(*                       unreachable) and REFUTED on the fix (TLC reaches it  *)
-(*                       in 2 states). This is the claim the design is about.  *)
-(*   CapClosesTheTurn    Bounded-guarded => VACUOUS on the baseline only. It    *)
-(*                       adds what CLAIM 1 cannot: the cap EXIT is enabled,     *)
-(*                       i.e. `done` is reachable FROM THE CAP.                 *)
+(*                       is HOLDS on the baseline (exhaustive: no terminal    *)
+(*                       state is reachable) and REFUTED on the fix (TLC      *)
+(*                       reaches it in 2 states). This is the claim the       *)
+(*                       design is about.                                     *)
+(*   CapLeadsToTerminal  Bounded-guarded => VACUOUS on the baseline only. It   *)
+(*                       adds what CLAIM 1 cannot: the cap state EXISTS and    *)
+(*                       its exits are terminal states. Its predecessor        *)
+(*                       `CapClosesTheTurn` was deleted, not repaired —       *)
+(*                       ForcedIdle and OpenTodoAtCap share FinishAtCap's      *)
+(*                       guard and effect, so the ENABLED implication was      *)
+(*                       true by shape and carried no information.            *)
 (*   LeadNotStarved      Mode-free, holds BOTH sides by construction             *)
-(*                       (LeadTimesOut is conjoined with tstate = "done").      *)
+(*                       (LeadTimesOut is conjoined with a terminal state).     *)
 (*                       Its real reason on the fix is that LeadWait is never   *)
 (*                       enabled: Init sets awaiting = LeadWaits = TRUE and no   *)
 (*                       transition ever clears it, so the `~awaiting` guard     *)
 (*                       is FALSE forever. Statement of INV-5, not evidence.    *)
+(*   TerminalIsNotified  Mode-free. The claim the single `done` could not      *)
+(*                       express: every terminal state carries `notified`,     *)
+(*                       i.e. the lead was told WHICH ending happened, not     *)
+(*                       merely that the teammate stopped. Vacuous on the      *)
+(*                       baseline (no terminal state is reachable there).      *)
 (*                                                                          *)
 (*   WHY THERE IS NO `NoStutter` CLAIM: the quotient keeps `tstate`'s companions *)
 (*   counter is quotiented OUT of state identity, so `repeats = 0` can no       *)
@@ -130,7 +145,8 @@ ASSUME LeadWaits \in BOOLEAN
 ASSUME TodoOpenAtStart \in BOOLEAN
 
 VARIABLES
-  tstate,      \* teammate: "work" | "reminded" | "done"
+  tstate,      \* teammate: "work" | "reminded" | "completed" | "blocked" | "gaveup"
+  notified,    \* TRUE once the terminal mail for THIS phase is in the lead's mailbox
   turns,       \* turns the worker has consumed (Nat, UNBOUNDED; quotiented by VIEW)
   budgetSent,  \* the process-lifetime latch (:56) — true once mail_to(eta>0) succeeded
   nudges,      \* budget reminders injected in the CURRENT run, 0..MaxNudges
@@ -140,7 +156,14 @@ VARIABLES
   awaiting,    \* the lead is inside tm_await
   lastTimeout  \* the lead's most recent wake-up was its own timeout
 
-Vars == <<tstate, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats, awaiting, lastTimeout>>
+Vars == <<tstate, notified, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats, awaiting, lastTimeout>>
+
+\* The three terminal outcomes, spelled out. A single `done` cannot express
+\* WHICH ending happened, so `terminal => notified` (CLAIM 5) would be
+\* inexpressible — and the lead, woken by `enterIdleState`, could not tell a
+\* finished phase from a given-up one. The reasons are the worker's own
+\* `TeammateTerminalReason` values.
+Terminal == {"completed", "blocked", "gaveup"}
 
 (***************************************************************************)
 (* EVERY branch of the no-tool-call block is a transition here, because      *)
@@ -161,7 +184,8 @@ CONSTANT MaxEmptyRetries
 ASSUME MaxEmptyRetries \in Nat /\ MaxEmptyRetries >= 1
 
 TypeOK ==
-  /\ tstate \in {"work", "reminded", "done"}
+  /\ tstate \in {"work", "reminded"} \cup Terminal
+  /\ notified \in BOOLEAN
   /\ turns \in Nat
   /\ budgetSent \in BOOLEAN
   /\ nudges \in 0..MaxNudges
@@ -175,6 +199,7 @@ TypeOK ==
 \* tool, so the latch is FALSE and stays FALSE.
 Init ==
   /\ tstate = "work"
+  /\ notified = FALSE
   /\ turns = 0
   /\ budgetSent = FALSE
   /\ nudges = 0
@@ -206,7 +231,8 @@ FinishFirst ==
   /\ tstate = "work"
   /\ ~todoOpen
   /\ (budgetSent \/ REMINDER_MODE = "Bounded")
-  /\ tstate' = "done"
+  /\ tstate' = "completed"
+  /\ notified' = TRUE
   /\ turns' = turns + 1
   /\ UNCHANGED <<budgetSent, nudges, todoOpen, emptyRetries, repeats, awaiting, lastTimeout>>
 
@@ -226,7 +252,7 @@ EmptyTurnRetry ==
   /\ tstate' = "work"
   /\ emptyRetries' = emptyRetries + 1
   /\ turns' = turns + 1
-  /\ UNCHANGED <<budgetSent, nudges, todoOpen, repeats, awaiting, lastTimeout>>
+  /\ UNCHANGED <<budgetSent, notified, nudges, todoOpen, repeats, awaiting, lastTimeout>>
 
 \* :621-663 — the empty-turn guard's GIVE-UP edge, and it is FIXED-ONLY.
 \*
@@ -241,7 +267,8 @@ EmptyTurnGivesUp ==
   /\ tstate = "work"
   /\ ~todoOpen
   /\ emptyRetries >= MaxEmptyRetries
-  /\ tstate' = "done"
+  /\ tstate' = "gaveup"
+  /\ notified' = TRUE
   /\ emptyRetries' = 0
   /\ turns' = turns + 1
   /\ UNCHANGED <<budgetSent, nudges, todoOpen, repeats, awaiting, lastTimeout>>
@@ -260,7 +287,7 @@ BudgetNudge ==
   /\ nudges' = IF REMINDER_MODE = "Bounded" THEN nudges + 1 ELSE nudges
   /\ emptyRetries' = 0
   /\ turns' = turns + 1
-  /\ UNCHANGED <<budgetSent, todoOpen, repeats, awaiting, lastTimeout>>
+  /\ UNCHANGED <<budgetSent, notified, todoOpen, repeats, awaiting, lastTimeout>>
 
 \* :650 / :625 / :643 — the next turn. `continue` ends the turn and the next
 \* LLM call starts ANOTHER one, back in "work", where the budgetSent gate is
@@ -279,7 +306,7 @@ RemindedToWork ==
   /\ tstate' = "work"
   /\ emptyRetries' = 0
   /\ turns' = turns + 1
-  /\ UNCHANGED <<budgetSent, nudges, todoOpen, repeats, awaiting, lastTimeout>>
+  /\ UNCHANGED <<budgetSent, notified, nudges, todoOpen, repeats, awaiting, lastTimeout>>
 
 \* The pre-fix stutter: the next turn takes the SAME :628-630 branch again and
 \* lands back on "reminded". Counted so "the same reminder is not re-injected"
@@ -293,26 +320,30 @@ RepeatReminder ==
   /\ tstate' = "reminded"
   /\ repeats' = repeats + 1
   /\ turns' = turns + 1
-  /\ UNCHANGED <<budgetSent, nudges, emptyRetries, todoOpen, awaiting, lastTimeout>>
+  /\ UNCHANGED <<budgetSent, notified, nudges, emptyRetries, todoOpen, awaiting, lastTimeout>>
 
 \* Fixed-only: at the cap the turn finishes with a reply (P2).
 FinishAtCap ==
   /\ REMINDER_MODE = "Bounded"
   /\ tstate = "reminded"
   /\ nudges >= MaxNudges
-  /\ tstate' = "done"
+  /\ tstate' = "blocked"
+  /\ notified' = TRUE
   /\ turns' = turns + 1
   /\ UNCHANGED <<budgetSent, nudges, todoOpen, emptyRetries, repeats, awaiting, lastTimeout>>
 
 \* Fixed-only: at the cap the worker forces itself idle with a notice (P2).
 \* Same guard and same effect as FinishAtCap — the two names are the P2
 \* outcomes "finished with a reply" and "forced to idle"; the model cannot and
-\* does not need to distinguish them.
+\* does not need to distinguish them. Both land on "blocked": the phase closed
+\* WITHOUT the deliverable, and the lead must be able to tell that from a
+\* completion.
 ForcedIdle ==
   /\ REMINDER_MODE = "Bounded"
   /\ tstate = "reminded"
   /\ nudges >= MaxNudges
-  /\ tstate' = "done"
+  /\ tstate' = "blocked"
+  /\ notified' = TRUE
   /\ turns' = turns + 1
   /\ UNCHANGED <<budgetSent, nudges, todoOpen, emptyRetries, repeats, awaiting, lastTimeout>>
 
@@ -335,7 +366,7 @@ OpenTodoNudge ==
   /\ nudges' = IF REMINDER_MODE = "Bounded" THEN nudges + 1 ELSE nudges
   /\ emptyRetries' = 0
   /\ turns' = turns + 1
-  /\ UNCHANGED <<budgetSent, todoOpen, repeats, awaiting, lastTimeout>>
+  /\ UNCHANGED <<budgetSent, notified, todoOpen, repeats, awaiting, lastTimeout>>
 
 \* The open-todo sibling of the stutter: the baseline never advances `nudges`,
 \* so the same reminder is injected again on the next turn.
@@ -368,7 +399,8 @@ OpenTodoAtCap ==
   /\ tstate = "reminded"
   /\ todoOpen
   /\ nudges >= MaxNudges
-  /\ tstate' = "done"
+  /\ tstate' = "blocked"
+  /\ notified' = TRUE
   /\ turns' = turns + 1
   /\ UNCHANGED <<budgetSent, nudges, todoOpen, emptyRetries, repeats, awaiting, lastTimeout>>
 
@@ -378,26 +410,30 @@ OpenTodoAtCap ==
 LeadWait ==
   /\ LeadWaits
   /\ ~awaiting
-  /\ tstate /= "done"
+  /\ tstate \notin Terminal
   /\ awaiting' = TRUE
   /\ lastTimeout' = FALSE
-  /\ UNCHANGED <<tstate, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats>>
+  /\ UNCHANGED <<tstate, notified, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats>>
 
-\* The lead consumes the completion mail, which the worker's "done" implies.
+\* The lead consumes the TERMINAL mail. `notified` is what makes the wake-up
+\* meaningful: `enterIdleState` alone stops tm_await on every terminal branch,
+\* so a run that reached a terminal state without a mail would wake the lead
+\* with nothing to read.
 LeadReadsMail ==
   /\ awaiting
-  /\ tstate = "done"
+  /\ tstate \in Terminal
+  /\ notified
   /\ awaiting' = FALSE
   /\ lastTimeout' = FALSE
-  /\ UNCHANGED <<tstate, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats>>
+  /\ UNCHANGED <<tstate, notified, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats>>
 
 \* tm_await's own bound (P5 makes its receipt diagnostic).
 LeadTimesOut ==
   /\ awaiting
-  /\ tstate = "done"
+  /\ tstate \in Terminal
   /\ awaiting' = FALSE
   /\ lastTimeout' = TRUE
-  /\ UNCHANGED <<tstate, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats>>
+  /\ UNCHANGED <<tstate, notified, turns, budgetSent, nudges, todoOpen, emptyRetries, repeats>>
 
 Next ==
   \/ FinishFirst
@@ -428,83 +464,88 @@ Spec == Init /\ [][Next]_Vars
 \*
 \* WHAT IS QUOTIENTED AND WHAT IS NOT — this distinction is the whole point:
 \*   quotiented OUT : `turns`, `repeats`  (no claim mentions them)
-\*   KEPT           : `tstate`, `nudges`, `budgetSent`, `awaiting`, `lastTimeout`
+\*   KEPT           : `tstate`, `notified`, `nudges`, `budgetSent`, `todoOpen`,
+\*                    `emptyRetries`, `awaiting`, `lastTimeout`
 \* `nudges` MUST be kept: `CapClosesTheTurn`'s antecedent is `nudges = MaxNudges`,
 \* so a view that dropped it would merge the cap state into a below-cap state
 \* and the cap assertion would pass WITHOUT ITS ANTECEDENT EVER HOLDING — a
 \* vacuous pass on BOTH sides. Measured: with `VIEW tstate` the fixed graph has
 \* 6 states / 3 distinct, `FinishAtCap 0:0` and `nudges` never exceeding 1; with
 \* the view below the same model reaches the cap (`FinishAtCap 1:1`).
+\* `notified` MUST be kept for the same reason on the other side: it is the
+\* variable CLAIM 5 quantifies over, and quotienting it out would merge a
+\* terminal state that notified the lead with one that did not.
 View ==
-  <<tstate, nudges, budgetSent, todoOpen, emptyRetries, awaiting, lastTimeout>>
+  <<tstate, notified, nudges, budgetSent, todoOpen, emptyRetries, awaiting, lastTimeout>>
 
 (***************************************************************************)
 (* CLAIM 1 — "the teammate ends", stated as a REACHABILITY claim on the       *)
-(* completion state. THE NON-VACUOUS PAIR: the SAME mode-free predicate is     *)
+(* terminal state set. THE NON-VACUOUS PAIR: the SAME mode-free predicate is   *)
 (* HOLDS on the baseline and REFUTED on the fix.                              *)
 (*                                                                            *)
-(* What it says: no reachable state of this mechanism has tstate = "done",    *)
-(* i.e. the worker never sends its completion mail.                           *)
+(* What it says: no reachable state of this mechanism is terminal, i.e. the   *)
+(* worker never sends any terminal mail.                                     *)
 (*                                                                            *)
 (* Why this form and not the earlier ones: "reminded is forbidden" rejects a   *)
 (* LEGAL transient that every turn of both sides passes through, and         *)
-(* "~ ENABLED RepeatReminder" is a statement about ONE ACTION, not about       *)
-(* "done" — it fails on that same legal transient and says nothing about the   *)
-(* completion state. `tstate /= "done"` names the state the incident is        *)
-(* actually about.                                                            *)
+(* "~ ENABLED RepeatReminder" is a statement about ONE ACTION, not about the   *)
+(* terminal states — it fails on that same legal transient and says nothing    *)
+(* about them. `tstate \notin Terminal` names the state the incident is about. *)
 (*                                                                            *)
-(*   oracle (Unbounded): HOLDS  — "done" is genuinely unreachable; the run is *)
+(*   oracle (Unbounded): HOLDS  — no terminal state is reachable; the run is *)
 (*        a work <-> reminded cycle for ever (budgetSent stays FALSE because a *)
 (*        tool-less teammate never latches it), and WITH THE VIEW the graph is *)
 (*        FINITE, so "no error has been found" is EXHAUSTIVE.                 *)
-(*   fixed (Bounded):    REFUTED — TLC reaches "done" in 2 states via         *)
+(*   fixed (Bounded):    REFUTED — TLC reaches "completed" in 2 states via    *)
 (*        FinishFirst, which on the fix runs before the reminder.            *)
 (*                                                                            *)
 (* The two sides evaluate the SAME predicate: the flip is a real comparison,   *)
 (* not two differently-guarded claims.                                       *)
 (***************************************************************************)
 DoneUnreachable ==
-  tstate /= "done"
+  tstate \notin Terminal
 
 (***************************************************************************)
-(* CLAIM 2 — the FIX side's obligation, in ADDITION to CLAIM 1: not merely    *)
-(* that "done" is reachable somewhere, but that the cap EXIT is enabled —     *)
-(* the state the reminder leaves the worker in when the budget is exhausted.  *)
+(* CLAIM 2 — the FIX side's cap obligation, stated as a REACHABLE cap state   *)
+(* whose exits are the terminal states.                                       *)
 (*                                                                            *)
-(* The mistake this deliberately avoids: writing "the cap state is             *)
-(* forbidden". The cap state is a LEGAL, necessarily transient state of the    *)
-(* fixed mechanism; forbidding it makes the fix refute itself. ENABLED is      *)
-(* evaluated on the PRE-state, so it is a legal TLC INVARIANT (no primes, no   *)
-(* temporal operator).                                                        *)
+(* The history matters here because the earlier form was MEASURED to carry no  *)
+(* information: `CapClosesTheTurn` used to be                               *)
+(*   (Bounded /\ reminded /\ nudges = MaxNudges) => ENABLED FinishAtCap        *)
+(* and it was deleted, not repaired. `ForcedIdle` and `OpenTodoAtCap` have     *)
+(* exactly the same guard and the same effect as `FinishAtCap`, so the         *)
+(* implication is true as soon as ANY one of them is enabled — i.e. it holds   *)
+(* for the mechanism's shape, not for its behaviour. The universal half lives  *)
+(* in CLAIM 3 (`StuckReminded`, checked on the same reachable graph).          *)
 (*                                                                            *)
-(*   fix: HOLDS.                                                              *)
+(* What is claimed instead: the cap state EXISTS on the fix, and every exit    *)
+(* from it lands on a terminal state. `nudges` is kept in VIEW for exactly     *)
+(* this antecedent (see the VIEW note) — quotienting it out made this claim     *)
+(* vacuously true on BOTH sides.                                              *)
 (*                                                                            *)
-(* WHAT IT DOES NOT SAY — stated here because it was MEASURED: ENABLED is an  *)
-(* existential ("SOME successor is the exit"), so a mutant that lets the       *)
-(* worker PARK at the cap leaves this claim true (it only adds an option).     *)
-(* That is why CLAIM 1 is the claim the design rests on, and why this one is   *)
-(* never used alone. The universal half of "the cap turn closes" is the         *)
-(* reachable graph itself: on the fix RemindedToWork is DISABLED at the cap     *)
-(* (`nudges < MaxNudges` fails), so a cap state's ONLY successors are           *)
-(* FinishAtCap and ForcedIdle, both straight to "done".                        *)
+(* "reminded" is excluded from the consequent on purpose: parking there is     *)
+(* what CLAIM 3 forbids, and a claim that also allowed it would contradict it. *)
 (***************************************************************************)
-CapClosesTheTurn ==
+CapLeadsToTerminal ==
   ( REMINDER_MODE = "Bounded" /\ tstate = "reminded" /\ nudges = MaxNudges )
-    => (ENABLED FinishAtCap \/ ENABLED OpenTodoAtCap)
+    => ENABLED (\/ FinishAtCap
+                \/ ForcedIdle
+                \/ OpenTodoAtCap)
 
 (***************************************************************************)
 (* CLAIM 3 — NO STUCK CYCLE. The universal half that CLAIM 2 cannot give.    *)
 (*                                                                            *)
-(* CLAIM 2 is an existential ("SOME successor is the exit") and a mutant that *)
-(* lets the worker PARK at the cap keeps it true. This claim forbids exactly   *)
-(* that parking, as a state predicate so TLC can check it as an INVARIANT:     *)
+(* CLAIM 2 is an existential ("SOME successor is a terminal state") and a      *)
+(* mutant that lets the worker PARK at the cap keeps it true. This claim       *)
+(* forbids exactly that parking, as a state predicate so TLC can check it as   *)
+(* an INVARIANT:                                                              *)
 (*                                                                            *)
 (*   a worker sitting in "reminded" must ALWAYS have a move that leaves it.    *)
 (*                                                                            *)
 (* On the fix it is the code's own guarantee: every `reminded` state is the    *)
 (* post-state of a turn that `continue`s, and the next turn re-runs the block  *)
 (* (empty guard -> completion -> open-todo cap -> budget cap), each of which    *)
-(* either works or closes the turn into `done`.                               *)
+(* either works or closes the turn into a terminal state.                     *)
 (*                                                                            *)
 (* On the baseline it is refuted as soon as a cap state is reached — but the   *)
 (* baseline never reaches one (`nudges` never advances), which is why the      *)
@@ -524,6 +565,31 @@ StuckReminded ==
 (* it holds on BOTH sides by construction. Statement of INV-5, not evidence.  *)
 (***************************************************************************)
 LeadNotStarved ==
-  lastTimeout => tstate = "done"
+  lastTimeout => tstate \in Terminal
+
+(***************************************************************************)
+(* CLAIM 5 — EVERY TERMINAL OUTCOME IS OBSERVABLE. The claim the single        *)
+(* `done` could not even EXPRESS, and the reason `notified` exists.            *)
+(*                                                                            *)
+(* What the code does, and why a state predicate is not enough on its own:     *)
+(* `enterIdleState()` flips the status and stops the lead's `tm_await` on ALL  *)
+(* three terminal branches (parent/team.ts accepts 'all done' once no teammate *)
+(* is working). So the WAKE-UP was never the defect — the REASON was missing:  *)
+(* a teammate that gave up after exhausting its empty-turn retries reported to *)
+(* the lead exactly like one that finished its work. W1 closes that by writing *)
+(* `terminalReason` on the teammate row before the flip and by mailing the      *)
+(* lead on every branch; this claim is its formal counterpart.                *)
+(*                                                                            *)
+(* Why `tstate` alone cannot say it: with one `done` the antecedent is the     *)
+(* whole claim — there is no second variable to relate it to, so "it notified" *)
+(* is unstateable. `notified` also survives the VIEW quotient (see above),     *)
+(* which is what keeps the claim non-vacuous.                                 *)
+(*                                                                            *)
+(* MODE-FREE ON PURPOSE: it must hold on the FIX, and on the baseline it is a  *)
+(* statement about an unreachable state set (vacuous, reported as such — the   *)
+(* baseline never notifies because it never ends).                            *)
+(***************************************************************************)
+TerminalIsNotified ==
+  tstate \in Terminal => notified
 
 =============================================================================

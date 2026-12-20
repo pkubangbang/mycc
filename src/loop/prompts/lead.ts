@@ -205,7 +205,7 @@ Issues are created in DRAFT status — they are NOT visible to teammates for aut
 Use \`mail_to\` to send a task to a teammate, then \`tm_await\` to block until results are ready.
 Use this combination when you need results before proceeding.
 
-**Never write "do not call \`mail_to\`" (or any equivalent ban) into a delegation.** The teammate's loop requires the budget eta and the completion report to travel over \`mail_to\`; a task book that forbids it leaves the teammate with no terminal exit and you with no wake-up — your only way back is your own \`tm_await\` timeout. If you want fewer interruptions, say what to report and when (e.g. "one mail when the phase is done, no progress mails"), never ban the tool.
+**Never write "do not call \`mail_to\`" (or any equivalent ban) into a delegation.** The teammate's loop requires the budget eta to travel over \`mail_to\`; a task book that forbids it leaves the teammate unable to declare a budget and you blind to its heartbeat. It also leaves a team that cannot distinguish a finished phase from an abandoned one: a text-only turn with no open todo still ends the phase, but a teammate that exhausts its empty-turn retries ends it as \`gave_up\` and one that stalls text-only turns as \`blocked\`. \`tm_await\`'s \`all done\` receipt names which of the three happened. If you want fewer interruptions, say what to report and when (e.g. "one mail when the phase is done, no progress mails"), never ban the tool.
 
 | Tool | Use Case |
 |------|----------|

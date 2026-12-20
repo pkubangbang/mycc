@@ -30,7 +30,7 @@ lead 只能靠自己的超时收回控制权。
 | `:554` / `:625` / `:643` / `:650` | 这些分支末尾 `continue` | 没有任何计数在有限回合内收口 |
 
 这条链就是 §2.3 基线配置推翻的那条**环**：`work → reminded → work → reminded → …`，
-`done` 在基线下**不可达**。
+三个终态（`completed` / `blocked` / `gaveup`）在基线下**全部不可达**。
 
 ---
 
@@ -56,21 +56,24 @@ lead 只能靠自己的超时收回控制权。
 
 ```
                     有内容、无工具调用
-   work ───────────────────────────────▶ done      (FinishFirst / FinishAtCap / ForcedIdle)
+   work ───────────────────────────────▶ completed   (FinishFirst：完成信 + idle)
      │  budgetSent = FALSE
      │  且 nudges <= MaxNudges
-     ├──────────────▶ reminded ───────────────────────▶ done   (Bounded：nudges = MaxNudges)
+     ├──────────────▶ reminded ───────────────────────▶ blocked    (Bounded：nudges = MaxNudges)
      │                   │
      │                   ├── Bounded：nudges < MaxNudges ⇒ RemindedToWork（下一回合）
      │                   └── Unbounded：RemindedToWork / RepeatReminder 都可行 ⇒ 永远绕回 work
-     └─ 工具轮 ──▶ budgetSent 置真（模型外，见 §2.5.6）
+     └─ 空回合耗尽 ──▶ gaveup   (EmptyTurnGivesUp：空输出 ≠ 完成)
+        └─ 工具轮 ──▶ budgetSent 置真（模型外，见 §2.5.6）
 ```
 
 **注意基线的形状**：它**不是**「卡在一个没有出边的 `reminded` 里」，而是「**绕着一个环永远转**」——
 `RemindedToWork` 在基线恒真，所以 `reminded` 有出边，只是这个出边通向下一回合、下一回合又回到提醒。
-真正的缺陷是**`done` 不可达**（无界环），因此证明必须针对可达性。
+真正的缺陷是**终态不可达**（无界环），因此证明必须针对可达性。
 
-`done` = **T 已 `enterIdleState()` 且完成信已入 lead 邮箱**，是系统的**静止完成态**。
+每个终态 = **T 已 `enterIdleState()`、`terminalReason` 已写、终局通知已入 lead 邮箱**，是系统的**静止态**。
+三者分开建模的意义：`'all done'` 唤醒对三条分支一视同仁，lead 只能靠 `terminalReason` 区分
+「干完了」与「被放弃了」。
 
 ### 1.3 两条硬规则（= §2 证明的命题）
 
@@ -97,7 +100,7 @@ lead 只能靠自己的超时收回控制权。
 | 配置 | `REMINDER_MODE` | 断言 | 建模对象 |
 |---|---|---|---|
 | `TeammateLivenessUnbounded.cfg` | `"Unbounded"` | `TypeOK`、`DoneUnreachable` | **基线**（HEAD 的 worker） |
-| `TeammateLivenessBounded.cfg` | `"Bounded"` | `TypeOK`、`DoneUnreachable`、`CapClosesTheTurn` | **本设计** |
+| `TeammateLivenessBounded.cfg` | `"Bounded"` | `TypeOK`、`DoneUnreachable`、`StuckReminded`、`LeadNotStarved`、`CapLeadsToTerminal`、`TerminalIsNotified` | **本设计** |
 | `cell-<断言>-<mode>.cfg`（6 份） | 每份固定一侧 | `TypeOK` + **恰好一条**断言 | 逐断言判决，避免一条断言掩盖另一条 |
 
 `LeadNotStarved` **不在两份正式 cfg 里**，只由 `cell-LeadNotStarved-*.cfg` 断言（它两侧都按构造成立，
@@ -107,33 +110,43 @@ lead 只能靠自己的超时收回控制权。
 **有限性来自 `VIEW` 商掉状态身份**：TLC 按 `VIEW` 商掉状态身份，于是两个无界计数器被商出状态，
 两侧的图都变成**有限**的——这是判决能终止、能从「超时」变成「真判决」的原因。
 
-### 2.2 三条断言及其证明力
+### 2.2 五条断言及其证明力
 
 | 断言 | 形式 | 模式守卫 | 它能说什么 |
 |---|---|---|---|
-| `DoneUnreachable` | `tstate /= "done"` | **无** | **唯一的非空真对照**：同一条谓词，基线侧 HOLDS（`done` 确实不可达），本设计侧 VIOLATED（到达 `done`） |
-| `CapClosesTheTurn` | 可启用性 `… => ENABLED FinishAtCap` | `Bounded` | 本设计的补充义务：**从 cap 出发**收口动作可执行；本设计侧 cap 态确实可达（`cell-CapClosesTheTurn-Bounded.log`，见 §2.4），基线侧空真 |
-| `LeadNotStarved` | `lastTimeout => tstate = "done"` | **无** | 两侧都按构造成立（`LeadWait` 永不被启用）；只是 INV-5 的表述，**不算证据** |
+| `DoneUnreachable` | `tstate \notin Terminal` | **无** | **唯一的非空真对照**：同一条谓词，基线侧 HOLDS（三终态都不可达），本设计侧 VIOLATED（到达 `completed`） |
+| `CapLeadsToTerminal` | `(Bounded ∧ cap) => ENABLED (FinishAtCap ∨ ForcedIdle ∨ OpenTodoAtCap)` | `Bounded` | 本设计的补充义务：cap 态**存在**且出口落在终态；本设计侧 cap 态确实可达（`cell-CapLeadsToTerminal-Bounded.log`，见 §2.4），基线侧空真 |
+| `StuckReminded` | `tstate = "reminded" => 至少一条离开它的转移被启用` | **无** | 全称那一半：没有「卡在 `reminded`」的可达状态（本设计 46/37 图上成立，基线侧空真） |
+| `LeadNotStarved` | `lastTimeout => tstate \in Terminal` | **无** | 两侧都按构造成立（`LeadWait` 永不被启用）；只是 INV-5 的表述，**不算证据** |
+| `TerminalIsNotified` | `tstate \in Terminal => notified` | **无** | W1 的形式对应物：每个终态都**已通知 lead**，且 lead 能区分 completed / blocked / gaveup；基线侧空真（无终态可达） |
 
 （历史：模型曾有过 `NoExitFromReminded`（禁 `reminded` 这个**合法瞬态**，只证明「提醒出现过」）、
 `TeammateFinishes`（与前者**逐字相同**却被称「否定」）、`StuckIfCapped`（同样禁合法瞬态），
 以及 `NoStutter`（`repeats` 被 `VIEW` 商出状态身份后两侧都 HOLDS，已不作为断言）。
-它们全部被删除；**当前 3 条断言没有任何一条是另一条的重写**。）
+`CapClosesTheTurn` 也已被删除并换成 `CapLeadsToTerminal`：`ForcedIdle`/`OpenTodoAtCap` 与
+`FinishAtCap` 的守卫和效果相同，那条 `ENABLED FinishAtCap` 的蕴含**按形状就成立，信息量为零**。
+**当前 5 条断言没有任何一条是另一条的重写**。）
 
 **`DoneUnreachable` 为什么是这次设计的关键**：缺陷不是「某个动作被禁止」也不是「某个瞬态不合法」，
-而是**完成态不可达**。这个谓词直接命名了出事的那个状态，且两侧用**同一个**公式求值：
+而是**终态不可达**。这个谓词直接命名了出事的那个状态集合，且两侧用**同一个**公式求值：
 
-- 基线：穷举（`6 generated / 2 distinct`，`exit=0`）⇒ `done` 不在可达集里 ⇒ 队友永不发完成信。
-- 本设计：`2 states` 就到达 `done`（`FinishFirst`）⇒ 断言被推翻 ⇒ **完成信真的发出了**。
+- 基线：穷举（`6 generated / 2 distinct`，`exit=0`）⇒ 终态不在可达集里 ⇒ 队友永不发终局通知。
+- 本设计：`2 states` 就到达 `completed`（`FinishFirst`）⇒ 断言被推翻 ⇒ **终局通知真的发出了**。
 
-**CLAIM 2 为什么必须写成可启用性**：TLC 的 `INVARIANT` 必须是状态谓词（不许 primed、不许时序算子）。
+**为什么不是单一 `done`**：`completed` / `blocked` / `gaveup` 是 worker 自己的
+`TeammateTerminalReason` 三个取值。`enterIdleState()` 在三条终局分支上都会唤醒 lead 的 `tm_await`
+（`parent/team.ts` 的 `'all done'`），所以**丢失的从来不是唤醒，而是原因**——被放弃的队友与干完的队友
+在 lead 眼里一模一样。把三态压成一个 `done`，`TerminalIsNotified` 这条断言**根本无法书写**；
+纯改名不够，必须新增 `notified` 变量。
+
+**CLAIM 2 为什么写成可启用性**：TLC 的 `INVARIANT` 必须是状态谓词（不许 primed、不许时序算子）。
 cap 态是**合法且必然出现**的瞬态，若写成「禁止 cap 态」就会把合法瞬态也禁掉，使本设计自证失败。
-`ENABLED` 在前状态求值，所以 `(在 cap) => ENABLED FinishAtCap` 是合法 INVARIANT。
+`ENABLED` 在前状态求值，所以 `(在 cap) => ENABLED …` 是合法 INVARIANT。
 
-**CLAIM 2 不说什么**：`ENABLED` 是**存在**量词（「存在一条后继是出口」）。实测：注入「到 cap 却停在
-`reminded`」的变异后，该断言**不报违反**——这正是它不能单独使用的原因。全称的那一半由图保证：
-本设计在 cap 处 `RemindedToWork` 被禁用（`nudges < MaxNudges` 不成立），cap 态的后继只有
-`FinishAtCap` / `ForcedIdle`，两者直达 `done`。
+**CLAIM 2 不说什么**：`ENABLED` 是**存在**量词（「存在一条后继是终态」）。实测：注入「到 cap 却停在
+`reminded`」的变异后，该断言**不报违反**——这正是它不能单独使用的原因。全称的那一半由 `StuckReminded`
+与可达图本身保证：本设计在 cap 处 `RemindedToWork` 被禁用（`nudges < MaxNudges` 不成立），
+cap 态的后继只有 `FinishAtCap` / `ForcedIdle` / `OpenTodoAtCap`，全部直达终态。
 
 ### 2.3 判决矩阵（**实测，每格一份 `cell-*.log`**）
 
@@ -148,25 +161,28 @@ java -XX:+UseParallelGC -cp ../../.mycc/temp/tla/tla2tools.jar tlc2.TLC `
 `TRUE` 是第二饥饿路径（todo 未关，完成出口被 `hasOpenTodo` 挡住）。两条路径各跑一遍，
 否则后者的 cap 断言只是空真。
 
-| 配置 | 起始 todo | 退出码 | 判决 | 状态 |
-|---|---|---|---|---|
-| `TeammateLivenessUnbounded` | 无 | 0 | `DoneUnreachable` **HOLDS**（完成信永不发出） | 14 generated / 5 distinct |
-| `TeammateLivenessBounded` | 无 | 12 | `DoneUnreachable` **VIOLATED**（`FinishFirst` 2 步到 `done`） | 2 / 2 |
-| `cell-CapClosesTheTurn-Bounded` | 无 | 0 | HOLDS（cap 出口开启） | 46 / 37 |
-| `cell-StuckReminded-Bounded` | 无 | 0 | HOLDS（无「卡在 `reminded`」的状态） | 46 / 37 |
-| `cell-StuckReminded-Unbounded` | 无 | 0 | HOLDS **空真**（旧机制到不了 cap） | 14 / 5 |
-| `cell-OpenTodo-Unbounded` | **有** | 0 | `DoneUnreachable` **HOLDS**（永远在 open-todo 提醒里打转） | 3 / 2 |
-| `cell-OpenTodo-Bounded` | **有** | 12 | `DoneUnreachable` **VIOLATED**（cap 收口到 `done`） | 5 / 5 |
-| `cell-LeadNotStarved-{Bounded,Unbounded}` | 无 | 0 / 0 | HOLDS（按构造，INV-5 的表述，不作证据） | 46 / 37、14 / 5 |
+| 配置 | 起始 todo | 判决 | 状态 |
+|---|---|---|---|
+| `TeammateLivenessUnbounded` | 无 | `DoneUnreachable` **HOLDS**、`TerminalIsNotified` **HOLDS（空真）**（无终态可达 ⇒ 也永不通知） | 14 generated / 5 distinct |
+| `TeammateLivenessBounded` | 无 | `DoneUnreachable` **VIOLATED**（`FinishFirst` 2 步到 `completed`，`notified=TRUE`） | 2 / 2 |
+| `cell-TerminalIsNotified-Bounded` | 无 | **HOLDS**（每个终态都通知了 lead，`notified` 覆盖 43 次） | 50 / 43 |
+| `cell-TerminalIsNotified-Unbounded` | 无 | **HOLDS 空真**（基线到不了任何终态） | 14 / 5 |
+| `cell-CapLeadsToTerminal-Bounded` | 无 | **HOLDS**（cap 态可达，出口全是终态） | 50 / 43 |
+| `cell-StuckReminded-Bounded` | 无 | HOLDS（无「卡在 `reminded`」的状态） | 50 / 43 |
+| `cell-StuckReminded-Unbounded` | 无 | HOLDS **空真**（旧机制到不了 cap） | 14 / 5 |
+| `cell-OpenTodo-Bounded` | **有** | `DoneUnreachable` **VIOLATED**（cap 收口到 `blocked`） | 5 / 5 |
+| `cell-OpenTodo-Unbounded` | **有** | `DoneUnreachable` **HOLDS**（永远在 open-todo 提醒里打转） | 3 / 2 |
+| `cell-LeadNotStarved-{Bounded,Unbounded}` | 无 | HOLDS（按构造，INV-5 的表述，不作证据） | 50 / 43、14 / 5 |
 
-> **`DoneUnreachable` 的「HOLDS / VIOLATED」方向不是笔误**：这条断言说的是「`done` 不可达」。
-> 基线**必须** HOLDS（缺陷就在此）；本设计**必须** VIOLATED（证明完成态真的被到达）。
-> 两侧判对、同一公式，这就是一次真正的对照——而且现在有两条独立路径各自对照。
+> **`DoneUnreachable` 的「HOLDS / VIOLATED」方向不是笔误**：这条断言说的是「**任何**终态都不可达」。
+> 基线**必须** HOLDS（缺陷就在此）；本设计**必须** VIOLATED（证明终态真的被到达）。
+> 本表是 2026-12-20 按当前规格（三终态 + `notified`）复跑的实测值；旧的一轮（单一 `done`）的
+> 状态数是 46/37 与 2/2，与现在的 50/43 不同，是因为 `Terminal` 集合与 `notified` 新增了状态维度。
 
 **一份已修的建模错误（实测发现）**：把空回合守卫的「放弃即终态」无差别放在两侧时，
-**基线也到达了 `done`**（13 generated / 6 distinct）。实测表明旧代码（`:590-613`）耗尽
+**基线也到达了 `done` 时代的终态**（13 generated / 6 distinct，当时的单一终态）。实测表明旧代码（`:590-613`）耗尽
 `MAX_EMPTY_TURN_RETRIES` 后只是继续再提示、并不进 idle——该出口属于修复侧。
-现在 `EmptyTurnGivesUp` 带 `REMINDER_MODE = "Bounded"` 守卫，基线回到「`done` 不可达」。
+现在 `EmptyTurnGivesUp` 带 `REMINDER_MODE = "Bounded"` 守卫，基线回到「任何终态都不可达」。
 
 **两份正式配置的全量判决**（2026-12-20 复跑，`tlc-unbounded-full.log` / `tlc-bounded-full.log`，均带 `-coverage 1`）：
 
@@ -214,7 +230,7 @@ TLC 在 2 个状态内就撞上 `done`，`DoneUnreachable` 因此被推翻——
 这个 cfg 先被 `DoneUnreachable` 打断，所以它**走不到 cap 态**（`FinishAtCap 0:0`），
 它不能用来证明 cap 路径。
 
-**cap 收口路径 —— 由只断言 `CapClosesTheTurn` / `StuckReminded` 的 cell 配置给出**：
+**cap 收口路径 —— 由只断言 `CapLeadsToTerminal` / `StuckReminded` 的 cell 配置给出**：
 
 ```
 <FinishFirst>: 2:2   <BudgetNudge>: 2:2   <RemindedToWork>: 1:1
@@ -224,13 +240,13 @@ TLC 在 2 个状态内就撞上 `done`，`DoneUnreachable` 因此被推翻——
 - `BudgetNudge 2:2` / `RemindedToWork 1:1` ⇒ 预算提醒与下一回合都在图里，本设计的
   「提醒有上限」路径**确实可达**，不是空跑。
 - `FinishAtCap 1:1` ⇒ **cap 收口路径真的被执行过**：`nudges` 走到 `MaxNudges`，cap 态在可达图里存在
-  （`46 generated / 37 distinct`）。这正是 `CapClosesTheTurn` 在本侧非空真的原因。
+  （`50 generated / 43 distinct`）。这正是 `CapLeadsToTerminal` 在本侧非空真的原因。
 - `ForcedIdle 0:1` 与 `FinishAtCap` 守卫与效果相同（P2 的两个结果），模型无需也无法区分，
   因此覆盖证据只引用 `FinishAtCap 1:1`。
 - **为什么必须换 cfg**：`TeammateLivenessBounded.cfg` 同时断言 `DoneUnreachable`，它在 2 个状态处
   就终止，永远到不了 cap。cap 义务由专门只断言这一条的 cell 配置承担。
-- **全称那一半由 `StuckReminded` 补上**：`CapClosesTheTurn` 只是存在量词，`StuckReminded`
-  （`tstate = "reminded" => 至少一条离开它的转移被启用`）在同一张 46/37 图上成立，
+- **全称那一半由 `StuckReminded` 补上**：`CapLeadsToTerminal` 只是存在量词，`StuckReminded`
+  （`tstate = "reminded" => 至少一条离开它的转移被启用`）在同一张 50/43 图上成立，
   所以「cap 不会把队友钉死」有存在量与全称两条实证，而不是靠「后继恰好只有两条」的口头论证。
 
 ### 2.5 为什么这构成证明，以及边界

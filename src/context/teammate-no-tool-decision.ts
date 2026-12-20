@@ -1,0 +1,93 @@
+/**
+ * teammate-no-tool-decision.ts — WHAT a tool-less teammate turn means.
+ *
+ * `teammate-worker.ts` is a process entry point: it owns an IPC link, a
+ * triologue file and a model loop, so it cannot be instantiated in a unit
+ * test. That made the one decision the no-tool-call block exists to make —
+ * "is this turn completion, a stall, or a reminder?" — unreachable by any
+ * behavioural test, and the regression test that shipped with the fix could
+ * only assert the SOURCE TEXT of the branch order (a mutation that deleted the
+ * idle transition entirely still passed).
+ *
+ * This module is that decision, lifted out verbatim. It is pure: no `ctx`, no
+ * timers, no I/O, no mutation of its input. The worker still owns every
+ * SIDE EFFECT (mail, triologue notes, idle); it only asks here which one to do.
+ *
+ * PRIORITY — the branch order is the whole point, and it is the order the
+ * worker's block encodes:
+ *   1. emptyGiveUp   an EMPTY turn is not a completion, it is a non-response.
+ *                    Only reachable with no open todo (`hasContent` is false and
+ *                    the todo branch owns the other case), retried a bounded
+ *                    number of times.
+ *   2. finish        a CONTENTFUL turn with no open todo is the teammate saying
+ *                    it is done. Deliberately NOT gated on the budget: a
+ *                    teammate forbidden to call `mail_to` must still reach a
+ *                    terminal state.
+ *   3. blocked       a text-only turn while work is still open, after the
+ *                    streak cap. Closes the turn instead of re-prompting once
+ *                    more.
+ *   4. nudge         everything else: keep the loop alive with a reminder.
+ */
+
+/** What a tool-less teammate turn means, once counted. */
+export type NoToolDecision = 'finish' | 'blocked' | 'emptyGiveUp' | 'nudge';
+
+/** The state a single tool-less turn is decided against. */
+export interface NoToolState {
+  /** The turn produced text (trimmed, non-empty). An EMPTY turn is a
+   *  non-response, never a completion. */
+  hasContent: boolean;
+  /** At least one todo is still open. */
+  hasOpenTodo: boolean;
+  /** The streak cap: how many tool-less turns this branch tolerates before it
+   *  closes the phase. */
+  maxNoToolStreak: number;
+  /** Empty responses already retried in the current run. */
+  emptyTurnRetries: number;
+  /** The retry cap for empty responses. */
+  maxEmptyTurnRetries: number;
+}
+
+/**
+ * Decide, and report the counters the caller must persist.
+ *
+ * The returned counters are the POST-decision values: an empty turn consumes
+ * one retry, an over-cap streak is reset (the worker re-arms it so a phase
+ * woken later by fresh mail is not forced idle on its first turn), and a
+ * `nudge` advances the streak by one.
+ */
+export interface NoToolOutcome {
+  decision: NoToolDecision;
+  /** Retries used AFTER this turn. */
+  emptyTurnRetries: number;
+  /** Streak length AFTER this turn. */
+  noToolStreak: number;
+}
+
+/**
+ * @param state   the turn's inputs (see {@link NoToolState})
+ * @param streak  the streak length BEFORE this turn
+ */
+export function decideNoToolCall(state: NoToolState, streak: number): NoToolOutcome {
+  // 1. An empty turn with nothing open is a non-response, not an ending.
+  if (!state.hasContent && !state.hasOpenTodo) {
+    const attempts = state.emptyTurnRetries + 1;
+    return attempts > state.maxEmptyTurnRetries
+      ? { decision: 'emptyGiveUp', emptyTurnRetries: 0, noToolStreak: streak }
+      : { decision: 'nudge', emptyTurnRetries: attempts, noToolStreak: streak };
+  }
+
+  // 2. Completion comes FIRST and is not gated on the budget (INV-1).
+  if (!state.hasOpenTodo) {
+    return { decision: 'finish', emptyTurnRetries: 0, noToolStreak: 0 };
+  }
+
+  // 3. Open work + a text-only turn: bounded by the streak, then closed.
+  const nextStreak = streak + 1;
+  if (nextStreak > state.maxNoToolStreak) {
+    return { decision: 'blocked', emptyTurnRetries: 0, noToolStreak: 0 };
+  }
+
+  // 4. Keep going.
+  return { decision: 'nudge', emptyTurnRetries: 0, noToolStreak: nextStreak };
+}

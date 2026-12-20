@@ -257,7 +257,9 @@ class ChildTeam implements TeamModule {
 
 > **完成信不依赖 eta。** 完成出口走 `ctx.team.mailTo('lead', 'Teammate phase completed', …)`，其 `eta` 参数可省略（只有 `eta>0` 才额外发 `eta_update`），因此「ETA 必须」只约束 `mail_to` 工具调用，不约束完成信与 idle。完成出口排在预算提醒之前，`budgetSent` 为假不会阻塞队友进入 idle。
 
-> **提醒有上限。** 无工具调用的分支由两个计数器收敛到终态（`src/context/teammate-worker.ts:74-75` 的常量、`:377` 的计数器）：`MAX_BUDGET_NUDGES = 3` 限制「请求时间预算」提醒的注入次数，`MAX_NO_TOOL_STREAK = 4` 限制有 open todo 却没有工具调用的连续回合数；任一达限即给 lead 一次通知并 `enterIdleState()`，而不是把同一段文本无限再喂回模型。心跳由主循环入口的 `workStarted`（`:415`）门控而非 `budgetSent`（`:812`），未报预算时文案为 `budget not declared`。
+> **三种终局都要能被 lead 看见，且必须可区分。** `enterIdleState()` 在**所有**终局分支上都会通过 `parent/team.ts` 的 `'all done'` 唤醒 `tm_await`，所以从不是「lead 看不到」——丢失的是**原因**：耗尽空回合重试后放弃的队友，与干完活的队友，在 lead 眼里一模一样。因此每条终局分支都写 `terminalReason`（`completed` / `blocked` / `gave_up`，`memory-store.ts` 的 `updateTeammateTerminalReason`）**再**翻状态，`tm_await` 的 `'all done'` 回执逐条列出该原因。
+
+> **提醒有上限。** 无工具调用的分支由 `decideNoToolCall`（`src/context/teammate-no-tool-decision.ts`，纯函数）收敛到终态：`MAX_BUDGET_NUDGES = 3` 限制「请求时间预算」提醒的注入次数，`MAX_NO_TOOL_STREAK = 4` 限制有 open todo 却没有工具调用的**连续**回合数（任何一次工具调用都是前进，把 streak 清零）。终局分支各发**恰好一封** `sendTerminalMail`，然后 `enterIdleState()`；空回合耗尽（`MAX_EMPTY_TURN_RETRIES = 3`）时给 `gave_up`，streak 达限时给 `blocked`——都不是把同一段文本无限再喂回模型。心跳由主循环入口的 `workStarted` 门控而非 `budgetSent`，时间基 `startTime` 也只在该处初始化（否则未报预算者会报出 `Date.now() - 0` ≈ 1.79e9 秒），未报预算时文案为 `budget not declared`；心跳走 `brief`（`type:'log'`）绝不进邮箱，否则 `hasNewMails()` 恒真、60s 阀门永不落 PROMPT。
 3. **IDLE → WORK**：收到新邮件或自动认领了任务
 4. **WORK → HOLDING**：调用 `question()` 等待用户回答
 5. **HOLDING → WORK**：收到用户回答后恢复工作

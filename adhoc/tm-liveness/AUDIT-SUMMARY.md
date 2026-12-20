@@ -62,6 +62,30 @@ R5 之后，`docs/misc/plan-protect-mail-to-liveness.md` 的 P1–P6 被**重新
 - 代码补上模型的 `OpenTodoAtCap`：`noToolStreak` 达限时先 `mailTo('lead', 'Teammate phase blocked', …)`
   再 `enterIdleState()`——只翻 status 不足以让 `tm_await` 知道这一段是完成还是卡住。
 
+## 后续：审计收敛后的施工（W1–W5）
+
+审计（7 名独立复核者 + 可读性审计）收敛后，`fix/tm-liveness` 上又落了一轮施工，规格与代码一起向
+「终局必须可观察」对齐：
+
+- **W1 终局可观察性**：新增 `TeammateTerminalReason = 'completed' | 'blocked' | 'gave_up'`、
+  `Teammate.terminalReason?` 与 `memory-store.ts` 的 `updateTeammateTerminalReason`（与
+  `updateTeammateStatus` 分开存，避免崩溃路径继承陈旧原因）；三个终局分支各调一次 `markTerminal`，
+  且**写原因在翻状态之前**。`tm_await` 的 `'all done'` 回执逐条列出该原因——`enterIdleState` 本来就会
+  唤醒 `tm_await`（`parent/team.ts` 的 `'all done'`），丢失的是原因而不是唤醒。
+- **W2 行为回归网**：把分支顺序与计数语义抽成纯函数 `src/context/teammate-no-tool-decision.ts`
+  的 `decideNoToolCall`，副作用仍留在 worker。`teammate-worker-liveness.test.ts` 从「源码文本断言」
+  改为只保留不可替代的顺序性形状断言；新增 `teammate-no-tool-decision.test.ts` 用真值表覆盖
+  分支优先级与计数器（含「删掉 blocked 分支的 idle 仍能检测到」）。
+- **W3 计数器**：`startTime` 只在主循环入口随 `workStarted` 初始化（原先只在首个 `mail_to(eta>0)`
+  赋值，未报预算的心跳会报 `Date.now()-0 ≈ 1.79e9` 秒）；`noToolStreak`/`emptyTurnRetries` 的注释
+  统一为「连续 / 工具调用清零」，偏一由纯函数的 `>=` 语义吸收。
+- **W4 通知合并**：阻塞路径原发两封（WARNING + blocked）到同一 `unread-lead.jsonl`，即同一事件投递两次，
+  现合并为一封 `sendTerminalMail`，note 按 `delivered` 双措辞。
+- **W5 规格**：单 `done` 拆为 `completed` / `blocked` / `gaveup` 三终态并新增 `notified` 变量，
+  新增 `TerminalIsNotified`（`tstate \in Terminal => notified`，即 W1 的形式对应物）；删除信息量为零的
+  `CapClosesTheTurn`（`ForcedIdle`/`OpenTodoAtCap` 与 `FinishAtCap` 守卫和效果相同，`ENABLED` 蕴含
+  按形状即成立），换成 `CapLeadsToTerminal`；`VIEW` 保留 `notified`，否则新断言空真。
+
 ## 轮次索引（R 编号连续，无空轮）
 
 | 轮 | 裁决 | 记录 | 该轮修掉的 P0/P1 |

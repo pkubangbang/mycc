@@ -9,6 +9,7 @@ import type {
   TeamModule,
   Teammate,
   TeammateStatus,
+  TeammateRow,
   TeammateWaitReason,
   AgentContext,
   IpcHandlerRegistration,
@@ -558,13 +559,22 @@ Answer: ${answer}
   /**
    * List all teammates
    */
-  listTeammates(): { name: string; role: string; status: TeammateStatus }[] {
+  listTeammates(): TeammateRow[] {
     const stored = MemoryStore.listTeammates();
-    return stored.map((t) => ({
-      name: t.name,
-      role: t.role,
-      status: (this.statuses.get(t.name) || t.status) as TeammateStatus
-    }));
+    return stored.map((t) => {
+      const row: TeammateRow = {
+        name: t.name,
+        role: t.role,
+        status: (this.statuses.get(t.name) || t.status) as TeammateStatus
+      };
+      // WHY the phase ended, when the worker said so. Absent while working and
+      // on a crash/clean exit, where `status` is already the whole story.
+      // A row that carries it is a FINISHED phase whose outcome is known;
+      // `status: 'idle'` alone is a teammate resting between phases and must
+      // not be read as completion.
+      if (t.terminalReason) row.terminalReason = t.terminalReason;
+      return row;
+    });
   }
 
   /**
