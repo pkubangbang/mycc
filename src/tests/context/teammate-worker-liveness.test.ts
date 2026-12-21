@@ -203,7 +203,10 @@ describe('teammate-worker — terminal states are observable', () => {
     // The row must CARRY the delivery fact: a row builder that copies only the
     // reason makes every finished phase read "delivery unrecorded", whatever
     // the worker reported (observed on five live runs before this assertion).
-    expect(parent).toContain('if (t.terminalDelivery) row.terminalDelivery = t.terminalDelivery;');
+    // The outcome now comes from the wait LEDGER first — the live row may
+    // already describe a later phase — so both must reach the row.
+    expect(parent).toContain('const recorded = this.waitPhaseEnds.get(t.name);');
+    expect(parent).toContain('if (delivery) row.terminalDelivery = delivery;');
   });
 });
 

@@ -62,6 +62,29 @@ export class TeamManager implements TeamModule {
   private processes: Map<string, ChildProcess> = new Map();
   private statuses: Map<string, TeammateStatus> = new Map();
   /**
+   * Names on the roster as of the moment the CURRENT wait began.
+   *
+   * The ledger's scope check uses THIS, not `statuses`: a teammate spawned or
+   * reset just before `tm_await` may have no status entry yet, and its phase
+   * end would then be dropped — the same `tm_create → tm_await` race that broke
+   * the previous implementations.
+   */
+  private waitRoster: Set<string> | undefined;
+  /**
+   * Teammates whose phase ENDED since the current wait began, with the outcome
+   * and delivery AS OBSERVED at that moment.
+   *
+   * A returned row cannot reconstruct the wait's interval: `idle` + `completed`
+   * coming out of a wait is indistinguishable from the same pair going into it,
+   * and a later phase overwrites the store row (the reason is cleared on
+   * `working`, then possibly rewritten identically). The parent receives every
+   * completion as it arrives, so it records the event here and
+   * `getWaitPhaseEnds` hands that record to the receipt.
+   */
+  private waitPhaseEnds: Map<string, { reason: TeammateTerminalReason; delivery: TeammateDelivery }> = new Map();
+  /** `name` a NAMED wait is scoped to; undefined = whole team. */
+  private namedWaitTarget: string | undefined;
+  /**
    * Children whose termination THIS side asked for (tm_remove / dismissTeam /
    * the spawn rollback). The `exit` handler reads it to tell an intentional
    * stop from a crash: without it, a kill the lead itself issued would be
@@ -317,6 +340,10 @@ Answer: ${answer}
       // parent's: `working` is exactly the moment a fresh phase begins.
       if (status === 'working') {
         MemoryStore.updateTeammateTerminalReason(sender, undefined);
+        // The ledger entry describes the phase that just ENDED, so a new phase
+        // invalidates it too — otherwise the receipt keeps reporting an outcome
+        // that is no longer the teammate's current one.
+        this.forgetPhaseEndOnNewPhase(sender);
       }
       MemoryStore.updateTeammateStatus(sender, status);
       // awaitTeammates polls this.statuses on each 1s tick, so a status
@@ -354,6 +381,7 @@ Answer: ${answer}
         return;
       }
       MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
+      this.recordPhaseEndDuringWait(sender, reason, delivery);
       this.statuses.set(sender, 'idle');
       MemoryStore.updateTeammateStatus(sender, 'idle');
       return;
@@ -381,6 +409,7 @@ Answer: ${answer}
         return;
       }
       MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
+      this.recordPhaseEndDuringWait(sender, reason, delivery);
       this.statuses.set(sender, 'idle');
       MemoryStore.updateTeammateStatus(sender, 'idle');
       return;
@@ -650,10 +679,75 @@ Answer: ${answer}
       // `terminalDelivery` MUST travel with it: the receipt answers "did the
       // report reach me", and a row that drops this field makes every finished
       // phase read as "delivery unrecorded" no matter what the worker reported.
-      if (t.terminalReason) row.terminalReason = t.terminalReason;
-      if (t.terminalDelivery) row.terminalDelivery = t.terminalDelivery;
+      //
+      // When THIS wait already recorded the phase that ended, the recorded
+      // outcome wins: the store row has since been overwritten by a later
+      // phase (cleared on `working`, or rewritten with an identical reason), so
+      // the live row can no longer describe what the wait observed.
+      const recorded = this.waitPhaseEnds.get(t.name);
+      const reason = recorded?.reason ?? t.terminalReason;
+      const delivery = recorded?.delivery ?? t.terminalDelivery;
+      if (reason) row.terminalReason = reason;
+      if (delivery) row.terminalDelivery = delivery;
       return row;
     });
+  }
+
+  /**
+   * Begin a fresh wait: drop the previous wait's phase ends and narrow the
+   * ledger to one teammate when the wait is NAMED. Called from BOTH the tool
+   * and `awaitTeammates`, so either entry point starts from a clean ledger.
+   */
+  resetWaitLedger(name?: string): void {
+    this.waitPhaseEnds.clear();
+    this.namedWaitTarget = name;
+    this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
+  }
+
+  /**
+   * Record that `sender` ENDED a phase during the running wait, together with
+   * the outcome observed at that instant.
+   *
+   * The outcome is stored as observed because the store row is overwritten
+   * afterwards: `working` clears the reason, and the next phase can end with an
+   * identical one. Only phase ENDS are recorded — a teammate that keeps working
+   * has nothing to report yet.
+   */
+  private recordPhaseEndDuringWait(sender: string, reason: TeammateTerminalReason, delivery: TeammateDelivery): void {
+    if (this.namedWaitTarget !== undefined && this.namedWaitTarget !== sender) return;
+    // A teammate spawned at `tm_create` may have no status entry yet, so the
+    // scope check reads the roster snapshot taken when the wait began — the
+    // same race that broke every previous implementation.
+    if (this.waitRoster && !this.waitRoster.has(sender)) return;
+    this.waitPhaseEnds.set(sender, { reason, delivery });
+  }
+
+  /**
+   * Drop a teammate's ledger entry when it BEGINS a new phase.
+   *
+   * Without this the entry outlives the phase it describes: `completes → starts
+   * again` leaves the receipt reporting a `completed` phase that is no longer
+   * the teammate's current one (TLC found this shape, C5 in
+   * `adhoc/tm-liveness/REPORT-wait-ledger.md`). The receipt answers "how did
+   * the phase this wait watched END", so a teammate that is working again has
+   * nothing finished to report yet.
+   */
+  private forgetPhaseEndOnNewPhase(sender: string): void {
+    this.waitPhaseEnds.delete(sender);
+  }
+
+  /**
+   * The teammates that ended a phase since the wait began, each with the
+   * outcome observed then. `tm_await` builds its receipt from THIS, never by
+   * comparing roster rows: a row cannot distinguish "nothing happened" from "a
+   * phase ran and landed on the same outcome".
+   *
+   * The ledger is left intact on purpose — `resetWaitLedger` clears it when the
+   * NEXT wait begins, so the receipt can still read the observed outcomes after
+   * this call.
+   */
+  getWaitPhaseEnds(): { name: string; reason: TeammateTerminalReason; delivery: TeammateDelivery }[] {
+    return Array.from(this.waitPhaseEnds, ([name, outcome]) => ({ name, ...outcome }));
   }
 
   /**

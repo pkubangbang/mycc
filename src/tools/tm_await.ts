@@ -4,7 +4,7 @@
  * Scope: ['main'] - Only lead agent can await teammates
  */
 
-import type { ToolDefinition, AgentContext, TeammateTerminalReason, TeammateDelivery } from '../types.js';
+import type { ToolDefinition, AgentContext, TeammateTerminalReason, TeammateDelivery, WaitPhaseEnd } from '../types.js';
 
 /**
  * Longest single slice handed to awaitTeammates when a budget is in play.
@@ -53,27 +53,18 @@ export const tmAwaitTool: ToolDefinition = {
         return 'No teammates to wait for. Create teammates with tm_create first.';
       }
 
-      // The participant set is captured BEFORE the wait, as a snapshot of the
-      // whole roster — NOT a filter on `working`. Two shapes make that filter
-      // wrong, and both were observed:
-      //   * after the wait, `all done` fires exactly when nobody is working, so
-      //     every participant is already idle and the set is EMPTY;
-      //   * before the wait, a `tm_create` immediately followed by `tm_await`
-      //     can catch the teammate before its first `working` status arrives.
+      // Participation is REPORTED BY THE PARENT, never reconstructed here.
       //
-      // CONTRACT: a teammate is a participant of this wait when, at the moment
-      // the wait returns, it is still working OR its record changed during the
-      // wait (status flip, or a terminal reason that was not there before). A
-      // teammate that had ALREADY ended a phase — with the same reason — before
-      // the call was never part of this wait and is not reported, whatever its
-      // status column says. A NAMED wait reports just that one.
-      const before = new Map(
-        (name ? ctx.team.listTeammates().filter((t) => t.name === name) : ctx.team.listTeammates()).map((t) => [
-          t.name,
-          t
-        ])
-      );
-
+      // Three reconstructions were tried and each one failed on a real shape:
+      // filtering `working` after the wait (empty — `all done` fires exactly
+      // when nobody works), filtering before it (empty right after
+      // `tm_create`), and comparing terminal reasons (blind to a phase whose
+      // outcome equals the previous phase's — `idle(completed) → working →
+      // idle(completed)` leaves an identical row). A returned row cannot carry
+      // the history of the interval; only the parent, which receives every
+      // completion as it arrives, can. So the parent keeps a ledger and this
+      // scope projects it.
+      ctx.team.resetWaitLedger(name);
       const reason = await waitInSlices(ctx, name, explicitTimeout);
       // INV-5: a timeout must be diagnosable. "Timeout waiting for teammates"
       // alone leaves the lead unable to tell a slow teammate from a silent one
@@ -86,24 +77,17 @@ export const tmAwaitTool: ToolDefinition = {
       // so a teammate that gave up after N empty turns reports exactly like one
       // that finished its work. Attach the recorded terminal reason so the lead
       // can tell "completed" from "blocked" from "gave up".
-      const participants = [...before.keys()].filter((n) => {
-        const now = ctx.team.getTeammate(n);
-        if (!now) return false;
-        const was = before.get(n);
-        // Still working: the wait is about it even if nothing moved yet.
-        if (now.status === 'working') return true;
-        // Changed state during the wait (working -> idle, crash, ...).
-        if (now.status !== was?.status) return true;
-        // Ended a NEW phase during the wait: the reason differs from the one it
-        // carried when the call was made.
-        return !!now.terminalReason && now.terminalReason !== was?.terminalReason;
-      });
-      const receipt =
-        reason === 'timeout'
-          ? teammateEvidence(ctx, name)
-          : reason === 'all done'
-            ? terminalReceipt(ctx, participants)
-            : '';
+      // The receipt is projected from the ledger the parent filled while this
+      // wait ran — never from a comparison of roster rows, and never read
+      // BEFORE the parent has had a chance to record. The ledger keeps its
+      // entries until the NEXT wait resets it, so nothing here clears it.
+      //
+      // It is attached to `all done` AND to a `mail` wake: a teammate that ends
+      // its phase WHILE mailing the lead produces both, and the mail edge is
+      // the one that wins the race. Dropping the outcome there would lose the
+      // very receipt the caller waited for.
+      const phaseEnds = ctx.team.getWaitPhaseEnds();
+      const receipt = reason === 'timeout' ? teammateEvidence(ctx, name) : terminalReceipt(ctx, phaseEnds);
       return reasonToMessage(reason) + receipt;
     } catch (error: unknown) {
       const err = error as Error;
@@ -212,17 +196,26 @@ function teammateEvidence(ctx: AgentContext, name: string | undefined): string {
  * silently omitted (an old worker row, or a terminal branch that skipped the
  * write) — silence would read as "completed".
  */
-function terminalReceipt(ctx: AgentContext, scope: string[] | undefined): string {
-  const all = ctx.team.listTeammates();
-  const scoped = scope ? all.filter((t) => scope.includes(t.name)) : all;
-  if (scoped.length === 0) return '';
+function terminalReceipt(ctx: AgentContext, waitPhaseEnds: WaitPhaseEnd[]): string {
+  if (waitPhaseEnds.length === 0) return '';
+  const rows = new Map(ctx.team.listTeammates().map((t) => [t.name, t]));
+  const scoped = waitPhaseEnds.map((end) => {
+    const row = rows.get(end.name);
+    // The ledger's outcome wins: the live row may already describe a LATER
+    // phase, while the ledger holds what THIS wait observed.
+    return {
+      name: end.name,
+      reason: end.reason,
+      delivery: end.delivery,
+      status: row?.status ?? 'idle'
+    };
+  });
   const lines = scoped.map(
-    (t) =>
-      `- ${t.name}: ${terminalReasonText(t.terminalReason)}${deliveryText(t.terminalDelivery)} (status=${t.status})`
+    (t) => `- ${t.name}: ${terminalReasonText(t.reason)}${deliveryText(t.delivery)} (status=${t.status})`
   );
-  const completed = scoped.filter((t) => t.terminalReason === 'completed').length;
-  const delivered = scoped.filter((t) => t.terminalReason === 'completed' && t.terminalDelivery === 'delivered').length;
-  const undelivered = scoped.filter((t) => t.terminalReason === 'completed' && t.terminalDelivery === 'failed').length;
+  const completed = scoped.filter((t) => t.reason === 'completed').length;
+  const delivered = scoped.filter((t) => t.reason === 'completed' && t.delivery === 'delivered').length;
+  const undelivered = scoped.filter((t) => t.reason === 'completed' && t.delivery === 'failed').length;
   const unfinished = scoped.length - completed;
   // "No delivery recorded" is NOT delivery: it is the absence of the fact. A
   // verdict that reads it as success would contradict its own per-teammate

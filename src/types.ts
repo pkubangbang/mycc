@@ -537,6 +537,20 @@ export interface TeammateRow {
   terminalDelivery?: TeammateDelivery;
 }
 
+/**
+ * One phase END observed during a wait, as recorded by the parent at the
+ * moment it arrived.
+ *
+ * `reason` is the full outcome, not just a completion: `completed`, `blocked`
+ * and `gave_up` all END a phase, and a receipt that reported only completions
+ * would hide the two failures the lead most needs to see.
+ */
+export interface WaitPhaseEnd {
+  name: string;
+  reason: TeammateTerminalReason;
+  delivery: TeammateDelivery;
+}
+
 // ============================================================================
 // AgentContext
 // ============================================================================
@@ -1271,6 +1285,17 @@ export interface TeamModule {
   createTeammate(name: string, role: string, prompt: string): Promise<string>;
   getTeammate(name: string): Teammate | undefined;
   listTeammates(): TeammateRow[];
+  /**
+   * Begin a fresh wait: drop the previous wait's recorded phase ends and, for a
+   * NAMED wait, narrow the ledger to that teammate.
+   */
+  resetWaitLedger(name?: string): void;
+  /**
+   * The teammates that ENDED a phase since the current wait began, each with
+   * the outcome observed then. Non-consuming: the entries survive until the
+   * next `resetWaitLedger`.
+   */
+  getWaitPhaseEnds(): WaitPhaseEnd[];
   /**
    * Absolute deadline (epoch ms) declared by `mail_to(eta=…)`, or undefined
    * when the teammate never declared a budget. A display/wait hint, NOT a

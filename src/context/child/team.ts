@@ -62,6 +62,21 @@ export class ChildTeam implements TeamModule {
   }
 
   /**
+   * FORBIDDEN: the wait ledger belongs to the parent process — a child has no
+   * roster to record phase ends against.
+   */
+  resetWaitLedger(): never {
+    throw new Error('FORBIDDEN: resetWaitLedger not available to child');
+  }
+
+  /**
+   * FORBIDDEN: a child cannot observe another teammate's phase end.
+   */
+  getWaitPhaseEnds(): never {
+    throw new Error('FORBIDDEN: getWaitPhaseEnds not available to child');
+  }
+
+  /**
    * FORBIDDEN: a child has no roster, so it cannot know any teammate's budget
    */
   getTeammateEtaDeadline(): never {
