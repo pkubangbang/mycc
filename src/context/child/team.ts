@@ -84,6 +84,20 @@ export class ChildTeam implements TeamModule {
   }
 
   /**
+   * FORBIDDEN: no child drives a wait, so none of them owns an interval.
+   */
+  continueWaitInterval(): never {
+    throw new Error('FORBIDDEN: continueWaitInterval not available to child');
+  }
+
+  /**
+   * FORBIDDEN: lost ring history is the reader's finding, recorded by the parent.
+   */
+  getLostHistory(): never {
+    throw new Error('FORBIDDEN: getLostHistory not available to child');
+  }
+
+  /**
    * FORBIDDEN: a child has no roster, so it cannot know any teammate's budget
    */
   getTeammateEtaDeadline(): never {

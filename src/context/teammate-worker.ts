@@ -195,6 +195,24 @@ function sendTerminalMail(title: string, text: string): boolean {
  * `sendTerminalReason` rather than the store.
  */
 /**
+ * Open the terminal window on the PARENT side, BEFORE the mailbox write.
+ *
+ * The parent can only learn "a report is being written" from the process that
+ * is writing it. The mailbox write and the `terminal_idle` IPC travel
+ * different channels, so a wake on the mailbox is visible strictly before the
+ * parent can record the outcome — and a parent that has to guess would either
+ * defer on ordinary mail or return a receipt that is still empty. This message
+ * is the fact itself: sent first in the terminal sequence, it tells the parent
+ * "an outcome for this phase is on its way".
+ *
+ * It carries no record: nothing has changed yet (the ring is appended at the
+ * terminal write), so it must not consume a `seq`.
+ */
+function announceTerminalWindow(reason: TeammateTerminalReason, delivered: boolean): void {
+  ipc.sendNotification('terminal_begin', { reason, delivery: delivered ? 'delivered' : 'failed' });
+}
+
+/**
  * Close a phase: report the outcome AND the idle status in one acknowledged IPC
  * write.
  *
@@ -206,6 +224,7 @@ function sendTerminalMail(title: string, text: string): boolean {
  * before entering the wait loop means the bytes are on the wire first.
  */
 async function markTerminalAndIdle(reason: TeammateTerminalReason, delivered: boolean): Promise<void> {
+  announceTerminalWindow(reason, delivered);
   await sendTerminalIdle(reason, delivered ? 'delivered' : 'failed');
 }
 

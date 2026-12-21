@@ -72,7 +72,7 @@ export const tmAwaitTool: ToolDefinition = {
       // completion as it arrives, can. So the parent keeps a ledger and this
       // scope projects it.
       waitToken = ctx.team.beginWaitLedger(name);
-      const reason = await waitInSlices(ctx, name, explicitTimeout);
+      const reason = await waitInSlices(ctx, name, explicitTimeout, waitToken);
       // INV-5: a timeout must be diagnosable. "Timeout waiting for teammates"
       // alone leaves the lead unable to tell a slow teammate from a silent one
       // — and the silent one is exactly the case where the phase-complete mail
@@ -100,12 +100,19 @@ export const tmAwaitTool: ToolDefinition = {
       // status and ETA there would tell the lead A is `idle` and leave it
       // unable to say whether A completed, blocked, or gave up.
       const phaseEnds = ctx.team.getWaitPhaseEnds();
+      // A teammate whose ring overwrote records this side never admitted
+      // cannot be summarised by the ledger: the phase that actually happened is
+      // gone. The receipt must say "unobserved" for it, because silence from a
+      // teammate with lost history is NOT evidence that nothing happened
+      // (`RingSync` `lossIsRecorded`) — and only the reader knows its cursor
+      // fell below the floor.
+      const lost = ctx.team.getLostHistory();
       // The interval closes HERE — on every path, including an exception from
       // the wait itself (the `finally` below is the backstop): it stops
       // accepting new events (a phase that ends after this call belongs to no
       // wait) while keeping what it already recorded.
       ctx.team.endWaitInterval(waitToken);
-      const terminal = terminalReceipt(ctx, phaseEnds);
+      const terminal = terminalReceipt(new Map(ctx.team.listTeammates().map((t) => [t.name, t])), phaseEnds, lost);
       if (reason === 'timeout') return reasonToMessage(reason) + teammateEvidence(ctx, name) + terminal;
       return reasonToMessage(reason) + terminal;
     } catch (error: unknown) {
@@ -142,7 +149,8 @@ export const tmAwaitTool: ToolDefinition = {
 async function waitInSlices(
   ctx: AgentContext,
   name: string | undefined,
-  explicitTimeout: number | undefined
+  explicitTimeout: number | undefined,
+  waitToken: number
 ): Promise<string> {
   /**
    * Latest deadline a working teammate declared, or 0 when nobody declared one
@@ -163,7 +171,7 @@ async function waitInSlices(
   // An explicit timeout is a HARD bound: exactly one call, and the answer is
   // returned verbatim. Nothing a teammate declares can move it.
   if (explicitTimeout !== undefined) {
-    return ctx.team.awaitTeammates({ name, timeoutMs: explicitTimeout });
+    return ctx.team.awaitTeammates({ name, timeoutMs: explicitTimeout, waitToken });
   }
 
   // No explicit bound: follow the declared budget. One absolute deadline that
@@ -175,7 +183,11 @@ async function waitInSlices(
     const remaining = deadline - Date.now();
     if (remaining <= 0) return 'timeout';
 
-    const reason = await ctx.team.awaitTeammates({ name, timeoutMs: Math.min(remaining, ETA_SLICE_MS) });
+    const reason = await ctx.team.awaitTeammates({
+      name,
+      timeoutMs: Math.min(remaining, ETA_SLICE_MS),
+      waitToken
+    });
     // Any real event ends the wait; only 'timeout' means "nothing happened yet".
     if (reason !== 'timeout') return reason;
     const declared = declaredDeadline();
@@ -223,9 +235,22 @@ function teammateEvidence(ctx: AgentContext, name: string | undefined): string {
  * silently omitted (an old worker row, or a terminal branch that skipped the
  * write) — silence would read as "completed".
  */
-function terminalReceipt(ctx: AgentContext, waitPhaseEnds: WaitPhaseEnd[]): string {
-  if (waitPhaseEnds.length === 0) return '';
-  const rows = new Map(ctx.team.listTeammates().map((t) => [t.name, t]));
+function terminalReceipt(
+  rows: ReadonlyMap<string, { status: string }>,
+  waitPhaseEnds: WaitPhaseEnd[],
+  lostHistory: readonly string[] = []
+): string {
+  // A teammate whose ring overwrote records this side never admitted has a
+  // phase the ledger CANNOT describe. Reported before (and independently of)
+  // the outcomes, because "no phase end recorded" for such a teammate is not
+  // "nothing happened" — it is "unobserved".
+  const lost =
+    lostHistory.length === 0
+      ? ''
+      : `\nUnobserved outcomes (state history overwritten before it reached you — the ring dropped ${lostHistory.length} teammate(s)' records):\n${lostHistory
+          .map((name) => `- ${name}: UNOBSERVED — a phase may have ended without its outcome reaching you`)
+          .join('\n')}\nDo not read their silence as "nothing happened"; re-run tm_await or ask them directly.`;
+  if (waitPhaseEnds.length === 0) return lost;
   const scoped = waitPhaseEnds.map((end) => {
     const row = rows.get(end.name);
     // The ledger's outcome wins: the live row may already describe a LATER
@@ -260,7 +285,7 @@ function terminalReceipt(ctx: AgentContext, waitPhaseEnds: WaitPhaseEnd[]): stri
           ? `${completed} teammate(s) completed; delivery is UNRECORDED for ${completed - delivered} of them, ` +
             'so whether the result reached you is unknown. Read the report before relying on it.'
           : 'Every waited-for teammate completed its phase and its report reached you.';
-  return `\nTerminal outcomes:\n${lines.join('\n')}\n${verdict}`;
+  return `\nTerminal outcomes:\n${lines.join('\n')}\n${verdict}${lost}`;
 }
 
 /**

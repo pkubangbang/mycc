@@ -1304,6 +1304,29 @@ export interface TeamModule {
    * next `beginWaitLedger`.
    */
   getWaitPhaseEnds(): WaitPhaseEnd[];
+
+  /**
+   * Begin a fresh wait WITHOUT clearing what `getWaitPhaseEnds` already holds.
+   *
+   * The same interval semantics as `beginWaitLedger` (roster snapshot, named
+   * scope, fresh token, recording open), minus the reset. It exists because a
+   * wait is often driven in SLICES (`tm_await` re-derives the declared ETA
+   * between them): a slice that reset the ledger would drop every outcome the
+   * previous slice already observed, and the final receipt would report only
+   * whatever happened to land in the last minute.
+   */
+  continueWaitInterval(name?: string, token?: number): number;
+
+  /**
+   * Teammates whose state ring told this wait that history BELOW its cursor was
+   * overwritten — records that were never delivered and can no longer be
+   * replayed.
+   *
+   * The fact has to reach the receipt: an empty suffix from such a teammate is
+   * "unobserved", not "nothing happened", and only the caller that knows the
+   * difference can say so instead of presenting silence as a clean finish.
+   */
+  getLostHistory(): string[];
   /**
    * Absolute deadline (epoch ms) declared by `mail_to(eta=…)`, or undefined
    * when the teammate never declared a budget. A display/wait hint, NOT a
@@ -1324,6 +1347,17 @@ export interface TeamModule {
      *  `timeoutMs` (bounded interactive wait); AWAIT passes the event reasons
      *  and excludes 'all done'/'timeout' (unbounded wait for new events). */
     reasons?: TeammateWaitReason[];
+    /**
+     * Token of the wait interval this call runs INSIDE.
+     *
+     * A caller that drives ONE wait in several slices (`tm_await` re-reads the
+     * declared ETA between them) opens the interval once and hands the same
+     * token to every slice. The first slice CONTINUES the interval — it does
+     * not reset the ledger, so outcomes observed by an earlier slice survive
+     * into the receipt. Omit it for a caller that opens its own interval with
+     * `beginWaitLedger` (STOP / AWAIT).
+     */
+    waitToken?: number;
   }): Promise<TeammateWaitReason>;
   printTeam(): string | Promise<string>;
   removeTeammate(name: string, force?: boolean): void;

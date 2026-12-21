@@ -22,6 +22,7 @@ import chalk from 'chalk';
 import { getSessionDir } from '../../config.js';
 import { getProjectRoot, spawnTsx } from '../../utils/tsx-run.js';
 import * as MemoryStore from '../memory-store.js';
+import { RingStateLog, isStateWalRecord, type StateWalRecord } from '../shared/state-wal.js';
 import { MailBox } from '../shared/mail.js';
 import { IpcRegistry } from '../ipc-registry.js';
 import { readSession, writeSession, getSessionId } from '../../session/index.js';
@@ -120,6 +121,150 @@ export class TeamManager implements TeamModule {
    * stay readable until the next `beginWaitLedger`.
    */
   private waitRecording = false;
+  /**
+   * One ring per teammate, mirroring the child's own ring.
+   *
+   * This is where the WAL of `adhoc/tm-liveness/REPORT-wal-sync.md` lives: the
+   * log is in memory on BOTH sides (a ring of the last N changes, not a file —
+   * the teammate's state is internal to it and needs to survive only as long as
+   * the sync does), while the ordering guarantees the proof establishes are
+   * unchanged. The parent applies what it receives BY SEQ, which is what lets a
+   * duplicated or reordered arrival be harmless and a lost notification be a
+   * latency problem rather than a lost state.
+   */
+  private stateLogs: Map<string, RingStateLog> = new Map();
+  /**
+   * Teammates whose ring said the parent's cursor fell BELOW its floor.
+   *
+   * A ring that overwrote records the parent never saw cannot answer "what
+   * happened in between" — the history is gone. Recording the fact here is what
+   * keeps the wait receipt from saying "nothing" about a suffix that was never
+   * delivered (RingSync `lost`, contract C5).
+   */
+  private stateLostHistory: Set<string> = new Set();
+  /**
+   * Monotone id for outbound replay requests.
+   *
+   * A request/response carries its own id so an answer that arrives after the
+   * wait returned can be DROPPED instead of being applied to a later interval.
+   */
+  private replayReqSeq = 0;
+  /** In-flight replay requests, by id, with the teammate they were about. */
+  private pendingReplays: Map<number, string> = new Map();
+  /**
+   * Replay id of the LAST request issued for a teammate, and what it has since
+   * answered.
+   *
+   * A replay request is a QUESTION ("what do you hold after my cursor?"), so
+   * its answer is only meaningful for the interval that asked. The wait loop
+   * needs the answer for ONE purpose the notifications cannot serve: to learn
+   * that a teammate's ring still has records for it, which arrives as an
+   * ordered batch rather than as a message the parent happened to receive.
+   */
+  private lastReplayId: Map<string, number> = new Map();
+
+  /**
+   * Ask one teammate to replay its state ring from THIS side's cursor.
+   *
+   * This is the replay channel the proof requires (RingSync `Poll`): the parent
+   * does not wait for a notification to learn that records exist, it asks. A
+   * lost wake therefore costs at most one poll interval of latency and never
+   * the state itself.
+   *
+   * A teammate that has exited, or whose IPC is gone, is skipped without
+   * throwing: there is nothing to replay from, and `tm_await` must not wait on
+   * a process that will never answer.
+   */
+  private requestStateReplay(name: string): void {
+    const child = this.processes.get(name);
+    if (!child || !child.connected || typeof child.send !== 'function') return;
+    // A new request SUPERSEDES the previous one for this teammate: only the
+    // freshest question has an answer worth applying, and dropping the old id
+    // here keeps a late answer from being attributed to this poll.
+    const previous = this.lastReplayId.get(name);
+    if (previous !== undefined) this.pendingReplays.delete(previous);
+    const cursor = this.stateLogFor(name).lastSeq;
+    const reqId = ++this.replayReqSeq;
+    this.lastReplayId.set(name, reqId);
+    try {
+      child.send({ type: 'state_replay_request', reqId, cursor });
+      this.pendingReplays.set(reqId, name);
+    } catch {
+      // A send failure is the same as a lost wake: the next poll retries.
+      this.pendingReplays.delete(reqId);
+    }
+  }
+
+  /**
+   * Ask every live teammate that still holds records this side never admitted.
+   *
+   * This is the wait loop's POLL, and it is what keeps a lost wake from being
+   * waited out: the parent does not learn "there is nothing more" from silence
+   * on a channel it does not control. A teammate whose ring answers with an
+   * empty, non-lost suffix is genuinely caught up, so its silence about an
+   * outcome is evidence rather than an assumption — and the next tick asks
+   * again, because the answer is a sample, not a subscription.
+   *
+   * A `lost` answer is honoured for the same reason from the other side: the
+   * history it names is gone, so the receipt must carry "unobserved" instead of
+   * "nothing".
+   */
+  private pollStateReplays(names: readonly string[]): void {
+    for (const name of names) {
+      // One outstanding question per teammate per tick: the previous answer is
+      // stale the moment the ring advances, and re-asking every tick would let
+      // a slow child accumulate requests that are all superseded on arrival.
+      const outstanding = this.lastReplayId.get(name);
+      if (outstanding !== undefined && this.pendingReplays.has(outstanding)) continue;
+      this.requestStateReplay(name);
+    }
+  }
+
+  /**
+   * Apply a replay answer.
+   *
+   * `lost` is honoured BEFORE the records: an answer whose cursor fell below
+   * the child's floor means the parent has permanently missed entries, and that
+   * fact must survive into the receipt instead of being inferred from an empty
+   * suffix (`RingSync` `lossIsRecorded`).
+   */
+  private applyReplayAnswer(name: string, data: unknown): void {
+    if (typeof data !== 'object' || data === null) return;
+    const payload = data as { records?: unknown; lost?: unknown };
+    if (Array.isArray(payload.records)) {
+      const records = payload.records.filter(isStateWalRecord).sort((a, b) => a.seq - b.seq);
+      // The replay is also a NOTIFICATION that records exist: a suffix the
+      // parent had never heard about ends the terminal-report window the same
+      // way the live message would have — which is why the admission itself is
+      // shared instead of re-implemented here.
+      for (const record of records) {
+        if (this.admitRecord(name, record).length === 0) break;
+      }
+    }
+    if (payload.lost === true) this.stateLostHistory.add(name);
+  }
+
+  /**
+   * Fold newly admitted records into the parent's picture of a teammate.
+   *
+   * A replay is the same evidence as a live notification — the records came out
+   * of the child's own ring — so a terminal outcome that arrived only through
+   * replay must end the "report still in flight" window exactly as the live
+   * `terminal_idle` would. Otherwise a mailbox wake that beat the IPC would keep
+   * deferring on a report the replay has already delivered.
+   *
+   * A `working` record reopens a phase, so it invalidates the outcome (the
+   * projection in `applyIncomingState` already did that) and nothing of the old
+   * phase may stay pending.
+   */
+  private noteStateAdvance(name: string, accepted: readonly StateWalRecord[]): void {
+    const reopened = accepted.some((record) => record.kind === 'status' && record.status === 'working');
+    if (reopened) {
+      this.terminalReportsInFlight.delete(name);
+      return;
+    }
+    if (accepted.some((record) => record.kind === 'terminal')) this.terminalReportsInFlight.delete(name);
+  }
   /**
    * How many consecutive mail wakes were held back because a terminal report
    * was still in flight. The deferral is bounded to ONE tick PER WAIT: the
@@ -304,9 +449,21 @@ Answer: ${answer}
       const status: TeammateStatus = crashed ? 'failed' : 'shutdown';
       this.statuses.set(name, status);
       MemoryStore.updateTeammateStatus(name, status);
+      // A crash is a PHASE END the wait must see. Without this the row says
+      // `failed` while the ledger stays empty, so a wait woken by the failure
+      // returns a receipt with NO terminal section at all — the lead reads
+      // "a teammate crashed" and no outcome, which is the same blind spot as a
+      // silently dropped end.
+      if (crashed) this.recordPhaseEndDuringWait(name, 'gave_up', 'failed');
       this.processes.delete(name);
       // A queued question from a dead child can never be answered.
       this.dropPendingQuestionsFrom((s) => s === name, `teammate ${name} exited`);
+      // The child's ring can no longer advance, so no replay answer can ever be
+      // meaningful — and its incarnation is over. Releasing the per-name replay
+      // state HERE (not only in `removeTeammate`) keeps a name that is removed
+      // after its process died from starting the next incarnation on the old
+      // one's history.
+      this.forgetReplayState(name);
       // Route the exit notice into the teammate's own drawer (not the main
       // chat log) by using the @name/tool label convention. The `exit` tool
       // tag doubles as a sentinel: the WebUI treats a teammate whose LAST
@@ -380,10 +537,138 @@ Answer: ${answer}
   }
 
   /**
+   * Release EVERYTHING this side remembers about one name.
+   *
+   * A name can be reused (`tm_remove` then `tm_create`), and the per-name state
+   * is the OLD incarnation's history: its ring, its "history was overwritten"
+   * marker, its outstanding replay question and the pending answer that question
+   * may never get. Keeping any of them lets the new incarnation start with the
+   * old one's facts as its own — `FreshIncarnationHasNoInheritedOutcome` in
+   * `adhoc/tm-liveness/REPORT-tm-wal-sync-MASTER.md`. A late answer to the dead
+   * incarnation's question must find neither a pending id (so it is dropped by
+   * the request-id check) nor a ring to be admitted into.
+   */
+  private forgetReplayState(name: string): void {
+    this.stateLogs.delete(name);
+    this.stateLostHistory.delete(name);
+    const outstanding = this.lastReplayId.get(name);
+    if (outstanding !== undefined) this.pendingReplays.delete(outstanding);
+    this.lastReplayId.delete(name);
+    // Any OTHER pending id still pointing at this name is stale too: it can no
+    // longer be answered, and leaving it would keep the poll from re-asking.
+    for (const [reqId, target] of this.pendingReplays) {
+      if (target === name) this.pendingReplays.delete(reqId);
+    }
+    this.terminalReportsInFlight.delete(name);
+  }
+
+  /**
+   * The ring this side keeps for one teammate.
+   *
+   * Created on first use and dropped when the name is removed, because the ring
+   * is the child's OWN state history: a reused name starts a new incarnation
+   * with an empty log, never inheriting the previous one's outcome.
+   */
+  private stateLogFor(name: string): RingStateLog {
+    let log = this.stateLogs.get(name);
+    if (!log) {
+      log = new RingStateLog();
+      this.stateLogs.set(name, log);
+    }
+    return log;
+  }
+
+  /**
+   * Admit one record into this side's ring and project what was accepted —
+   * the SINGLE admission path for both channels.
+   *
+   * A live message and a replay answer carry the same records; duplicating the
+   * admit+project sequence between them let the two drift (a fix applied to one
+   * silently missed the other). Everything that follows admission — the ring
+   * advancing, the projection, closing the terminal window — hangs off this one
+   * place, so "what the ring holds" and "what the parent believes" cannot
+   * diverge no matter how the record arrived.
+   *
+   * @returns the accepted records (empty when the ring refused them).
+   */
+  private admitRecord(name: string, record: StateWalRecord): StateWalRecord[] {
+    const log = this.stateLogFor(name);
+    const accepted = log.acceptBatch([record]);
+    if (accepted.length === 0) return [];
+    for (const admitted of accepted) this.applyIncomingState(name, admitted);
+    this.noteStateAdvance(name, accepted);
+    return accepted;
+  }
+
+  /**
+   * Project one just-accepted state record onto this side's picture.
+   *
+   * The record — not the message payload — is the source: both carry the same
+   * fields, but the record is the one that got a `seq`, so projecting from it
+   * means "what the ring holds" and "what the parent believes" cannot diverge.
+   */
+  private applyIncomingState(name: string, record: StateWalRecord): void {
+    if (record.kind === 'terminal') {
+      MemoryStore.updateTeammateTerminalReason(name, record.reason, record.delivery);
+      this.recordPhaseEndDuringWait(name, record.reason!, record.delivery!);
+      this.statuses.set(name, 'idle');
+      MemoryStore.updateTeammateStatus(name, 'idle');
+      return;
+    }
+
+    const status = record.status!;
+    // `working` begins a fresh phase, so the PREVIOUS phase's outcome is no
+    // longer this teammate's state. Clearing it here keeps the ring and the
+    // projection in step: the record sequence says "a new phase started", and
+    // the projection must not keep answering with the old phase's ending.
+    if (status === 'working') {
+      MemoryStore.updateTeammateTerminalReason(name, undefined);
+      this.forgetPhaseEndOnNewPhase(name);
+      this.terminalReportsInFlight.delete(name);
+    }
+    this.statuses.set(name, status);
+    MemoryStore.updateTeammateStatus(name, status);
+  }
+
+  /**
    * Handle IPC message from child process
    */
   private async handleChildMessage(sender: string, msg: IpcMessage): Promise<void> {
+    // A `state` record carried by a status/terminal message is admitted to this
+    // side's ring first, and its presence decides whether the payload is new.
+    // The ring is what makes the sync orderable: a duplicated or reordered
+    // message is refused BY SEQ, so a projection can never be moved backwards
+    // by a stale arrival.
+    const incoming = msg.state;
+    // The worker's terminal sequence OPENS here, before it writes the mailbox.
+    // That announcement is the only evidence the parent can have before the
+    // outcome arrives: the mailbox write and the `terminal_idle` IPC travel
+    // different channels, so a mailbox wake is visible strictly before the
+    // outcome can be recorded. Inferring it from an already-arrived terminal
+    // would be too late by exactly the window this protects.
+    if (msg.type === 'terminal_begin') {
+      this.terminalReportsInFlight.add(sender);
+      return;
+    }
+    if (isStateWalRecord(incoming)) {
+      this.admitRecord(sender, incoming);
+      // The record IS the state change: everything below would project the
+      // same payload a second time. Idempotent today, but the projection is
+      // the ring's job now, so the direct writes stop here.
+      if (msg.type === 'status' || msg.type === 'terminal_reason' || msg.type === 'terminal_idle') return;
+    }
     const reqId = typeof msg.reqId === 'number' ? msg.reqId : undefined;
+
+    // A replay ANSWER closes the request the poll loop opened. An answer whose
+    // request id is no longer pending belongs to an interval that has already
+    // returned, so it is dropped rather than applied to a newer one.
+    if (msg.type === 'state_replay_result' && reqId !== undefined) {
+      const target = this.pendingReplays.get(reqId);
+      this.pendingReplays.delete(reqId);
+      if (target === undefined) return;
+      this.applyReplayAnswer(target, msg.data);
+      return;
+    }
 
     // === Notifications (no response expected) ===
     if (msg.type === 'status') {
@@ -446,7 +731,6 @@ Answer: ${answer}
     }
 
     if (msg.type === 'terminal_idle') {
-      // Outcome AND its status in ONE message, so the pair cannot be split.
       //
       // The worker awaits the acknowledgement this handler does not need to
       // send explicitly — `process.send`'s own callback confirms the write.
@@ -774,6 +1058,27 @@ Answer: ${answer}
   }
 
   /**
+   * Re-enter the running wait WITHOUT dropping what it already recorded.
+   *
+   * `tm_await` drives a wait in SLICES so a teammate's declared ETA can be
+   * re-read between them; each slice must not erase the outcomes the previous
+   * one observed, or the receipt would only describe the last slice. The
+   * roster and the named scope are re-read (a teammate spawned mid-wait belongs
+   * to the same wait), and a SUPERSEDED token is rejected: an aborted earlier
+   * wait keeps running in the background and must not re-open the interval a
+   * later wait has since owned.
+   */
+  continueWaitInterval(name?: string, token?: number): number {
+    if (token !== undefined && token !== this.waitIntervalOwner) return this.waitIntervalOwner ?? token;
+    this.namedWaitTarget = name;
+    this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
+    this.waitTokenSeq += 1;
+    this.waitIntervalOwner = this.waitTokenSeq;
+    this.waitRecording = true;
+    return this.waitIntervalOwner;
+  }
+
+  /**
    * Close the recording interval identified by `token` — that wait has returned
    * and its receipt is built.
    *
@@ -871,6 +1176,18 @@ Answer: ${answer}
   }
 
   /**
+   * Teammates the state ring could not replay in full.
+   *
+   * `lost` is a fact about the READER's position, not about the child: the ring
+   * overwrote records this side never admitted. Only the receipt can turn that
+   * into "unobserved" — the alternative is a clean-looking suffix that hides
+   * the phase which actually happened.
+   */
+  getLostHistory(): string[] {
+    return Array.from(this.stateLostHistory);
+  }
+
+  /**
    * Absolute deadline (epoch ms) the teammate declared with `mail_to(eta=…)`,
    * or undefined when it never declared one.
    *
@@ -927,8 +1244,16 @@ Answer: ${answer}
     name?: string;
     timeoutMs?: number;
     reasons?: TeammateWaitReason[];
+    waitToken?: number;
   }): Promise<TeammateWaitReason> {
     const name = opts?.name;
+    // A caller that owns the interval (STOP/AWAIT via `beginWaitLedger`, or
+    // `tm_await` across slices) keeps ONE interval: this call CONTINUES it
+    // rather than resetting the ledger, so an outcome an earlier slice already
+    // observed survives into the receipt the caller eventually builds. The
+    // rotation happens exactly once per call, at entry — a per-tick rotation
+    // would keep minting tokens and make every `endWaitInterval` stale.
+    if (opts?.waitToken !== undefined) this.continueWaitInterval(name, opts.waitToken);
     const maxWaitMs = opts?.timeoutMs ?? 10 * 60 * 1000;
     // 'failed' is part of the default set: a crash is a teammate event, and
     // omitting it would report a crashed teammate as 'all done'.
@@ -961,9 +1286,18 @@ Answer: ${answer}
       }
 
       const live = scopedTeammates();
+      // The replay POLL. Notifications are an uncontrolled channel: one can be
+      // lost, and silence on it is not evidence that nothing happened. Asking
+      // every live teammate what its ring holds after this side's cursor turns
+      // a lost wake into one tick of latency instead of a wait that never ends.
+      // It runs before the event checks so a record the poll admits this tick
+      // is already projected when the checks run.
+      this.pollStateReplays(live.filter((t) => t.status === 'working' || t.status === 'holding').map((t) => t.name));
+
+      const afterPoll = scopedTeammates();
 
       // A teammate is holding (has a question for the lead).
-      if (accepts('holding') && live.some((t) => t.status === 'holding')) {
+      if (accepts('holding') && afterPoll.some((t) => t.status === 'holding')) {
         return 'holding';
       }
 
@@ -1107,6 +1441,12 @@ Answer: ${answer}
 
     this.teammateEta.delete(name);
     MemoryStore.removeTeammate(name);
+    // Every per-name replay fact goes with the name — the ring, its lost
+    // marker, the outstanding question and the in-flight terminal window. A
+    // name can be reused (`tm_remove` then `tm_create`), and any survivor would
+    // let the new incarnation inherit the old one's history as its own starting
+    // state (`FreshIncarnationHasNoInheritedOutcome`).
+    this.forgetReplayState(name);
     // Release the mailbox with the name: pending mail for a teammate that no
     // longer exists must not be inherited by a future incarnation, and a
     // truncate here cannot race a live sender (a removed teammate is no longer

@@ -426,6 +426,33 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 
 > 完整的 handler 注册列表见 `src/context/parent-context.ts` 的 `initializeIpcHandlers()`。
 
+## 状态环与回放（RingSync / WalSync）
+
+teammate 的状态不是"一条消息"，而是一段**有序历史**。子进程与主进程各持一个内存环（`RingStateLog`，容量 `DEFAULT_RING_CAPACITY = 64`），IPC 只是唤醒，环才是权威。
+
+- **记录形状**：`{ seq, at, kind: 'status' | 'terminal', status?, reason?, delivery? }`；`seq` 由**写端**在入环时分配，因此"存储即发送"——线上那条记录的 `seq` 与本侧环里的完全一致。
+- **接纳规则（唯一前缀）**：只接纳 `lastSeq + 1`。高于空洞的记录**被拒而不存**，写端继续持有它等待重放。于是重复、乱序到达都无害，丢一次唤醒只损失时延，不丢状态。
+- **`terminal_begin`（子→主）**：worker 在**写邮箱之前**发出 `{ type: 'terminal_begin', reason, delivery }`。它不带 record（此刻环尚未变化，不该消耗 `seq`），唯一作用是让主进程在结果到达之前就知道"本阶段的终点正在路上"——邮箱与 `terminal_idle` 走两条不同的通道，等待循环不能从"已经到达的 terminal"反推这件事。主进程据此置 `terminalReportsInFlight`，因此一次 mailbox 唤醒最多被推迟一个 tick，不会空手返回回执。
+- **`terminal_idle`（子→主）**：reason + delivery + idle 合成**一次**确认写（`process.send` 的回调 resolve）。worker 通常在进入 idle 后立刻被杀，两次发送会让 reason 输给退出。
+
+### 重放请求 / 应答
+
+| 方向 | 消息 | 说明 |
+|------|------|------|
+| 主 → 子 | `{ type: 'state_replay_request', reqId, cursor }` | 主进程从**自己的** `lastSeq` 提问："你环里 cursor 之后还有什么？" |
+| 子 → 主 | `{ type: 'state_replay_result', reqId, data: { records, lost, nextSeq } }` | 子进程用 `replaySince(cursor)` 回答 |
+
+- **为什么是轮询**：通知是不可控通道，沉默不构成"没有新事情"的证据。等待循环每 tick 对 working/holding 的 teammate 问一次，因此"已追平"是被问出来的，而不是被假设的。
+- **一 tick 一问**：同一 teammate 上一个请求仍未决时不重复发；发新请求会**取代**旧请求（旧 `reqId` 从 `pendingReplays` 移除），因此迟到的应答被丢弃，而不是被算作本轮答案。
+- **`lost` 的语义**：`lost === true` 表示主进程的 cursor 已跌到环底之下——那一段历史被覆盖，**永远无法补回**。它与"空后缀"必须区分：前者是"未观察到（unobserved）"，后者才是"确实没有新事情"。`tm_await` 的回执会把这类 teammate 单独列为 `UNOBSERVED`，**且该段独立于是否有相位结束而输出**。
+
+### 生命周期不变量
+
+- **单一接纳路径**：live 消息与 replay 应答都走 `admitRecord(name, record)`（环接纳 → 投影 → 推进标记）。投影只读**已接纳的 record**，所以"环里有什么"与"主进程认为什么"不会分叉。
+- **终态窗口的关闭**：任一路径接纳到 `terminal` 记录都关闭 in-flight 标记；接纳到 `working` 则视为新阶段开始，同时清掉上一阶段的结论（reason、台账条目、in-flight）。
+- **名字复用即新化身**：`forgetReplayState(name)` 在 `removeTeammate`（force/软关闭共用）与子进程 `exit` 时清空该名的环、`lost` 标记、未决回放请求与 in-flight。旧化身问题的迟到应答因为 `reqId` 不再 pending 而被丢弃，**不可能落入新化身的环**（`FreshIncarnationHasNoInheritedOutcome`）。
+- **切片等待共享一个台账区间**：`tm_await` 只 `beginWaitLedger` 一次，把 token 交给每一片；`awaitTeammates({ waitToken })` 在**入口**续接一次（不重置台账、不每 tick 轮换）。因此先到的相位终点不会因为后面几片超时而从回执里消失。回执在 `endWaitInterval` 边界物化：台账条目与 `lost` 集合在关闭后不再接受写入，读是非消费的。
+
 ## IPC 处理器注册
 
 主进程在 `ParentContext.initializeIpcHandlers()` 中注册处理器。handler 列表由独立导出的 `buildIpcHandlers()` 产出（同一文件），每个 handler 声明 `messageType`、`module`、`handler` 三字段；`initializeIpcHandlers()` 只是把它注册到 TeamManager：
