@@ -18,6 +18,7 @@ import type { ToolCall } from '../types.js';
 import type { TeammateTerminalReason } from '../types.js';
 import {
   decideNoToolCall,
+  emptyResponsesNoticeCount,
   MAX_ALLOWED_NO_TOOL_TURNS_CAP,
   MAX_EMPTY_TURN_RETRIES_CAP
 } from './teammate-no-tool-decision.js';
@@ -191,41 +192,66 @@ function sendTerminalMail(title: string, text: string): boolean {
  * and this worker is a separate `spawnTsx` process whose copy holds no
  * teammate row, so a local write is a silent no-op (`updateTeammateTerminalReason`
  * returns false, it does not throw). The IPC notification is the only channel
- * that reaches the authoritative record, which is why this goes through
- * `sendTerminalReason` rather than the store.
+ * that reaches the authoritative record, which is why the outcome leaves
+ * through `closePhase` rather than a store write.
  */
 /**
- * Open the terminal window on the PARENT side, BEFORE the mailbox write.
+ * Open the terminal window on the PARENT side.
  *
- * The parent can only learn "a report is being written" from the process that
- * is writing it. The mailbox write and the `terminal_idle` IPC travel
- * different channels, so a wake on the mailbox is visible strictly before the
- * parent can record the outcome — and a parent that has to guess would either
- * defer on ordinary mail or return a receipt that is still empty. This message
- * is the fact itself: sent first in the terminal sequence, it tells the parent
- * "an outcome for this phase is on its way".
+ * The parent can only learn "a report is on its way" from the process that is
+ * writing it. The mailbox write and the `terminal_idle` IPC travel different
+ * channels, so a wake on the mailbox is visible strictly before the parent can
+ * record the outcome — and a parent that had to infer it would either defer on
+ * ordinary mail or return a receipt that is still empty. This message is the
+ * fact itself.
  *
  * It carries no record: nothing has changed yet (the ring is appended at the
  * terminal write), so it must not consume a `seq`.
+ *
+ * NOT called directly by the terminal paths — `closePhase` is the only caller,
+ * because the ordering below is the guarantee, not a convention.
  */
 function announceTerminalWindow(reason: TeammateTerminalReason, delivered: boolean): void {
-  ipc.sendNotification('terminal_begin', { reason, delivery: delivered ? 'delivered' : 'failed' });
+  ipc.sendNotification('terminal_begin', { reason, delivered: delivered ? 'delivered' : 'failed' });
 }
 
 /**
- * Close a phase: report the outcome AND the idle status in one acknowledged IPC
- * write.
+ * Close a phase. The one place a terminal sequence starts.
  *
- * The two facts belong on the same message. `enterIdleState` is normally
- * entered and the worker KILLED soon after (the lifecycle handlers exit from a
- * `setImmediate`), so a reason sent separately can lose the race against the
- * exit while the status arrives — the parent then records `idle` with no
- * delivery, which is exactly what a real run reported. Awaiting this promise
- * before entering the wait loop means the bytes are on the wire first.
+ * ORDER IS THE CONTRACT, and it is fixed here so no call site can get it wrong:
+ *
+ *   1. `terminal_begin` — the terminal window opens on the PARENT side. It must
+ *      precede the mailbox write, because the mailbox wake is what can race the
+ *      receipt: a parent that has not yet been told a report is coming returns a
+ *      receipt without the outcome, which is exactly the race the announcement
+ *      exists to eliminate. The one-tick deferral the parent applies cannot help
+ *      before this message arrives — nothing establishes the deferral condition
+ *      yet.
+ *   2. `deliver` — the mailbox write. The terminal wording may need the decision
+ *      that precedes it, but never the outcome of the write itself, so it is
+ *      passed as a `delivery` callback evaluated AFTER the window is open.
+ *   3. `terminal_idle` — the outcome AND the idle status in one acknowledged IPC
+ *      write. Both facts belong on the same message: the worker is normally
+ *      killed soon after (`setImmediate` in the lifecycle handlers), so a reason
+ *      sent separately can lose the race against the exit while the status
+ *      arrives, and the parent then records `idle` with no outcome.
+ *
+ * Awaiting the returned promise means the bytes are on the wire before the
+ * caller enters the wait loop.
+ *
+ * @param reason    why the phase ended
+ * @param deliver   writes the report to the lead's mailbox; returns whether the
+ *                  bytes landed (`ctx.team.mailTo` is a synchronous file append,
+ *                  so "did not throw" means they did)
  */
-async function markTerminalAndIdle(reason: TeammateTerminalReason, delivered: boolean): Promise<void> {
-  announceTerminalWindow(reason, delivered);
+async function closePhase(reason: TeammateTerminalReason, deliver: () => boolean): Promise<boolean> {
+  // The window opens BEFORE the write, so `delivery` is filled in afterwards;
+  // the announcement's payload is informational (the authoritative delivery
+  // fact travels with `terminal_idle` below), so it never has to be predicted.
+  announceTerminalWindow(reason, true);
+  const delivered = deliver();
   await sendTerminalIdle(reason, delivered ? 'delivered' : 'failed');
+  return delivered;
 }
 
 /**
@@ -725,20 +751,25 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
         if (verdict.decision === 'emptyGiveUp') {
           // The LLM keeps returning empty even after re-prompts. Surface it
           // to the lead rather than silently going idle with no report.
-          const delivered = sendTerminalMail(
-            'Teammate phase blocked',
-            `Teammate "${teammateName}" returned ${MAX_EMPTY_TURN_RETRIES} consecutive EMPTY responses ` +
-              `(no content, no tool calls) and is entering idle. The phase is NOT complete — no deliverable ` +
-              `was sent, and this is an EMPTY OUTPUT stall rather than a no-tool-call stall. ` +
-              `Consider sending mail with explicit instructions, or tm_remove.`
+          // The count is the number of RESPONSES it took, which is one more
+          // than the retry cap (see emptyResponsesNoticeCount) — reporting the
+          // cap overstated how quickly the worker gave up on itself.
+          const emptyResponses = emptyResponsesNoticeCount(MAX_EMPTY_TURN_RETRIES);
+          const delivered = await closePhase('gave_up', () =>
+            sendTerminalMail(
+              'Teammate phase blocked',
+              `Teammate "${teammateName}" returned ${emptyResponses} consecutive EMPTY responses ` +
+                `(no content, no tool calls) and is entering idle. The phase is NOT complete — no deliverable ` +
+                `was sent, and this is an EMPTY OUTPUT stall rather than a no-tool-call stall. ` +
+                `Consider sending mail with explicit instructions, or tm_remove.`
+            )
           );
-          await markTerminalAndIdle('gave_up', delivered);
           triologue.note(
             'SYSTEM',
             delivered
-              ? `Produced ${MAX_EMPTY_TURN_RETRIES} consecutive empty responses (no content, no tool calls). ` +
+              ? `Produced ${emptyResponses} consecutive empty responses (no content, no tool calls). ` +
                   `The lead has been notified that the phase is NOT complete. Entering idle to resume mail polling.`
-              : `Produced ${MAX_EMPTY_TURN_RETRIES} consecutive empty responses. The notice could NOT be delivered — ` +
+              : `Produced ${emptyResponses} consecutive empty responses. The notice could NOT be delivered — ` +
                   `the lead will see this teammate go idle without an explanation. Entering idle.`
           );
           const result = await enterIdleState(triologue);
@@ -763,8 +794,9 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // Delivery is recorded SEPARATELY from the decision: a completed
           // phase whose report never left this process is not a delivered
           // result, and the lead must be able to tell the two apart.
-          const delivered = sendTerminalMail('Teammate phase completed', assistantMessage.content || '');
-          await markTerminalAndIdle('completed', delivered);
+          const delivered = await closePhase('completed', () =>
+            sendTerminalMail('Teammate phase completed', assistantMessage.content || '')
+          );
           if (!delivered) {
             triologue.note(
               'SYSTEM',
@@ -794,14 +826,15 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // twice, with one write failure able to kill both. The single notice
           // below carries everything the lead needs to act.
           const streakNote = `${MAX_ALLOWED_NO_TOOL_TURNS + 1} turns with no tool call`;
-          const delivered = sendTerminalMail(
-            'Teammate phase blocked',
-            `${assistantMessage.content || '(no content)'}
+          const delivered = await closePhase('blocked', () =>
+            sendTerminalMail(
+              'Teammate phase blocked',
+              `${assistantMessage.content || '(no content)'}
 
 [BLOCKED: ${streakNote} while todos were still open — this phase is NOT complete. ` +
-              `Send explicit instructions, or tm_remove to release the name.]`
+                `Send explicit instructions, or tm_remove to release the name.]`
+            )
           );
-          await markTerminalAndIdle('blocked', delivered);
           triologue.note(
             'SYSTEM',
             delivered

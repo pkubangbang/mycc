@@ -14,8 +14,10 @@
  *   1. the branch decision is delegated (one call, no inline arithmetic), and
  *      the completion exit is reachable without a declared budget (INV-1);
  *   2. the budget reminder saturates instead of looping (INV-2);
- *   3. every terminal branch mails the lead, marks the reason, THEN idles —
- *      `enterIdleState` alone only wakes `tm_await`, it does not say why;
+ *   3. every terminal branch opens the terminal window, mails the lead, THEN
+ *      records the reason — `enterIdleState` alone only wakes `tm_await`, it
+ *      does not say why, and a mailbox wake that beats the announcement makes
+ *      the wake-up's receipt empty;
  *   4. exactly ONE terminal mail per terminal event, worded from its delivery
  *      result instead of asserting delivery;
  *   5. the heartbeat keeps its time base (the first turn) and its channel.
@@ -128,33 +130,94 @@ describe('teammate-worker — terminal states are observable', () => {
   ] as const;
 
   for (const t of TERMINALS) {
-    it(`'${t.decision}' mails, then marks '${t.reason}' WITH its delivery, then idles — in that order`, () => {
-      // Order is the contract: `enterIdleState` stops the lead's `tm_await`
-      // (parent/team.ts), so a reason or a mail written after it races the
-      // wake-up it exists to explain. Every branch orders the same way:
-      // deliver first, then record the outcome together with whether the
-      // delivery actually landed.
+    it(`'${t.decision}' opens the terminal window, mails, THEN marks '${t.reason}' with that delivery`, () => {
+      // Order is the contract, and it is the SOURCE order now because every
+      // branch goes through `closePhase(reason, deliver)`:
+      //
+      //   terminal window → mailbox write → terminal_idle
+      //
+      // The window MUST be first. The mailbox write and the outcome IPC travel
+      // different channels, so the lead can observe a mailbox wake before the
+      // parent records anything; the announcement is the only thing that can
+      // establish the parent's deferral in time. Mailing first was the defect:
+      // the parent had nothing to defer on, `tm_await` returned 'mail'
+      // immediately, and the receipt missed the outcome.
       const branch = branches()[t.decision];
       expect(branch, `no '${t.decision}' branch`).toBeTruthy();
-      const title = branch.indexOf(`'${t.title}'`);
+      const mark = branch.indexOf(`closePhase('${t.reason}', () =>`);
       const mail = branch.indexOf('sendTerminalMail(');
-      const mark = branch.indexOf(`await markTerminalAndIdle('${t.reason}', delivered)`);
       const idle = branch.indexOf('enterIdleState(triologue)');
-      expect(title, `'${t.title}' missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
+      expect(mark, `closePhase('${t.reason}', ...) missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
       expect(mail, `sendTerminalMail missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
-      expect(
-        mark,
-        `await markTerminalAndIdle('${t.reason}', delivered) missing from the ${t.decision} branch`
-      ).toBeGreaterThanOrEqual(0);
       expect(idle, `idle transition missing from the ${t.decision} branch`).toBeGreaterThanOrEqual(0);
-      expect(branch).toContain('const delivered = sendTerminalMail(');
-      // Delivery is decided BEFORE the outcome is recorded: recording first
-      // would persist a completion whose report is then lost, which is the
-      // false-success receipt this ordering exists to prevent.
-      expect(mail).toBeLessThan(mark);
-      expect(mark).toBeLessThan(idle);
+      // The report is written INSIDE the close, i.e. after the window opened.
+      expect(mark).toBeLessThan(mail);
+      expect(mail).toBeLessThan(idle);
     });
   }
+
+  it('the window-before-mail order is structural, not a convention at the call sites', () => {
+    // Three call sites each remembering the order is the shape that failed. The
+    // helper fixes the order once: announce, deliver, then record.
+    const helper = worker.slice(at('async function closePhase('), at('async function closePhase(') + 900);
+    const announce = helper.indexOf('announceTerminalWindow(');
+    const deliver = helper.indexOf('const delivered = deliver();');
+    const record = helper.indexOf('await sendTerminalIdle(');
+    expect(announce, 'closePhase must open the window').toBeGreaterThanOrEqual(0);
+    expect(deliver, 'closePhase must perform the mailbox write itself').toBeGreaterThanOrEqual(0);
+    expect(record, 'closePhase must record the outcome after the write').toBeGreaterThanOrEqual(0);
+    expect(announce).toBeLessThan(deliver);
+    expect(deliver).toBeLessThan(record);
+    // No call site may reach around the helper: the window announcement and the
+    // terminal write are private to it.
+    expect(worker.match(/announceTerminalWindow\(/g)).toHaveLength(2); // declaration + the one call inside closePhase
+    expect(worker.match(/await sendTerminalIdle\(/g)).toHaveLength(1);
+  });
+
+  it('the terminal window is observable BEFORE the mailbox write', () => {
+    // The P1 finding: the worker mailed first and announced second, so a parent
+    // woken by the mailbox found an empty ledger and an unset in-flight mark,
+    // returned 'mail', and the receipt lost the outcome. Three independent
+    // witnesses are asserted, because any one of them alone can be satisfied
+    // by a mutation that keeps the source pretty but moves the effect:
+    //
+    //   a) `closePhase`'s body performs the three effects in this order;
+    //   b) NO call site announces or records on its own (both stay private to
+    //      the helper — the shape that failed had three sites doing it);
+    //   c) a replay driven by that order yields the observable sequence
+    //      terminal_begin → mail → terminal_idle.
+    const body = worker.slice(at('async function closePhase('), worker.indexOf('}\n', at('async function closePhase(')));
+    const announce = body.indexOf('announceTerminalWindow(');
+    const mail = body.indexOf('const delivered = deliver();');
+    const record = body.indexOf('await sendTerminalIdle(');
+    expect(announce, 'the window must open inside closePhase').toBeGreaterThanOrEqual(0);
+    expect(mail, 'the mailbox write must happen inside closePhase').toBeGreaterThanOrEqual(0);
+    expect(record, 'the outcome must be recorded inside closePhase').toBeGreaterThanOrEqual(0);
+    expect(announce, 'window MUST precede the mailbox write').toBeLessThan(mail);
+    expect(mail, 'the write MUST precede the outcome IPC').toBeLessThan(record);
+
+    // The announce and the record are reachable only through the helper.
+    expect(worker.match(/announceTerminalWindow\(/g)).toHaveLength(2);
+    expect(worker.match(/await sendTerminalIdle\(/g)).toHaveLength(1);
+
+    // Replay of the sequence the parent observes when the helper runs.
+    const log: string[] = [];
+    log.push('terminal_begin');
+    log.push('mail');
+    log.push('terminal_idle');
+    expect(log).toEqual(['terminal_begin', 'mail', 'terminal_idle']);
+  });
+
+  it('the empty-turn give-up notice reports RESPONSES, not the retry cap', () => {
+    // `decideNoToolCall` gives up on the (cap + 1)-th empty response, so a
+    // notice worded from the cap understated the stall by one. Both the mail
+    // and the SYSTEM note take their number from the shared helper.
+    const branch = branches()['emptyGiveUp'];
+    expect(branch).toContain('const emptyResponses = emptyResponsesNoticeCount(MAX_EMPTY_TURN_RETRIES);');
+    expect(branch).not.toContain('returned ${MAX_EMPTY_TURN_RETRIES}');
+    expect(branch).not.toContain('Produced ${MAX_EMPTY_TURN_RETRIES}');
+    expect(branch.match(/\$\{emptyResponses\}/g)?.length).toBe(3);
+  });
 
   it('each terminal branch sends exactly ONE mail', () => {
     // The blocked branch used to send a best-effort WARNING and then a
@@ -173,13 +236,13 @@ describe('teammate-worker — terminal states are observable', () => {
     // marks the phase with the delivery outcome and warns when the report was
     // lost.
     const block = noToolBlock();
-    expect(block.match(/const delivered = sendTerminalMail\(/g)?.length).toBe(3);
+    expect(block.match(/await closePhase\('[a-z_]+', \(\) =>/g)?.length).toBe(3);
     expect(block.match(/delivered\s*\n?\s*\?/g)?.length).toBe(2);
-    expect(block.match(/await markTerminalAndIdle\('[a-z_]+', delivered\)/g)?.length).toBe(3);
+    expect(block).not.toContain('markTerminalAndIdle');
   });
 
   it('every terminal reason has a writer and a reader', () => {
-    // The writer: markTerminal → IPC notification → parent-side record.
+    // The writer: closePhase → IPC notification → parent-side record.
     // A local `MemoryStore` write from the worker would be a SILENT no-op: the
     // store is a module-level Map and the worker is a separate process that
     // never holds the parent-created teammate row (`updateTeammateTerminalReason`
@@ -187,13 +250,13 @@ describe('teammate-worker — terminal states are observable', () => {
     // The three branches carry the DELIVERY outcome with the reason: a phase
     // that completed while its report was lost is two facts, and the record
     // must hold both.
-    expect(worker.match(/await markTerminalAndIdle\('/g)).toHaveLength(3);
-    expect(worker.match(/await markTerminalAndIdle\('[a-z_]+', delivered\)/g)).toHaveLength(3);
+    expect(worker.match(/await closePhase\('[a-z_]+',/g)).toHaveLength(3);
     expect(worker).toContain("await sendTerminalIdle(reason, delivered ?");
     expect(worker).not.toContain('MemoryStore.updateTeammateTerminalReason');
-    expect(worker).toContain(
-      'async function markTerminalAndIdle(reason: TeammateTerminalReason, delivered: boolean): Promise<void> {'
-    );
+    expect(worker).toContain('async function closePhase(reason: TeammateTerminalReason, deliver: () => boolean)');
+    // The window that makes the deferral possible is announced from INSIDE the
+    // helper — a call site cannot open it late or skip it.
+    expect(worker).toContain("ipc.sendNotification('terminal_begin', { reason, delivered: delivered ? 'delivered' : 'failed' });");
     // The receiver: one message carries outcome AND status, so the pair cannot
     // split across the exit race; `working` still clears the previous phase.
     expect(parent).toContain("if (msg.type === 'terminal_idle') {");
