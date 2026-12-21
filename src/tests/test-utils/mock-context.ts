@@ -169,6 +169,7 @@ export function createMockTeam(overrides: Partial<TeamModule> = {}): TeamModule 
     endWaitInterval: vi.fn(),
     getWaitPhaseEnds: vi.fn(() => []),
     continueWaitInterval: vi.fn(() => 0),
+    ownsWaitInterval: vi.fn(() => true),
     getLostHistory: vi.fn(() => []),
     handlePendingQuestions: vi.fn(async () => {}),
     ...overrides

@@ -1316,6 +1316,17 @@ export interface TeamModule {
    * whatever happened to land in the last minute.
    */
   continueWaitInterval(name?: string, token?: number): number;
+  /**
+   * TRUE while `token` is the interval this side currently owns AND that
+   * interval is still accepting events.
+   *
+   * A caller that drives ONE wait in slices uses this to notice it has been
+   * superseded — a later `beginWaitLedger` stamps a new owner, and an
+   * `endWaitInterval` of its own interval (the tool returned, or ESC raced it)
+   * closes recording. Either way the interval is no longer that call's to
+   * serve, so it stops polling instead of running out its whole bound.
+   */
+  ownsWaitInterval(token: number): boolean;
 
   /**
    * Teammates whose state ring told this wait that history BELOW its cursor was

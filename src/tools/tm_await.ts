@@ -261,14 +261,19 @@ function terminalReceipt(
   lostHistory: readonly string[] = [],
   askedFor?: string
 ): string {
+  // SCOPE applies to the lost set exactly as it applies to the row fallback
+  // below: asking after ONE teammate must not report a bystander whose ring
+  // dropped records, or the receipt answers a question the caller never asked
+  // (the same leak the row fallback had).
+  const scopedLost = askedFor === undefined ? lostHistory : lostHistory.filter((name) => name === askedFor);
   // A teammate whose ring overwrote records this side never admitted has a
   // phase the ledger CANNOT describe. Reported before (and independently of)
   // the outcomes, because "no phase end recorded" for such a teammate is not
   // "nothing happened" — it is "unobserved".
   const lost =
-    lostHistory.length === 0
+    scopedLost.length === 0
       ? ''
-      : `\nUnobserved outcomes (state history overwritten before it reached you — the ring dropped ${lostHistory.length} teammate(s)' records):\n${lostHistory
+      : `\nUnobserved outcomes (state history overwritten before it reached you — the ring dropped ${scopedLost.length} teammate(s)' records):\n${scopedLost
           .map((name) => `- ${name}: UNOBSERVED — a phase may have ended without its outcome reaching you`)
           .join('\n')}\nDo not read their silence as "nothing happened"; re-run tm_await or ask them directly.`;
 

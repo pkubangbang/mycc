@@ -109,6 +109,10 @@ export class TeamManager implements TeamModule {
    * begin mints a token; `end` accepts only its own.
    */
   private waitIntervalOwner: number | undefined;
+  /**
+   * Non-zero for the FIRST interval this process opened; 0 means "no wait has
+   * ever begun here" (the roster's initial empty state).
+   */
   private waitTokenSeq = 0;
   /**
    * TRUE only while the owning wait is OBSERVING phase ends.
@@ -1081,10 +1085,12 @@ Answer: ${answer}
    *
    * A SUPERSEDED token is still rejected: an aborted wait keeps running in the
    * background after the tool returned, and its slices must not re-open the
-   * interval a later wait has since owned.
+   * interval a later wait has since owned. The RETURN VALUE carries no
+   * ownership claim in that case: a superseded caller gets back the token it
+   * passed, so it can never mistake the CURRENT owner's token for its own.
    */
   continueWaitInterval(name?: string, token?: number): number {
-    if (token !== undefined && token !== this.waitIntervalOwner) return this.waitIntervalOwner ?? token;
+    if (token !== undefined && token !== this.waitIntervalOwner) return token;
     this.namedWaitTarget = name;
     this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
     this.waitRecording = true;
@@ -1111,6 +1117,20 @@ Answer: ${answer}
   }
 
   /**
+   * TRUE while `token` is the interval this side currently owns AND that
+   * interval is still accepting events.
+   *
+   * A wait driven in slices (`awaitTeammates({waitToken})`) uses this to notice
+   * it has been superseded: a later `beginWaitLedger` stamps a new owner, and an
+   * `endWaitInterval` of its own interval closes recording. Either way the
+   * interval is no longer this call's to serve, so it must stop polling rather
+   * than keep running to its own bound.
+   */
+  ownsWaitInterval(token: number): boolean {
+    return this.waitRecording && this.waitIntervalOwner === token;
+  }
+
+  /**
    * Record that `sender` ENDED a phase during the running wait, together with
    * the outcome observed at that instant.
    *
@@ -1123,11 +1143,16 @@ Answer: ${answer}
     if (this.namedWaitTarget !== undefined && this.namedWaitTarget !== sender) return;
     // SCOPE: was this teammate part of the wait? A teammate spawned at
     // `tm_create` may have no status entry yet, so the roster — not
-    // `statuses` — answers. The roster is re-read HERE rather than only at the
-    // interval's entry points: one `awaitTeammates` call polls for up to a
-    // whole slice, and a teammate spawned inside that window belongs to the
-    // same wait. A snapshot taken at entry would silently drop its phase end
-    // for the rest of the slice.
+    // `statuses` — answers. `waitRoster` is undefined until an interval is
+    // OPENED (`beginWaitLedger` / `continueWaitInterval`); a phase end that
+    // arrives before any wait has a scope belongs to no wait and is recorded
+    // (the store check below still applies once a roster exists).
+    //
+    // The roster is re-read HERE rather than only at the interval's entry
+    // points: one `awaitTeammates` call polls for up to a whole slice, and a
+    // teammate spawned inside that window belongs to the same wait. A snapshot
+    // taken at entry would silently drop its phase end for the rest of the
+    // slice.
     if (
       this.waitRoster &&
       !this.waitRoster.has(sender) &&
@@ -1165,9 +1190,10 @@ Answer: ${answer}
    * cleared when the outcome is recorded — no status field can serve as a proxy
    * for it (the worker announces `idle` after the very IPC this waits for).
    */
-  private terminalInFlight(rows: TeammateRow[]): boolean {
+  private terminalInFlight(names: Iterable<string>): boolean {
     if (!this.waitRecording) return false;
-    return rows.some((t) => this.terminalReportsInFlight.has(t.name));
+    for (const name of names) if (this.terminalReportsInFlight.has(name)) return true;
+    return false;
   }
 
   /**
@@ -1351,7 +1377,7 @@ Answer: ${answer}
       // itself, not an arbitrary delay: with no terminal in flight the wait
       // returns immediately.
       if (accepts('mail') && this.context.mail.hasNewMails()) {
-        if (this.terminalInFlight(scopedTeammates())) {
+        if (this.terminalInFlight(scopedTeammates().map((t) => t.name))) {
           this.mailWakeDeferred = (this.mailWakeDeferred ?? 0) + 1;
           if (this.mailWakeDeferred <= 1) {
             await sleep(TICK_MS);
@@ -1376,6 +1402,19 @@ Answer: ${answer}
 
       // Safety valve: max-wait exceeded while a teammate is still working.
       if (accepts('timeout') && Date.now() - waitStart >= maxWaitMs) {
+        return 'timeout';
+      }
+
+      // A SUPERSEDED wait must stop here. `escAware` races the tool against ESC
+      // without cancelling it, so an aborted wait keeps running in this loop
+      // until its own bound; without this check it polls every live teammate's
+      // ring once a tick for the whole remaining budget, and the poll is the
+      // one thing here with an outbound IPC cost. The token makes the check
+      // exact: a newer `beginWaitLedger` (which stamps a new owner) or an
+      // `endWaitInterval` of this interval means no interval is this call's to
+      // serve any more, and 'timeout' is the honest verdict for a bound it no
+      // longer observes.
+      if (opts?.waitToken !== undefined && !this.ownsWaitInterval(opts.waitToken)) {
         return 'timeout';
       }
 

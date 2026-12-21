@@ -91,6 +91,13 @@ export class ChildTeam implements TeamModule {
   }
 
   /**
+   * FORBIDDEN: interval ownership is the parent's, along with the wait itself.
+   */
+  ownsWaitInterval(_token: number): never {
+    throw new Error('FORBIDDEN: ownsWaitInterval not available to child');
+  }
+
+  /**
    * FORBIDDEN: lost ring history is the reader's finding, recorded by the parent.
    */
   getLostHistory(): never {

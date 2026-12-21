@@ -383,6 +383,53 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     expect(ctx.team.getWaitPhaseEnds()).toEqual([{ name: 'sliced', reason: 'blocked', delivery: 'delivered' }]);
   });
 
+  it('a NAMED wait does not report a BYSTANDER\'s lost ring history', async () => {
+    // The lost set is scoped exactly like the row fallback: asking after ONE
+    // teammate must not put a bystander's "UNOBSERVED" block into the receipt,
+    // or the answer describes a question the caller never asked.
+    MemoryStore.createTeammate('mine', 'coder', 'task');
+    MemoryStore.createTeammate('other', 'coder', 'unrelated');
+    const { ctx, handle } = makeContext();
+    const team = ctx.team as unknown as { stateLostHistory: Set<string> };
+    team.stateLostHistory.add('other');
+    await handle('mine', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' });
+
+    const named = await tmAwaitTool.handler(ctx, { name: 'mine', timeout: 4000 }, noSignal());
+    expect(named).toContain('- mine: completed');
+    expect(named).not.toContain('UNOBSERVED');
+
+    // A whole-team wait still reports it: the scope is the caller's choice.
+    const wide = await tmAwaitTool.handler(ctx, { timeout: 4000 }, noSignal());
+    expect(wide).toContain('- other: UNOBSERVED');
+  });
+
+  it('an ABORTED wait stops polling instead of running out its whole bound', async () => {
+    // `escAware` races the tool against ESC without cancelling it, so an aborted
+    // wait keeps running in `awaitTeammates`. Every tick it polls each live
+    // teammate's ring over IPC; a newer wait taking the interval must end that
+    // poll instead of letting the zombie spend the whole remaining budget.
+    MemoryStore.createTeammate('slow', 'coder', 'still running');
+    const { ctx, handle } = makeContext();
+    await handle('slow', { type: 'status', status: 'working' });
+    const team = ctx.team as unknown as { pollStateReplays: (names: readonly string[]) => void };
+    const poll = vi.spyOn(team, 'pollStateReplays');
+
+    const abandoned = ctx.team.beginWaitLedger();
+    const zombie = ctx.team.awaitTeammates({ timeoutMs: 60_000, waitToken: abandoned });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const pollsBefore = poll.mock.calls.length;
+    expect(pollsBefore).toBeGreaterThan(0);
+
+    // A new wait takes the interval while the aborted one is still looping.
+    ctx.team.beginWaitLedger();
+    const reason = await zombie;
+
+    // The zombie returns at once — on its next tick, not after 60s — and the
+    // verdict is 'timeout' because the bound it reports is its own bound.
+    expect(reason).toBe('timeout');
+    expect(poll.mock.calls.length).toBeLessThanOrEqual(pollsBefore + 1);
+  });
+
   it('reports a teammate with lost ring history as UNOBSERVED, never as silent', async () => {
     // A teammate whose ring overwrote records this side never admitted has a
     // phase the ledger CANNOT describe. Reporting "no outcomes" would present
