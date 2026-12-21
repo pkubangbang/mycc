@@ -4,83 +4,63 @@
 (* interval a wait covered, as opposed to what a roster row happens to look  *)
 (* like when the wait ends.                                                 *)
 (*                                                                          *)
-(* TARGET (working tree, uncommitted): src/context/parent/team.ts           *)
-(*   waitPhaseEnds / namedWaitTarget / waitRoster / waitRecording           *)
-(*                                              (:75, :77, :84, :109)       *)
-(*   beginWaitLedger(name?)   — clear, scope, roster snapshot, OPEN   (:734) *)
-(*   endWaitInterval()        — CLOSE acceptance, keep entries        (:751) *)
-(*   recordPhaseEndDuringWait — scope + roster + recording guards     (:764) *)
-(*   forgetPhaseEndOnNewPhase — a new phase invalidates the entry     (:799) *)
-(*   getWaitPhaseEnds()       — non-consuming read                    (:813) *)
-(*   listTeammates() overlay of the recorded outcome               (:674-678) *)
-(* and the projection in src/tools/tm_await.ts:67-94.                        *)
+(* TARGET: src/context/parent/team.ts and src/tools/tm_await.ts.            *)
+(* History pinned by the mode constants below:                              *)
+(*   3cb82aab  parent keeps the ledger; no `waitRecording` guard            *)
+(*   975d6c68  interval opened/closed, mail wake deferred while WORKING,     *)
+(*             timeout receipt drops the terminal projection                *)
+(*   working tree  interval closed from `finally`, deferral keyed on the    *)
+(*             OUTCOME in flight, timeout receipt MERGED with the terminal  *)
+(*             projection                                                   *)
 (*                                                                          *)
-(* THE FIVE ACTIONS:                                                        *)
-(*   Reset(s)                    beginWaitLedger: clear the ledger, narrow   *)
-(*                               the scope, take the pre-wait snapshot, OPEN *)
-(*                               the interval.                              *)
-(*   EndInterval                 endWaitInterval: close acceptance. Entries  *)
-(*                               stay readable (that is C7).                *)
-(*   PhaseEndInInterval(n, r)    a phase ends while the interval is open:    *)
-(*                               record the outcome AS OBSERVED.            *)
-(*   PhaseEndOutsideInterval(n,r) a phase ends after the interval closed:    *)
-(*                               the recorded interval must not grow (C6).  *)
-(*   Read                        `getWaitPhaseEnds()` called TWICE with no   *)
-(*                               step in between (C4), and readable after    *)
-(*                               the close (C7).                            *)
-(* `BeginPhase` exists because a phase end requires a running phase —      *)
-(* without it the counterexample would not be the real circle               *)
-(* `idle(completed) -> working -> idle(completed)` — and it is also where   *)
-(* `forgetPhaseEndOnNewPhase` fires (C5).                                   *)
+(* THE ACTIONS                                                              *)
+(*   Reset(s)                     beginWaitLedger: clear, scope, snapshot,   *)
+(*                                OPEN the interval.                        *)
+(*   EndInterval                  endWaitInterval: close acceptance, keep    *)
+(*                                entries (C7).                             *)
+(*   ReturnWait                   the wait returns normally: project the     *)
+(*                                ledger FIRST, then close (C8).            *)
+(*   WaitAborts                   `waitInSlices` throws: no projection, but  *)
+(*                                the interval must still close (C8).       *)
+(*   PhaseEndInInterval(n, r)     a phase ends while open: record as seen.   *)
+(*   PhaseEndOutsideInterval(n,r) a phase ends after the close: must not     *)
+(*                                enter the ledger (C6).                    *)
+(*   Deferral                     a mail wake is deferred because a terminal *)
+(*                                outcome is in flight (C9).                *)
+(*   Wake(r)                      build the `timeout` and `all done`         *)
+(*                                receipts from ONE ledger snapshot (C10).   *)
+(*   Read                         getWaitPhaseEnds() twice, no step between. *)
+(*   BeginPhase(n)                `working` clears reason/delivery and the  *)
+(*                                ledger entry (C5).                        *)
 (*                                                                          *)
 (* ABSTRACTION BOUNDARY (declared, not hidden)                              *)
-(*   - NO TIME. "During the wait" is `inWait`, set by `Reset` and cleared    *)
-(*     by `EndInterval`. Polling cadence, slice boundaries, `awaitTeammates` *)
-(*     returning `all done` on the first tick, and the wait's own timeout    *)
-(*     are OUT OF SCOPE: they are the primitive's boundary, not a property   *)
-(*     of the ledger.                                                       *)
-(*   - THE MAIL / IPC RACE IS NOT MODELLED, and that is deliberate: it is a  *)
-(*     VISIBILITY ORDER between two channels (synchronous mailbox file vs    *)
-(*     async IPC), and this module has no channels. The deferral at          *)
-(*     parent/team.ts:940-948 is bounded at ONE tick (`mailWakeDeferred <=1`) *)
-(*     and it does not change the ledger's semantics: it only lets the       *)
-(*     `terminal_idle` IPC land before the wake is answered. Whatever the    *)
-(*     deferral does, the receipt is still projected from whatever the       *)
-(*     ledger HELD when the wait returned — which is what C1-C7 constrain.   *)
-(*     `MailWakeBeforeRecorded` would need a second visible channel to be    *)
-(*     falsifiable, and adding one would grow the state space for a property *)
-(*     this module cannot state faithfully. See REPORT-wait-ledger.md §7.    *)
-(*   - `waitRoster` (the roster snapshot taken at `beginWaitLedger`) is a    *)
-(*     SCOPE input, modelled only as `InScope`; a teammate spawned after the *)
-(*     wait began is out of scope by construction and is not given its own   *)
-(*     variable. Declared, not hidden.                                      *)
-(*   - The mail queue, the IPC order between `terminal_reason` /            *)
-(*     `terminal_idle` and the status flip, delivery latency and retries are *)
-(*     NOT modelled. A phase end is one atomic step that writes the row and, *)
-(*     iff acceptance is open, the ledger.                                  *)
-(*   - `delivery` is carried as the token "none" | "delivered"; the          *)
-(*     "failed" case belongs to TeammateLiveness.tla.                       *)
+(*   - NO TIME. "During the wait" is `inWait`. Polling cadence, slice       *)
+(*     boundaries, first-tick `all done` and the wait's own timeout are out  *)
+(*     of scope: they are the primitive's boundary, not the ledger's.        *)
+(*   - NO CHANNELS. The mailbox file and the IPC socket are not modelled;    *)
+(*     what IS modelled is the PREDICATE the deferral decision reads        *)
+(*     (`Deferral`), not the transport that delivers it. That is why C9 can  *)
+(*     be stated and refuted without a visibility-order variable — see §6    *)
+(*     of REPORT-wait-ledger.md for why adding channels would not pay.       *)
+(*   - A phase end is ONE atomic step that writes the row and, iff           *)
+(*     acceptance is open, the ledger.                                       *)
 (*                                                                          *)
-(* THE FOUR CONSTANTS THAT MAKE THE CLAIMS REFUTABLE                        *)
-(*   DETECT_MODE   = "ledger"      shipped projection                       *)
-(*                   "state-diff"  the previous implementation (row diff)   *)
-(*                   "row-terminal" the older one (any row with a reason)   *)
-(*   READ_MODE     = "snapshot"    read, leave intact                       *)
-(*                   "take"        the take* variant: read, then clear      *)
-(*   INTERVAL_GUARD= "on"          `if (!this.waitRecording) return;`       *)
-(*                   "off"         commit 3cb82aab, no such guard           *)
-(*   CLOSE_MODE    = "keep"        `endWaitInterval` only stops acceptance   *)
-(*                   "drain"       a close that also empties the ledger     *)
-(*   FORGET_MODE   = "forget"      `forgetPhaseEndOnNewPhase` on `working`  *)
-(*                   "keep"        the entry outlives its phase (C5)        *)
+(* THE SIX CONSTANTS THAT MAKE THE CLAIMS REFUTABLE                         *)
+(*   DETECT_MODE  "ledger" | "state-diff" | "row-terminal"                   *)
+(*   READ_MODE    "snapshot" | "take"                                        *)
+(*   INTERVAL_GUARD "on" | "off"           (off = 3cb82aab)                  *)
+(*   CLOSE_MODE   "keep" | "drain"                                           *)
+(*   FORGET_MODE  "forget" | "keep"                                          *)
+(*   EXIT_MODE    "finally" | "success-only"   (success-only = 975d6c68)     *)
+(*   DEFER_MODE   "outcome" | "working"        (working = 975d6c68)          *)
+(*   RECEIPT_MODE "merged" | "exclusive"       (exclusive = 975d6c68)        *)
 (***************************************************************************)
 EXTENDS Naturals, TLC
 
-CONSTANTS Names, MaxEpoch, DETECT_MODE, READ_MODE, INTERVAL_GUARD, CLOSE_MODE, FORGET_MODE
+CONSTANTS Names, MaxEpoch,
+          DETECT_MODE, READ_MODE, INTERVAL_GUARD, CLOSE_MODE, FORGET_MODE,
+          EXIT_MODE, DEFER_MODE, RECEIPT_MODE
 
-\* `Names` is a cfg constant so the module is not tied to one roster. Two
-\* names are enough (one actor, one bystander); a third adds states without
-\* adding a shape.
 ASSUME Names # {}
 ASSUME MaxEpoch \in Nat /\ MaxEpoch >= 3
 ASSUME DETECT_MODE \in {"ledger", "state-diff", "row-terminal"}
@@ -88,15 +68,13 @@ ASSUME READ_MODE \in {"snapshot", "take"}
 ASSUME INTERVAL_GUARD \in {"on", "off"}
 ASSUME CLOSE_MODE \in {"keep", "drain"}
 ASSUME FORGET_MODE \in {"forget", "keep"}
+ASSUME EXIT_MODE \in {"finally", "success-only"}
+ASSUME DEFER_MODE \in {"outcome", "working"}
+ASSUME RECEIPT_MODE \in {"merged", "exclusive"}
 
 (***************************************************************************)
-(* A roster row. Three shapes are enough to state every claim:              *)
-(*   Idle        no phase has ended (resting between phases)                *)
-(*   Terminal(r) a phase ended with outcome r                               *)
-(*   Working     a phase is running; `working` CLEARS reason and delivery   *)
-(* The point is what a row CANNOT say: "a phase ran and ended the same way" *)
-(* is indistinguishable from "nothing happened". That is the defect the     *)
-(* ledger exists to fix.                                                    *)
+(* A roster row. A row CANNOT say "a phase ran and ended the same way" —    *)
+(* that is the defect the ledger exists to fix.                             *)
 (***************************************************************************)
 Idle == [status |-> "idle", reason |-> "none", delivery |-> "none"]
 Working == [status |-> "working", reason |-> "none", delivery |-> "none"]
@@ -104,30 +82,42 @@ TerminalRow(r) == [status |-> "idle", reason |-> r, delivery |-> "delivered"]
 
 RowValues == {Idle, Working} \cup { TerminalRow(r) : r \in {"completed", "blocked"} }
 
-\* The parent's record: which ending was observed, per name. "none" is the
-\* ABSENCE of the fact — never to be confused with an observed outcome.
 ReasonValues == {"none", "completed", "blocked"}
 DeliveryValues == {"none", "delivered"}
 
 VARIABLES
   store,     \* [name -> row]      the authoritative roster rows
   preWait,   \* [name -> row]      the snapshot a state-diff implementation compares against
-  inWait,    \* BOOLEAN            the interval is OPEN (beginWaitLedger .. endWaitInterval)
+  inWait,    \* BOOLEAN            the interval is OPEN (Rec: beginWaitLedger .. close)
   lReason,   \* [name -> reason]   the ledger: reason observed during the interval
   lDelivery, \* [name -> delivery] the ledger: delivery observed with it
-  scope,     \* "all" | name       namedWaitTarget
+  scope,     \* "all" | name       namedWaitTarget (+ waitRoster, as InScope)
   ends,      \* [name -> 0..1]     phase ends that occurred INSIDE the current interval
   epoch,     \* Nat (bounded)      counts every step
   read1,     \* SUBSET Names       first  getWaitPhaseEnds() projection
   read2,     \* SUBSET Names       second getWaitPhaseEnds() projection, no step in between
-  closedAt,  \* 0..MaxEpoch        epoch of the last EndInterval (0 = none since Reset)
-  readAt     \* 0..MaxEpoch        epoch of the last Read (0 = none since Reset)
+  closedAt,  \* 0..MaxEpoch        epoch of the last close (0 = none since Reset)
+  readAt,    \* 0..MaxEpoch        epoch of the last Read (0 = none since Reset)
+  aux        \* the wait's own outcome record (see AuxType below)
 
-vars == <<store, preWait, inWait, lReason, lDelivery, scope, ends, epoch, read1, read2,
-          closedAt, readAt>>
+vars == <<store, preWait, inWait, lReason, lDelivery, scope, ends, epoch,
+          read1, read2, closedAt, readAt, aux>>
 
 NoneReason == [n \in Names |-> "none"]
 NoneDelivery == [n \in Names |-> "none"]
+
+(* A SET of records uses `:` (function-set constructor). With `|->` this      *)
+(* would be ONE record value, and `aux \in AuxType` would then be false for    *)
+(* every state — measured: exit 75 at the very first state, 1 state only.      *)
+AuxType ==
+  [ returned : BOOLEAN,     \* the wait has RETURNED (normally or by throw)
+    deferred : BOOLEAN,     \* a mail wake was deferred
+    dOutcome : BOOLEAN,     \* SNAPSHOT, at the deferral decision, of "an outcome really is in flight"
+    tRec     : SUBSET Names,  \* terminal entries in the `timeout` receipt
+    aRec     : SUBSET Names ] \* terminal entries in the `all done` receipt
+
+InitAux == [returned |-> FALSE, deferred |-> FALSE, dOutcome |-> FALSE,
+            tRec |-> {}, aRec |-> {}]
 
 TypeOK ==
   /\ store \in [Names -> RowValues]
@@ -142,22 +132,23 @@ TypeOK ==
   /\ read2 \in SUBSET Names
   /\ closedAt \in 0..MaxEpoch
   /\ readAt \in 0..MaxEpoch
+  /\ aux \in AuxType      \* a set of records: NOT { AuxType }
+  /\ aux.returned \in BOOLEAN
+  /\ aux.deferred \in BOOLEAN
+  /\ aux.dOutcome \in BOOLEAN
+  /\ aux.tRec \in SUBSET Names
+  /\ aux.aRec \in SUBSET Names
 
 (***************************************************************************)
 (* Acceptance: does `recordPhaseEndDuringWait` ADMIT this event?            *)
-(*   INTERVAL_GUARD = "on"   iff the interval is still open (:772).         *)
-(*   INTERVAL_GUARD = "off"  always — 3cb82aab had no guard, so a phase      *)
-(*                           ending after the wait returned was recorded    *)
-(*                           and later overlaid onto a live row.            *)
+(*   INTERVAL_GUARD = "on"  iff the interval is still open (:772).          *)
+(*   INTERVAL_GUARD = "off" always — 3cb82aab had no such guard.            *)
 (***************************************************************************)
 Accepts == INTERVAL_GUARD = "off" \/ inWait
 
 (***************************************************************************)
-(* THE PROJECTION — the only thing tm_await reads.                          *)
-(*                                                                          *)
-(* `InScope` is `namedWaitTarget` (+ the roster snapshot at              *)
-(* `beginWaitLedger`, modelled as a per-name predicate): a NAMED wait must  *)
-(* not report a bystander (parent/team.ts:765/:769).                        *)
+(* THE PROJECTION — what `terminalReceipt` renders.                         *)
+(* `InScope` is `namedWaitTarget` + the roster snapshot at beginWaitLedger. *)
 (***************************************************************************)
 InScope(n) == scope = "all" \/ scope = n
 
@@ -171,13 +162,10 @@ ReceiptFrom(lr) ==
 
 Receipt == ReceiptFrom(lReason)
 
-\* What a CONSUMING read returns on its second call: the ledger is gone, so
-\* the ledger-based projection is empty. A state-diff projection never looked
-\* at the ledger, so it is unaffected — worth knowing, and reported.
 ReceiptAfterTake == ReceiptFrom(NoneReason)
 
 (***************************************************************************)
-(* Init: no wait has begun yet, and BOTH teammates already carry a terminal  *)
+(* Init: no wait has begun, and BOTH teammates already carry a terminal      *)
 (* record from before it. That pre-existing record is what the naive        *)
 (* projections mistake for participation.                                   *)
 (***************************************************************************)
@@ -194,11 +182,11 @@ Init ==
   /\ read2 = {}
   /\ closedAt = 0
   /\ readAt = 0
+  /\ aux = InitAux
+
 (***************************************************************************)
-(* A new phase starts: `working` CLEARS the recorded outcome             *)
-(* (parent/team.ts:371-377), including the LEDGER entry (:376) — without    *)
-(* that, an entry outlives the phase it describes and the receipt reports  *)
-(* a `completed` phase that is no longer current (C5).                     *)
+(* A new phase starts: `working` CLEARS the recorded outcome and the ledger  *)
+(* entry for that name (C5).                                                *)
 (***************************************************************************)
 BeginPhase(n) ==
   /\ epoch < MaxEpoch
@@ -206,13 +194,11 @@ BeginPhase(n) ==
   /\ lReason' = IF FORGET_MODE = "forget" THEN [lReason EXCEPT ![n] = "none"] ELSE lReason
   /\ lDelivery' = IF FORGET_MODE = "forget" THEN [lDelivery EXCEPT ![n] = "none"] ELSE lDelivery
   /\ epoch' = epoch + 1
-  /\ UNCHANGED <<preWait, inWait, scope, ends, read1, read2, closedAt, readAt>>
+  /\ UNCHANGED <<preWait, inWait, scope, ends, read1, read2, closedAt, readAt, aux>>
 
 (***************************************************************************)
-(* Reset — a wait BEGINS (parent/team.ts:734-739). The previous interval's  *)
-(* ledger is dropped, the scope narrowed, the pre-wait snapshot taken, and  *)
-(* acceptance OPENED. The ledger is empty not because a read consumed it but *)
-(* because a DIFFERENT wait owns it now — that distinction is C4.          *)
+(* Reset — a wait BEGINS. Clear the ledger, narrow the scope, snapshot the   *)
+(* roster, OPEN acceptance, and forget the previous wait's outcome record.   *)
 (***************************************************************************)
 Reset(s) ==
   /\ epoch < MaxEpoch
@@ -226,38 +212,77 @@ Reset(s) ==
   /\ epoch' = epoch + 1
   /\ closedAt' = 0
   /\ readAt' = 0
+  /\ aux' = InitAux
   /\ UNCHANGED <<store, read1, read2>>
 
 (***************************************************************************)
-(* EndInterval — the wait has RETURNED and its receipt is built            *)
-(* (parent/team.ts:751-753, called at tm_await.ts:93 AFTER the projection).  *)
-(*                                                                          *)
-(* `keep` only stops ACCEPTANCE; `drain` additionally empties the ledger,   *)
-(* which is the tempting "clean up after yourself" mistake C7 forbids: the  *)
-(* receipt has already been projected, but `listTeammates` still overlays   *)
-(* the recorded outcome and a second read still has to work.                *)
+(* Close — the shared closing step. `keep` only stops ACCEPTANCE; `drain`    *)
+(* also empties the ledger, the tempting "clean up after yourself" mistake   *)
+(* C7 forbids.                                                              *)
 (***************************************************************************)
-EndInterval ==
-  /\ epoch < MaxEpoch
-  /\ inWait
+CloseLedger ==
   /\ inWait' = FALSE
   /\ lReason' = IF CLOSE_MODE = "drain" THEN NoneReason ELSE lReason
   /\ lDelivery' = IF CLOSE_MODE = "drain" THEN NoneDelivery ELSE lDelivery
-  /\ epoch' = epoch + 1
   /\ closedAt' = epoch + 1
-  /\ UNCHANGED <<store, preWait, scope, ends, read1, read2, readAt>>
+
+EndInterval ==
+  /\ epoch < MaxEpoch
+  /\ inWait
+  /\ CloseLedger
+  /\ epoch' = epoch + 1
+  /\ UNCHANGED <<store, preWait, scope, ends, read1, read2, readAt, aux>>
 
 (***************************************************************************)
-(* A phase ENDS INSIDE the interval. One step, two effects, in the code's   *)
-(* order (parent/team.ts:371/:399 record; the same handler writes the row): *)
-(*   - the row becomes Terminal(r);                                         *)
-(*   - the ledger keeps the outcome AS OBSERVED.                           *)
-(* The row cannot remember this afterwards; the ledger can. That asymmetry  *)
-(* is the whole subject of the module.                                     *)
+(* ReturnWait — the NORMAL exit: project the ledger, THEN close             *)
+(* (tm_await.ts:95-101). The order matters: a `drain` close before the      *)
+(* projection would empty the very receipt being built.                     *)
+(***************************************************************************)
+ReturnWait ==
+  /\ epoch < MaxEpoch
+  /\ inWait
+  /\ read1' = Receipt
+  /\ CloseLedger
+  /\ epoch' = epoch + 1
+  /\ aux' = [aux EXCEPT !.returned = TRUE]
+  /\ UNCHANGED <<store, preWait, scope, ends, read2, readAt>>
+
+(***************************************************************************)
+(* WaitAborts — `waitInSlices` THROWS (tm_await.ts:104-112). No projection, *)
+(* but the interval must still close, or every later phase end is recorded   *)
+(* into a wait that already returned.                                       *)
 (*                                                                          *)
-(* `store[n].status = "working"` makes the trace the REAL circle: a phase   *)
-(* must run before it can end, so the only way to re-end on the same        *)
-(* outcome is `idle(completed) -> working -> idle(completed)`.              *)
+(*   EXIT_MODE = "finally"       the `finally` closes it        (C8 HOLDS)   *)
+(*   EXIT_MODE = "success-only"  975d6c68: nothing closes it   (C8 REFUTED)  *)
+(*                                                                          *)
+(* This is the only exit path whose successor depends on EXIT_MODE, because it  *)
+(* is the only exit path the old code did not handle. It is TWO actions rather *)
+(* than `IF EXIT_MODE = ... THEN CloseLedger ELSE UNCHANGED ...`: TLC treats   *)
+(* an `IF` in conjunct position as a single boolean conjunct, so the THEN      *)
+(* branch never assigns and the successor comes back with `inWait = null`      *)
+(* (measured: exit 75, "Successor state is not completely specified").        *)
+(***************************************************************************)
+WaitAbortsFinally ==
+  /\ EXIT_MODE = "finally"
+  /\ epoch < MaxEpoch
+  /\ inWait
+  /\ CloseLedger
+  /\ epoch' = epoch + 1
+  /\ aux' = [aux EXCEPT !.returned = TRUE]
+  /\ UNCHANGED <<store, preWait, scope, ends, read1, read2, readAt>>
+
+WaitAbortsOpen ==
+  /\ EXIT_MODE = "success-only"
+  /\ epoch < MaxEpoch
+  /\ inWait
+  /\ epoch' = epoch + 1
+  /\ aux' = [aux EXCEPT !.returned = TRUE]
+  /\ UNCHANGED <<store, preWait, inWait, lReason, lDelivery, scope, ends,
+                 read1, read2, closedAt, readAt>>
+
+(***************************************************************************)
+(* A phase ENDS INSIDE the interval: the row becomes Terminal(r) and the     *)
+(* ledger keeps the outcome AS OBSERVED.                                    *)
 (***************************************************************************)
 PhaseEndInInterval(n, r) ==
   /\ epoch < MaxEpoch
@@ -270,16 +295,12 @@ PhaseEndInInterval(n, r) ==
   /\ lReason' = IF (InScope(n) /\ Accepts) THEN [lReason EXCEPT ![n] = r] ELSE lReason
   /\ lDelivery' = IF (InScope(n) /\ Accepts) THEN [lDelivery EXCEPT ![n] = "delivered"] ELSE lDelivery
   /\ epoch' = epoch + 1
-  /\ UNCHANGED <<preWait, inWait, scope, read1, read2, closedAt, readAt>>
+  /\ UNCHANGED <<preWait, inWait, scope, read1, read2, closedAt, readAt, aux>>
+
 (***************************************************************************)
-(* A phase ENDS OUTSIDE the interval — after `endWaitInterval`. It belongs   *)
-(* to no wait, so the ledger must not grow (C6).                            *)
-(*                                                                          *)
-(* The guard here is the CODE's guard, not a wish: `recordPhaseEndDuringWait`*)
-(* returns early on `!this.waitRecording` (parent/team.ts:772).            *)
-(* INTERVAL_GUARD = "off" removes exactly that line, reproducing            *)
-(* 3cb82aab — and then this action DOES record, which is what makes C6      *)
-(* refutable.                                                               *)
+(* A phase ENDS OUTSIDE the interval: it belongs to no wait, so the ledger   *)
+(* must not grow (C6). The guard IS the code's guard (:772);                *)
+(* INTERVAL_GUARD = "off" deletes exactly that line (3cb82aab).             *)
 (***************************************************************************)
 PhaseEndOutsideInterval(n, r) ==
   /\ epoch < MaxEpoch
@@ -290,15 +311,68 @@ PhaseEndOutsideInterval(n, r) ==
   /\ lReason' = IF (InScope(n) /\ Accepts) THEN [lReason EXCEPT ![n] = r] ELSE lReason
   /\ lDelivery' = IF (InScope(n) /\ Accepts) THEN [lDelivery EXCEPT ![n] = "delivered"] ELSE lDelivery
   /\ epoch' = epoch + 1
-  /\ UNCHANGED <<preWait, inWait, scope, ends, read1, read2, closedAt, readAt>>
+  /\ UNCHANGED <<preWait, inWait, scope, ends, read1, read2, closedAt, readAt, aux>>
+
+(***************************************************************************)
+(* Deferral — a mail wake arrives and the wait defers ONE tick.             *)
+(*                                                                          *)
+(* The decision reads a PREDICATE, not a transport. Which predicate is the  *)
+(* whole of C9:                                                             *)
+(*   DEFER_MODE = "outcome"  `rows.some(t => t.status === 'idle' &&         *)
+(*                            !waitPhaseEnds.has(t.name))` — an outcome is   *)
+(*                            recorded in the row but not yet in the ledger. *)
+(*   DEFER_MODE = "working"  `rows.some(t => t.status === 'working' &&       *)
+(*                            waitRecording)` — 975d6c68, which is true for *)
+(*                            ANY working teammate, mail-related or not.     *)
+(*                                                                          *)
+(* The deferral is bounded at one tick (`mailWakeDeferred <= 1`) and does    *)
+(* not touch the ledger, so it cannot change any other claim here.         *)
+(* `dOutcome` snapshots "an outcome was in flight" AT THE MOMENT OF THE       *)
+(* DECISION. C9 is stated over this snapshot, not over the final state,       *)
+(* because the deferral is a DECISION: a later `BeginPhase` legitimately      *)
+(* clears the row, so judging it by the final state makes C9 refutable for a  *)
+(* reason unrelated to the defect (measured: the end-state form was refuted   *)
+(* in `outcome` mode as well, i.e. the claim would have been vacuous).        *)
+(***************************************************************************)
+Deferral ==
+  /\ epoch < MaxEpoch
+  /\ inWait
+  /\ aux.deferred = FALSE
+  /\ ( DEFER_MODE = "outcome"
+         => \E n \in Names : store[n].status = "idle" /\ lReason[n] = "none"
+     )
+  /\ ( DEFER_MODE = "working"
+         => \E n \in Names : store[n].status = "working"
+     )
+  /\ aux' = [aux EXCEPT
+               !.deferred = TRUE,
+               !.dOutcome = \E n \in Names : store[n].status = "idle" /\ lReason[n] = "none"]
+  /\ epoch' = epoch + 1
+  /\ UNCHANGED <<store, preWait, inWait, lReason, lDelivery, scope, ends,
+                 read1, read2, closedAt, readAt>>
+
+(***************************************************************************)
+(* Wake — build the two receipts from ONE ledger snapshot.                  *)
+(*   aRec  the `all done` receipt  = the terminal projection                *)
+(*   tRec  the `timeout`  receipt  = terminal projection IF merged,         *)
+(*                                   {} (status/ETA only) IF exclusive      *)
+(* The pair is computed in ONE step on purpose: C10 compares them, so they  *)
+(* must describe the same snapshot.                                        *)
+(***************************************************************************)
+Wake ==
+  /\ epoch < MaxEpoch
+  /\ ~inWait
+  /\ aux'
+      = [aux EXCEPT
+          !.aRec = Receipt,
+          !.tRec = IF RECEIPT_MODE = "merged" THEN Receipt ELSE {}]
+  /\ epoch' = epoch + 1
+  /\ UNCHANGED <<store, preWait, inWait, lReason, lDelivery, scope, ends,
+                 read1, read2, closedAt, readAt>>
 
 (***************************************************************************)
 (* READ — `getWaitPhaseEnds()` called TWICE with no step in between.        *)
-(*                                                                          *)
-(* The two calls are one step on purpose: "consecutive calls" is exactly the *)
-(* property to test, so no other action may interleave. `take` clears the   *)
-(* ledger as a side effect of the first call, which is what makes the second *)
-(* differ. Readable after the close too (C7): closing is not consuming.     *)
+(* `take` clears the ledger as a side effect of the first call.             *)
 (***************************************************************************)
 Read ==
   /\ epoch < MaxEpoch
@@ -308,27 +382,33 @@ Read ==
   /\ lDelivery' = IF READ_MODE = "take" THEN NoneDelivery ELSE lDelivery
   /\ epoch' = epoch + 1
   /\ readAt' = epoch + 1
-  /\ UNCHANGED <<store, preWait, inWait, scope, ends, closedAt>>
+  /\ UNCHANGED <<store, preWait, inWait, scope, ends, closedAt, aux>>
 
 Next ==
   \/ \E n \in Names : BeginPhase(n)
   \/ \E s \in {"all"} \cup Names : Reset(s)
   \/ EndInterval
+  \/ ReturnWait
+  \/ WaitAbortsFinally
+  \/ WaitAbortsOpen
   \/ \E n \in Names, r \in {"completed", "blocked"} : PhaseEndInInterval(n, r)
   \/ \E n \in Names, r \in {"completed", "blocked"} : PhaseEndOutsideInterval(n, r)
+  \/ Deferral
+  \/ Wake
   \/ Read
 
 Spec == Init /\ [][Next]_vars
 
 (***************************************************************************)
-(* CLAIM 1 — PhaseEndRecordedDuringWait                                    *)
-(*   If a teammate ended a phase inside this wait's interval and inside its *)
-(*   scope, the ledger holds its name AND the outcome observed then.        *)
+(* C1 — PhaseEndRecordedDuringWait                                         *)
+(*   A teammate that ended a phase inside the interval, in scope, and whose  *)
+(*   outcome was NOT superseded by a later phase is in the ledger with the   *)
+(*   reason/delivery observed then.                                        *)
+(*   Refuted by: READ_MODE = "take", CLOSE_MODE = "drain".                 *)
 (*                                                                          *)
-(* About the RECORDING mechanism, so it does not depend on DETECT_MODE. It  *)
-(* IS broken by READ_MODE = "take" (a consuming read empties the very fact  *)
-(* the claim asserts — the honest coupling, reported rather than hidden),   *)
-(* and by CLOSE_MODE = "drain".                                            *)
+(* The `store[n].status /= "working"` qualifier is not a weakening: a new   *)
+(* phase legitimately invalidates the entry (C5), so "ended during the      *)
+(* interval" alone would make THIS claim contradict C5.                     *)
 (***************************************************************************)
 PhaseEndRecordedDuringWait ==
   \A n \in Names :
@@ -336,15 +416,10 @@ PhaseEndRecordedDuringWait ==
       => (lReason[n] /= "none" /\ lDelivery[n] /= "none")
 
 (***************************************************************************)
-(* CLAIM 2 — IdenticalOutcomeStillReported  (judgment P1)                   *)
-(*   A teammate that ended a phase during the wait and whose row now looks   *)
-(*   EXACTLY as it did before the wait must still appear in the receipt.     *)
-(*                                                                          *)
-(* The shape it names is `idle(completed) -> working -> idle(completed)`:    *)
-(* the second completion restores the row, so any projection built on        *)
-(* comparing rows cannot see it. `DETECT_MODE = "state-diff"` is that        *)
-(* implementation and it is REFUTED here — that refutation is the evidence   *)
-(* that the ledger is NECESSARY, not merely convenient.                    *)
+(* C2 — IdenticalOutcomeStillReported (judgment P1)                         *)
+(*   `idle(completed) -> working -> idle(completed)`: the row is restored    *)
+(*   field for field, so any row-comparing projection is blind to it.       *)
+(*   Refuted by: DETECT_MODE = "state-diff".                                *)
 (***************************************************************************)
 IdenticalOutcomeStillReported ==
   \A n \in Names :
@@ -352,68 +427,96 @@ IdenticalOutcomeStillReported ==
       => n \in Receipt
 
 (***************************************************************************)
-(* CLAIM 3 — BystanderExcluded                                             *)
-(*   A teammate that already carried a terminal record BEFORE the wait and   *)
-(*   ended nothing during it must not appear in the receipt.                *)
-(*                                                                          *)
-(* Broken by `DETECT_MODE = "row-terminal"` (report every row carrying a     *)
-(* reason) from the INITIAL STATE, and by `state-diff`, where merely        *)
-(* BEGINNING a phase changes the row and is read as completion.             *)
+(* C3 — BystanderExcluded                                                  *)
+(*   A teammate that carried a terminal record BEFORE the wait and ended     *)
+(*   nothing during it must not appear.                                     *)
+(*   Refuted by: row-terminal (from the initial state), state-diff.          *)
 (***************************************************************************)
 BystanderExcluded ==
   \A n \in Names :
     (ends[n] = 0 /\ InScope(n) /\ preWait[n].reason /= "none") => n \notin Receipt
 
 (***************************************************************************)
-(* CLAIM 4 — ReadDoesNotConsume                                            *)
-(*   Two consecutive `getWaitPhaseEnds()` calls return the same projection.  *)
-(*                                                                          *)
-(* Broken by READ_MODE = "take" whenever the projection is derived from the  *)
-(* ledger. It still HOLDS under `DETECT_MODE = "state-diff"` + "take",       *)
-(* because that projection never touches the ledger — a consuming read only  *)
-(* damages a consuming source, and saying so is part of the evidence.        *)
+(* C4 — ReadDoesNotConsume                                                 *)
+(*   Two consecutive getWaitPhaseEnds() calls agree.                        *)
+(*   Refuted by: READ_MODE = "take".                                        *)
 (***************************************************************************)
 ReadDoesNotConsume ==
   read1 = read2
 
 (***************************************************************************)
-(* CLAIM 5 — LedgerEntryBelongsToTheInterval (out of the C1-C4 brief)        *)
-(*   The receipt must not report a teammate whose phase ended in the         *)
-(*   interval but which has since started ANOTHER phase: the ledger entry    *)
-(*   describes a phase that is no longer current.                           *)
-(*                                                                          *)
-(* Broken by FORGET_MODE = "keep" — that was the state before              *)
-(* `forgetPhaseEndOnNewPhase` (parent/team.ts:376/:799) existed, and TLC     *)
-(* found the shape.                                                         *)
+(* C5 — LedgerEntryBelongsToTheInterval                                    *)
+(*   The receipt must not report a teammate that has since started ANOTHER   *)
+(*   phase: the entry describes a phase that is no longer current.          *)
+(*   Refuted by: FORGET_MODE = "keep" (the pre-fix state).                   *)
 (***************************************************************************)
 LedgerEntryBelongsToTheInterval ==
   \A n \in Names :
     (lReason[n] /= "none" /\ store[n].status = "working") => n \notin Receipt
 
 (***************************************************************************)
-(* CLAIM 6 — PhaseEndAfterCloseIsNotRecorded                               *)
-(*   After the interval CLOSED, a phase that ends must not enter the ledger: *)
-(*   it belongs to no wait. The receipt of the finished wait is final.      *)
-(*                                                                          *)
-(* Broken by INTERVAL_GUARD = "off", which is commit 3cb82aab: without       *)
-(* `if (!this.waitRecording) return;` a late phase end is recorded and      *)
-(* `listTeammates` then overlays an out-of-interval outcome onto a live row. *)
+(* C6 — PhaseEndAfterCloseIsNotRecorded                                     *)
+(*   After the interval closed, a phase that ends must not enter the ledger. *)
+(*   Refuted by: INTERVAL_GUARD = "off" (3cb82aab).                          *)
 (***************************************************************************)
 PhaseEndAfterCloseIsNotRecorded ==
   \A n \in Names :
     (~inWait /\ store[n].status /= "working" /\ ends[n] = 0) => lReason[n] = "none"
 
 (***************************************************************************)
-(* CLAIM 7 — ReadAfterCloseStillSeesRecorded                               *)
-(*   Closing the interval stops ACCEPTANCE; it must not discard what was    *)
-(*   already observed. A read after the close still reports the entry.      *)
-(*                                                                          *)
-(* Broken by CLOSE_MODE = "drain" — the tempting "clean up after yourself"  *)
-(* close. It is also what a `take*` read does, which is why C4 and C7 fail  *)
-(* together in practice.                                                    *)
+(* C7 — ReadAfterCloseStillSeesRecorded                                    *)
+(*   Closing stops ACCEPTANCE; it must not discard what was observed. A read *)
+(*   taken after the close still reports the entry.                        *)
+(*   Refuted by: CLOSE_MODE = "drain".                                      *)
 (***************************************************************************)
 ReadAfterCloseStillSeesRecorded ==
   \A n \in Names :
     (~inWait /\ ends[n] = 1 /\ InScope(n) /\ readAt > closedAt) => n \in read1
+
+(***************************************************************************)
+(* C8 — IntervalClosedOnEveryExit  (judgment P2-2)                          *)
+(*   Whenever the wait has RETURNED — normally or by a throw — the interval  *)
+(*   is closed. An interval left open by an exception records every later    *)
+(*   phase end into a wait that already returned.                          *)
+(*                                                                          *)
+(*   Refuted by: EXIT_MODE = "success-only" (975d6c68).                     *)
+(***************************************************************************)
+IntervalClosedOnEveryExit ==
+  aux.returned => ~inWait
+
+(***************************************************************************)
+(* C9 — DeferralOnlyWhenOutcomeInFlight  (judgment P2-3)                    *)
+(*   A mail-wake deferral happens only when some teammate's outcome is       *)
+(*   already visible in its ROW but not yet in the LEDGER — i.e. a terminal  *)
+(*   report really is on its way.                                          *)
+(*                                                                          *)
+(*   Refuted by: DEFER_MODE = "working" (975d6c68), where ANY working        *)
+(*   teammate triggers the deferral and an unrelated mail costs a tick.     *)
+(*                                                                          *)
+(*   KNOWN RESIDUAL, stated rather than hidden: the `outcome` predicate is   *)
+(*   `status='idle' /\ no-entry`, which is ALSO true of a teammate that was  *)
+(*   idle before the wait began and ended nothing during it. So the shipped  *)
+(*   predicate still over-defers in that one shape (one tick, no ledger       *)
+(*   effect). C9 certifies the predicate the code now uses; it does NOT      *)
+(*   certify "no spurious deferral ever", which would need the pre-wait     *)
+(*   status per teammate and is out of this module's scope.                 *)
+(***************************************************************************)
+DeferralOnlyWhenOutcomeInFlight ==
+  aux.deferred => aux.dOutcome
+
+(***************************************************************************)
+(* C10 — ReceiptIsMonotoneOverWakeKind  (judgment P2-1)                     *)
+(*   For ONE ledger snapshot, the terminal entries carried by the `timeout`  *)
+(*   receipt are a SUPERSET of those carried by `all done`. A timeout and     *)
+(*   "what already ended" are independent facts: teammate A can finish while  *)
+(*   B keeps working, and if A's report never reached the mailbox there is    *)
+(*   no mail wake at all — the wait runs to timeout holding A's outcome.     *)
+(*   Reporting only status and ETA there tells the lead A is `idle` and      *)
+(*   leaves it unable to say whether A completed, blocked or gave up.        *)
+(*                                                                          *)
+(*   Refuted by: RECEIPT_MODE = "exclusive" (975d6c68).                      *)
+(***************************************************************************)
+ReceiptIsMonotoneOverWakeKind ==
+  aux.aRec \subseteq aux.tRec
 
 =============================================================================

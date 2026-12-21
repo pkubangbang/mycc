@@ -30,6 +30,7 @@
 import { describe, it, expect } from 'vite-plus/test';
 import {
   decideNoToolCall,
+  emptyResponsesNoticeCount,
   type NoToolDecision,
   type NoToolState
 } from '../../context/teammate-no-tool-decision.js';
@@ -211,6 +212,25 @@ describe('decideNoToolCall — branch priority', () => {
     expect(decideNoToolCall({ ...strict, hasContent: false, hasOpenTodo: false, emptyTurnRetries: 1 }, 0).decision).toBe(
       'emptyGiveUp'
     );
+  });
+
+  it('reports the ACTUAL number of empty responses, not the retry cap', () => {
+    // `attempts = emptyTurnRetries + 1` compares against the CAP, so the
+    // give-up fires on the (cap + 1)-th empty response. The cap is not the
+    // count that happened: with `maxEmptyTurnRetries = 3` the worker sees FOUR
+    // empty responses and must say four.
+    const state0 = state({ maxEmptyTurnRetries: 3 });
+    let emptyTurnRetries = 0;
+    let emptyResponses = 0;
+    for (;;) {
+      emptyResponses += 1;
+      const verdict = decideNoToolCall({ ...state0, hasContent: false, hasOpenTodo: false, emptyTurnRetries }, 0);
+      if (verdict.decision === 'emptyGiveUp') break;
+      emptyTurnRetries = verdict.emptyTurnRetries;
+    }
+    expect(emptyResponses).toBe(state0.maxEmptyTurnRetries + 1);
+    // The reported count is derived from the same fact the decision used.
+    expect(emptyResponsesNoticeCount(state0.maxEmptyTurnRetries)).toBe(emptyResponses);
   });
 
   it('a tool call between text-only turns restarts the streak', () => {

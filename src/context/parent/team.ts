@@ -774,16 +774,21 @@ Answer: ${answer}
   }
 
   /**
-   * TRUE when a teammate has started its terminal sequence but the parent has
-   * not recorded its outcome yet.
+   * TRUE when a teammate's terminal report may be in flight but not yet
+   * recorded.
    *
    * The worker's terminal path writes the report to the mailbox FIRST and sends
    * `terminal_idle` over async IPC LAST, so a mailbox wake is visible strictly
-   * before the ledger can be. A `holding` status is the worker parked on a
-   * question — it has no terminal record to wait for, so it must not defer.
+   * before the ledger can be. That window is opened by the teammate going
+   * `idle` — the status flip and the mailbox write both happen in the worker's
+   * terminal sequence — while the outcome itself only lands when the parent
+   * processes the IPC. A teammate still `working` that has no ledger entry is
+   * ordinary work: an unrelated mail must NOT cost a tick, so it must not
+   * defer. `holding` is the worker parked on a question — nothing to expect.
    */
   private terminalInFlight(rows: TeammateRow[]): boolean {
-    return rows.some((t) => t.status === 'working' && this.waitRecording);
+    if (!this.waitRecording) return false;
+    return rows.some((t) => t.status === 'idle' && !this.waitPhaseEnds.has(t.name));
   }
 
   /**

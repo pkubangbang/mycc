@@ -50,6 +50,26 @@ export interface NoToolState {
   maxEmptyTurnRetries: number;
 }
 
+/** Tolerated text-only turns before a `blocked` phase. Single source shared by
+ *  the worker's decision input and the receipt wording. */
+export const MAX_ALLOWED_NO_TOOL_TURNS_CAP = 4;
+
+/** Empty-response RETRIES before a `gave_up` phase (the give-up itself fires on
+ *  the (cap + 1)-th response, see {@link emptyResponsesNoticeCount}). */
+export const MAX_EMPTY_TURN_RETRIES_CAP = 3;
+
+/**
+ * How many empty responses the give-up notice must report for a given cap.
+ *
+ * `decideNoToolCall` compares `emptyTurnRetries + 1` against the cap, so the
+ * give-up fires on the (cap + 1)-th empty response. The cap counts RETRIES,
+ * not responses — reporting it as the response count understates the stall by
+ * one and hides that the last empty turn was the one that broke it.
+ */
+export function emptyResponsesNoticeCount(maxEmptyTurnRetries: number): number {
+  return maxEmptyTurnRetries + 1;
+}
+
 /**
  * Decide, and report the counters the caller must persist.
  *

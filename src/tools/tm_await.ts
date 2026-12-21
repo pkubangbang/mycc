@@ -5,6 +5,7 @@
  */
 
 import type { ToolDefinition, AgentContext, TeammateTerminalReason, TeammateDelivery, WaitPhaseEnd } from '../types.js';
+import { MAX_ALLOWED_NO_TOOL_TURNS_CAP } from '../context/teammate-no-tool-decision.js';
 
 /**
  * Longest single slice handed to awaitTeammates when a budget is in play.
@@ -86,17 +87,30 @@ export const tmAwaitTool: ToolDefinition = {
       // its phase WHILE mailing the lead produces both, and the mail edge is
       // the one that wins the race. Dropping the outcome there would lose the
       // very receipt the caller waited for.
+      // A timeout and the record of what ALREADY ended are independent facts:
+      // teammate A can finish (`blocked`) while B keeps working, and if A's
+      // report never reached the mailbox there is no mail wake at all — the
+      // wait runs to timeout holding A's outcome in the ledger. Reporting only
+      // status and ETA there would tell the lead A is `idle` and leave it
+      // unable to say whether A completed, blocked, or gave up.
       const phaseEnds = ctx.team.getWaitPhaseEnds();
-      // The interval closes HERE, after the ledger has been projected: it stops
+      // The interval closes HERE — on every path, including an exception from
+      // the wait itself (the `finally` below is the backstop): it stops
       // accepting new events (a phase that ends after this call belongs to no
       // wait) while keeping what it already recorded.
       ctx.team.endWaitInterval();
-      const receipt = reason === 'timeout' ? teammateEvidence(ctx, name) : terminalReceipt(ctx, phaseEnds);
-      return reasonToMessage(reason) + receipt;
+      const terminal = terminalReceipt(ctx, phaseEnds);
+      if (reason === 'timeout') return reasonToMessage(reason) + teammateEvidence(ctx, name) + terminal;
+      return reasonToMessage(reason) + terminal;
     } catch (error: unknown) {
       const err = error as Error;
       ctx.core.brief('error', 'tm_await', err.message);
       return `Error: ${err.message}`;
+    } finally {
+      // The success path already closed the interval; this covers a THROW,
+      // which would otherwise leave it OPEN and let later terminal events be
+      // recorded into a wait that has already returned.
+      ctx.team.endWaitInterval();
     }
   }
 };
@@ -264,7 +278,7 @@ function terminalReasonText(reason: TeammateTerminalReason | undefined): string 
     case 'completed':
       return 'completed';
     case 'blocked':
-      return 'blocked (stopped after N turns with no tool call)';
+      return `blocked (no tool call in ${MAX_ALLOWED_NO_TOOL_TURNS_CAP + 1} consecutive turns)`;
     case 'gave_up':
       return 'gave up (empty-turn retries exhausted)';
     default:

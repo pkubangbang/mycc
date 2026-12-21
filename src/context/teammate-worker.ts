@@ -16,7 +16,11 @@ import { StreamAbortedError } from '../engine/chat-provider.js';
 import type { AgentContext } from '../types.js';
 import type { ToolCall } from '../types.js';
 import type { TeammateTerminalReason } from '../types.js';
-import { decideNoToolCall } from './teammate-no-tool-decision.js';
+import {
+  decideNoToolCall,
+  MAX_ALLOWED_NO_TOOL_TURNS_CAP,
+  MAX_EMPTY_TURN_RETRIES_CAP
+} from './teammate-no-tool-decision.js';
 import { buildNormalModePrompt } from '../loop/prompts/lead.js';
 import {
   buildPlatformCalendarMessages,
@@ -74,7 +78,7 @@ let workStarted = false;
 // MAX_BUDGET_NUDGES bounds the "request a time budget" nag;
 // MAX_ALLOWED_NO_TOOL_TURNS bounds text-only turns that made no tool call at all.
 const MAX_BUDGET_NUDGES = 3;
-const MAX_ALLOWED_NO_TOOL_TURNS = 4;
+const MAX_ALLOWED_NO_TOOL_TURNS = MAX_ALLOWED_NO_TOOL_TURNS_CAP;
 
 // Heartbeat interval (30s)
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -430,7 +434,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
   // tool calls (forward progress). The count is consecutive, so a phase is not
   // given up on because of empties scattered across an otherwise productive run.
   let emptyTurnRetries = 0;
-  const MAX_EMPTY_TURN_RETRIES = 3;
+  const MAX_EMPTY_TURN_RETRIES = MAX_EMPTY_TURN_RETRIES_CAP;
 
   // Bounded reminder counters (see MAX_BUDGET_NUDGES / MAX_ALLOWED_NO_TOOL_TURNS).
   // `budgetNudges` counts injections of the "request a time budget" reminder.
