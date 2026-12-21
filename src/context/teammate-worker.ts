@@ -43,6 +43,7 @@ import { JsonlTranscriptWriter, asAppendablePiece } from '../loop/triologue/tran
 import { ipc, sendStatus, sendTerminalIdle } from './child/ipc-helpers.js';
 import { parseIntent, isReadOnlyVerb } from '../context/grant/intent-parser.js';
 import { formatMailNote } from '../peer/mail-identity.js';
+import { TERMINAL_PHASE_TITLES, type TerminalPhaseTitle } from './parent/terminal-mail.js';
 
 const POLL_INTERVAL = 5000; // 5 seconds
 const CONFUSION_THRESHOLD = 10; // Same as main process
@@ -162,8 +163,13 @@ function notifyLeadInBestEffort(title: string, text: string): boolean {
  * internal try/catch, so "no throw" means the bytes are on disk. What it cannot
  * promise is that the LEAD is still alive to read them — that is out of scope
  * here and is what the status flip covers.
+ *
+ * The TITLE is constrained to {@link TERMINAL_PHASE_TITLES}: it is the
+ * correlation the parent uses to reconcile a mailbox wake
+ * (`src/context/parent/terminal-mail.ts`), so a free-form subject would write a
+ * report no receipt can account for.
  */
-function sendTerminalMail(title: string, text: string): boolean {
+function sendTerminalMail(title: TerminalPhaseTitle, text: string): boolean {
   try {
     ctx.team.mailTo('lead', title, text);
     return true;
@@ -757,7 +763,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           const emptyResponses = emptyResponsesNoticeCount(MAX_EMPTY_TURN_RETRIES);
           const delivered = await closePhase('gave_up', () =>
             sendTerminalMail(
-              'Teammate phase blocked',
+              TERMINAL_PHASE_TITLES.notComplete,
               `Teammate "${teammateName}" returned ${emptyResponses} consecutive EMPTY responses ` +
                 `(no content, no tool calls) and is entering idle. The phase is NOT complete — no deliverable ` +
                 `was sent, and this is an EMPTY OUTPUT stall rather than a no-tool-call stall. ` +
@@ -795,7 +801,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // phase whose report never left this process is not a delivered
           // result, and the lead must be able to tell the two apart.
           const delivered = await closePhase('completed', () =>
-            sendTerminalMail('Teammate phase completed', assistantMessage.content || '')
+            sendTerminalMail(TERMINAL_PHASE_TITLES.completed, assistantMessage.content || '')
           );
           if (!delivered) {
             triologue.note(

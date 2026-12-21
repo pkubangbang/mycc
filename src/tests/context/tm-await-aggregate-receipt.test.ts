@@ -342,6 +342,75 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     }
   });
 
+  it('reconciles a terminal MAIL that is visible before its announcement', async () => {
+    // The race the acknowledgement would have closed, closed WITHOUT one: the
+    // mailbox write and the IPC are separate channels, so the wake can be
+    // observed before `terminal_begin` has been handled at all. The wait must
+    // still reconcile — the terminal mail IS the evidence, and the outcome
+    // lands within the bounded window.
+    MemoryStore.createTeammate('late', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    let mail = false;
+    const box = ctx.mail as unknown as { hasNewMails: () => boolean; listMails: () => unknown[] };
+    box.hasNewMails = () => mail;
+    box.listMails = () =>
+      mail ? [{ id: 'm1', from: 'late', title: 'Teammate phase completed', content: 'done', timestamp: new Date() }] : [];
+    await handle('late', { type: 'status', status: 'working' });
+
+    ctx.team.beginWaitLedger();
+    const wait = ctx.team.awaitTeammates({ timeoutMs: 4000 });
+    // Mailbox write lands FIRST — no announcement yet.
+    mail = true;
+    later(handle, 'late', { type: 'terminal_begin' }, 100);
+    later(handle, 'late', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' }, 300);
+
+    const reason = await wait;
+    // Either the outcome arrived (all done) or the bounded window expired and
+    // the wake is returned — but never with an EMPTY ledger while the outcome
+    // was still on its way.
+    expect(['mail', 'all done']).toContain(reason);
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([
+      { name: 'late', reason: 'completed', delivery: 'delivered' }
+    ]);
+  });
+
+  it('an ordinary mail is not reconciled (no tick spent waiting)', async () => {
+    // Correlation must not turn every mail into a delay: only a mail whose
+    // sender is a live teammate AND whose subject is a terminal one defers.
+    MemoryStore.createTeammate('chatty', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    const box = ctx.mail as unknown as { hasNewMails: () => boolean; listMails: () => unknown[] };
+    box.hasNewMails = () => true;
+    box.listMails = () => [
+      { id: 'm1', from: 'chatty', title: 'Progress update', content: 'still working', timestamp: new Date() }
+    ];
+    await handle('chatty', { type: 'status', status: 'working' });
+
+    ctx.team.beginWaitLedger();
+    const reason = await ctx.team.awaitTeammates({ timeoutMs: 4000 });
+    expect(reason).toBe('mail');
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([]);
+  });
+
+  it('a peer claiming a terminal subject does not defer the wait', async () => {
+    // `from` is a claim. Only a name on the roster is one of OURS, so a peer or
+    // a user cannot park the wait by mailing a terminal subject.
+    MemoryStore.createTeammate('mine', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    const box = ctx.mail as unknown as { hasNewMails: () => boolean; listMails: () => unknown[] };
+    box.hasNewMails = () => true;
+    box.listMails = () => [
+      { id: 'm1', from: 'some-peer/lead', title: 'Teammate phase completed', content: 'x', timestamp: new Date() }
+    ];
+    await handle('mine', { type: 'status', status: 'working' });
+
+    ctx.team.beginWaitLedger();
+    const started = Date.now();
+    const reason = await ctx.team.awaitTeammates({ timeoutMs: 4000 });
+    expect(reason).toBe('mail');
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it('a report that never arrives does not defer the NEXT wait', async () => {
     // A worker killed between `terminal_begin` and `terminal_idle` never clears
     // its own mark. If the parent kept it, every later mailbox wake would burn

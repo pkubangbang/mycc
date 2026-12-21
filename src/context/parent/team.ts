@@ -16,7 +16,9 @@ import type {
   AgentContext,
   IpcHandlerRegistration,
   SendResponseCallback,
-  AskResult
+  AskResult,
+  Mail,
+  MailModule
 } from '../../types.js';
 import chalk from 'chalk';
 import { getSessionDir } from '../../config.js';
@@ -24,6 +26,7 @@ import { getProjectRoot, spawnTsx } from '../../utils/tsx-run.js';
 import * as MemoryStore from '../memory-store.js';
 import { RingStateLog, isStateWalRecord, type StateWalRecord } from '../shared/state-wal.js';
 import { MailBox } from '../shared/mail.js';
+import { terminalReportSenders } from './terminal-mail.js';
 import { IpcRegistry } from '../ipc-registry.js';
 import { readSession, writeSession, getSessionId } from '../../session/index.js';
 import { agentIO } from '../../loop/agent-io.js';
@@ -42,6 +45,19 @@ const PROJECT_ROOT = getProjectRoot();
  * already sent over IPC to be processed, and short enough to be invisible.
  */
 const TICK_MS = 1000;
+
+/**
+ * How many ticks a wait may spend reconciling a terminal mailbox wake before it
+ * answers anyway.
+ *
+ * A terminal notice travels two channels (mailbox append, then `terminal_idle`
+ * over IPC) that are not a transaction, so a mailbox wake can be observed
+ * before the announcement is even handled. The tick IS the bound: enough for a
+ * message already on the wire to be processed, short enough to stay invisible.
+ * Exceeding it means the outcome is not coming — a worker killed mid-sequence —
+ * and the receipt must then speak, missing outcome and all, rather than hang.
+ */
+const TERMINAL_RECONCILE_TICKS = 2;
 
 /** Resolve after one wait tick. */
 function sleep(ms: number): Promise<void> {
@@ -270,11 +286,12 @@ export class TeamManager implements TeamModule {
     if (accepted.some((record) => record.kind === 'terminal')) this.terminalReportsInFlight.delete(name);
   }
   /**
-   * How many consecutive mail wakes were held back because a terminal report
-   * was still in flight. The deferral is bounded to ONE tick PER WAIT: the
-   * count is that bound, and it is reset when a wait begins, so a killed worker
-   * whose report never lands cannot spin the wait forever while a later wait
-   * still gets the protection.
+   * How many mailbox wakes were held back during the CURRENT wait because a
+   * terminal report had not been recorded yet. The bound is
+   * {@link TERMINAL_RECONCILE_TICKS}: a bounded number of ticks per wait,
+   * reset when a wait begins, so a killed worker whose outcome never lands
+   * cannot spin the wait forever while a later wait still gets the
+   * protection.
    */
   private mailWakeDeferred = 0;
   /**
@@ -289,6 +306,25 @@ export class TeamManager implements TeamModule {
    * that IPC, can tell the two apart.
    */
   private terminalReportsInFlight = new Set<string>();
+
+  /**
+   * The lead's unread mail, PEEKED without consuming it.
+   *
+   * The wait loop must be able to recognize a terminal report sitting in the
+   * mailbox (see `terminalInFlight`), and it must survive a mailbox stub that
+   * implements only the cheap size check — the wait itself never consumes mail,
+   * COLLECT owns that. Any failure therefore reads as "no mail", which is the
+   * behaviour the wake path had before reconciliation existed.
+   */
+  private peekMails(): Mail[] {
+    const mail = this.context.mail as Partial<MailModule>;
+    if (typeof mail.listMails !== 'function') return [];
+    try {
+      return mail.listMails();
+    } catch {
+      return [];
+    }
+  }
   /**
    * Children whose termination THIS side asked for (tm_remove / dismissTeam /
    * the spawn rollback). The `exit` handler reads it to tell an intentional
@@ -1200,12 +1236,21 @@ Answer: ${answer}
    * cannot still be about to record one. `enterIdleState` is entered AFTER
    * `closePhase` returns, so a teammate whose report did land is already
    * projected before this check runs.
+   *
+   * `unreconciled` names teammates whose terminal MAIL is already visible in the
+   * lead's mailbox. That is the independent witness the mark alone cannot be: a
+   * mailbox wake can be observed before `terminal_begin` has been handled at
+   * all, and a teammate that is still `working` with no mark would otherwise
+   * read as ordinary work. The mail is authored by the worker itself, so its
+   * presence proves a terminal sequence is under way whatever the IPC has done.
    */
-  private terminalInFlight(names: Iterable<string>): boolean {
+  private terminalInFlight(names: Iterable<string>, unreconciled: ReadonlySet<string> = new Set()): boolean {
     if (!this.waitRecording) return false;
     let any = false;
     for (const name of names) {
-      if (!this.terminalReportsInFlight.has(name)) continue;
+      const marked = this.terminalReportsInFlight.has(name);
+      const mailed = unreconciled.has(name);
+      if (!marked && !mailed) continue;
       if (this.statuses.get(name) !== 'working') {
         this.terminalReportsInFlight.delete(name);
         continue;
@@ -1387,18 +1432,25 @@ Answer: ${answer}
       // system reminders). Source-agnostic — callers route it the same way.
       //
       // A teammate's terminal notice takes TWO channels: a synchronous mailbox
-      // write, then an async `terminal_idle` IPC. The mailbox is therefore
-      // visible strictly before the parent can record the outcome, so waking
-      // on `mail` alone would hand `tm_await` a ledger that is still empty and
-      // a receipt that reads like "nothing happened". When this wake coincides
-      // with a recorded phase end still IN FLIGHT — a teammate mid-terminal —
-      // give the IPC one tick to land first. The bound is the in-flight event
-      // itself, not an arbitrary delay: with no terminal in flight the wait
-      // returns immediately.
+      // write and the `terminal_begin` / `terminal_idle` IPC pair. Nothing makes
+      // them a transaction — the IPC is queued, the mailbox is an append — so
+      // this wake can be visible before the announcement has even been handled,
+      // and returning on it would hand `tm_await` a ledger that is still empty.
+      //
+      // The wake is therefore treated as a HINT and reconciled: while a terminal
+      // report is unaccounted for — marked in flight, or present in the mailbox
+      // under a terminal subject — the wait holds the wake for one tick, bounded
+      // by TERMINAL_RECONCILE_TICKS so a report that will never arrive (killed
+      // mid-sequence) still produces an answer. With no terminal mail in the
+      // mailbox and nothing in flight the wait returns immediately.
       if (accepts('mail') && this.context.mail.hasNewMails()) {
-        if (this.terminalInFlight(scopedTeammates().map((t) => t.name))) {
+        const scope = scopedTeammates().map((t) => t.name);
+        // Peek only: `hasNewMails` is a size check and must stay cheap, so the
+        // subject scan happens exactly once per wake, never per tick.
+        const terminalMail = terminalReportSenders(this.peekMails(), scope);
+        if (this.terminalInFlight(scope, new Set(terminalMail))) {
           this.mailWakeDeferred = (this.mailWakeDeferred ?? 0) + 1;
-          if (this.mailWakeDeferred <= 1) {
+          if (this.mailWakeDeferred <= TERMINAL_RECONCILE_TICKS) {
             await sleep(TICK_MS);
             continue;
           }
