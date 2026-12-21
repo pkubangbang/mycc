@@ -138,7 +138,7 @@ const HINT_SCHEMA = {
     wiki_query: {
       type: 'string',
       description:
-        'Search query for the wiki knowledge base. Use 3-8 keywords describing the specific knowledge gap, NOT a full sentence. Base the query on the actual error messages, tool names, or concepts visible in the conversation. Examples: "intent language verb object table", "ollama retry timeout configuration", "worktree branch switching git". Guessing is encouraged — a rough keyword query is far better than leaving this empty. Never output null or an empty string.'
+        'Search query for the wiki knowledge base. Use 3-8 keywords describing the specific knowledge gap, NOT a full sentence. Base the query on the actual error messages, tool names, or concepts visible in the conversation. Examples: "intent language verb object table", "ollama retry timeout configuration", "worktree branch switching git". Guessing is encouraged — a rough keyword query is far better than leaving this empty. Leave empty only when the blocker is purely about code logic or syntax.'
     }
   },
   required: ['blocker', 'next_step', 'focus_on', 'wiki_domain', 'wiki_query']
@@ -163,8 +163,7 @@ CRITICAL INSTRUCTIONS:
    - "No repeated-action evidence in the recent window" is EVIDENCE OF ABSENCE: do not invent a tool loop; treat the blocker as an unresolved task.
 8. Reply with ONLY a JSON object. No commentary, no markdown fences.
    - "## Recent Briefs (this session)" lists the last status updates YOUR agent posted, oldest first. They are its own words about what it is doing. Use them to judge whether the work has drifted from the user's request or from the agent's own stated plan — a loop is often an agent faithfully executing a stale intention. Do NOT copy a brief into next_step, and do NOT treat a brief as the user's request.
-The schema is:
-${JSON.stringify(HINT_SCHEMA, null, 2)}
+Reply ONLY with a JSON object matching the JSON schema attached to this request (the format field). The five fields are blocker, next_step, focus_on, wiki_domain, wiki_query; wiki_domain and wiki_query may be empty strings.
 
 NOTE: the examples below OMIT wiki_domain / wiki_query on purpose — the domain list is dynamic, so no fixed name may appear. Fill both fields by copying a domain from the "Available Wiki Domains" list and writing a 3-8 keyword query.
 
@@ -335,7 +334,8 @@ export class HintRound {
         messageCount,
         outcome: 'skipped',
         attempts: 0,
-        focusOn: ''
+        focusOn: '',
+        promptChars: 0
       });
       return { kind: 'continue' };
     }
@@ -353,7 +353,7 @@ export class HintRound {
         // enhancer's own exits use, so `run()` has ONE narrowing rule and the
         // stop path still reaches STOP for centralized wrap-up (stop.ts handles
         // startWrapUp + auto-off + setNeglectedMode).
-        return { status: 'aborted', abortCause: 'esc', attempts: 0 } as const;
+        return { status: 'aborted', abortCause: 'esc', attempts: 0, promptChars: 0 } as const;
       }
     );
 
@@ -374,6 +374,7 @@ export class HintRound {
         // is precisely what this event exists to tell apart.
         attempts: result.attempts,
         focusOn: '',
+        promptChars: result.promptChars,
         abortCause: result.abortCause
       });
       return { kind: 'stop' };
@@ -402,7 +403,8 @@ export class HintRound {
         messageCount,
         outcome: 'failed',
         attempts: result.attempts,
-        focusOn: ''
+        focusOn: '',
+        promptChars: result.promptChars
       });
       ctx.core.brief(
         'warn',
@@ -420,7 +422,8 @@ export class HintRound {
       messageCount,
       outcome: 'injected',
       attempts: result.attempts,
-      focusOn
+      focusOn,
+      promptChars: result.promptChars
     });
     return { kind: 'inject', note: result.note, focusOn };
   }
@@ -446,13 +449,13 @@ export class HintRound {
     abortController: AbortController,
     pendingSkills?: string[]
   ): Promise<
-    | { status: 'aborted'; abortCause: HintAbortCause; attempts: number }
-    | { status: 'failed'; attempts: number }
-    | { status: 'success'; focusOn: string; note: string; attempts: number }
+    | { status: 'aborted'; abortCause: HintAbortCause; attempts: number; promptChars: number }
+    | { status: 'failed'; attempts: number; promptChars: number }
+    | { status: 'success'; focusOn: string; note: string; attempts: number; promptChars: number }
   > {
     // Neglected mode is its own abort source: an EARLIER ESC is still standing,
     // so nothing was interrupted here and no LLM call was even attempted.
-    if (agentIO.isNeglectedMode()) return { status: 'aborted', abortCause: 'neglected', attempts: 0 };
+    if (agentIO.isNeglectedMode()) return { status: 'aborted', abortCause: 'neglected', attempts: 0, promptChars: 0 };
 
     // Build compact conversation context for analysis
     const messages = env.triologue.getMessagesRaw();
@@ -531,11 +534,13 @@ export class HintRound {
     // request/parse/validation attempt; generate() owns the attempt cap.
     for (let attempt = 1; attempt <= MAX_HINT_ATTEMPTS; attempt++) {
       if (abortController.signal.aborted) {
-        return { status: 'aborted', abortCause: 'esc', attempts: attempt - 1 };
+        return { status: 'aborted', abortCause: 'esc', attempts: attempt - 1, promptChars: userPrompt.length };
       }
       const outcome = await this.retryLoop(env, abortController, userPrompt, wikiDomainNames, pendingSkills);
       if (outcome !== 'retry') {
-        return outcome.status === 'aborted' ? outcome : { ...outcome, attempts: attempt };
+        return outcome.status === 'aborted'
+          ? outcome
+          : { ...outcome, attempts: attempt, promptChars: userPrompt.length };
       }
       agentIO.verbose('triologue', `Hint round attempt ${attempt}/${MAX_HINT_ATTEMPTS} needs retry`);
     }
@@ -543,7 +548,7 @@ export class HintRound {
     // no attempt count — so a trace could not tell "the model never emitted
     // JSON" from "it emitted JSON that failed validation three times". The
     // count now rides on the outcome itself.
-    return { status: 'failed', attempts: MAX_HINT_ATTEMPTS };
+    return { status: 'failed', attempts: MAX_HINT_ATTEMPTS, promptChars: userPrompt.length };
   }
 
   /**
@@ -570,9 +575,9 @@ export class HintRound {
     wikiDomainNames: Set<string>,
     pendingSkills?: string[]
   ): Promise<
-    | { status: 'aborted'; abortCause: HintAbortCause; attempts: number }
+    | { status: 'aborted'; abortCause: HintAbortCause; attempts: number; promptChars: number }
     | 'retry'
-    | { status: 'success'; focusOn: string; note: string }
+    | { status: 'success'; focusOn: string; note: string; promptChars: number }
   > {
     try {
       agentIO.verbose('triologue', 'Hint round request');
@@ -629,7 +634,7 @@ export class HintRound {
       // before injecting so the interrupt still aborts the hint (the loop top
       // only guards the next iteration, not this note).
       if (abortController.signal.aborted) {
-        return { status: 'aborted', abortCause: 'esc', attempts: 0 };
+        return { status: 'aborted', abortCause: 'esc', attempts: 0, promptChars: userPrompt.length };
       }
 
       // Format hint data for better readability
@@ -659,10 +664,14 @@ export class HintRound {
         );
       }
       hintLines.push('');
-      hintLines.push('Use the `brief` tool to post a status update.');
 
       // Posting is the CALLER's job — hand the rendered text back.
-      return { status: 'success', focusOn: hintData.focus_on, note: hintLines.join('\n') };
+      return {
+        status: 'success',
+        focusOn: hintData.focus_on,
+        note: hintLines.join('\n'),
+        promptChars: userPrompt.length
+      };
     } catch (err) {
       // Structural, not message-sniffing: an abort reaches here in several
       // shapes (StreamAbortedError, a bare DOMException, the caller-cancel
@@ -685,7 +694,7 @@ export class HintRound {
             }`
           );
         }
-        return { status: 'aborted', abortCause, attempts: 0 };
+        return { status: 'aborted', abortCause, attempts: 0, promptChars: userPrompt.length };
       }
       throw err;
     }
@@ -813,8 +822,8 @@ export class HintRound {
     if (typeof hintData.wiki_domain !== 'string') {
       errors.push('wiki_domain (must be a string)');
     }
-    if (typeof hintData.wiki_query !== 'string' || hintData.wiki_query.trim() === '') {
-      errors.push('wiki_query (must be a non-empty string — never null/empty)');
+    if (typeof hintData.wiki_query !== 'string') {
+      errors.push('wiki_query (must be a string, possibly empty for pure logic blockers)');
     }
     if (errors.length > 0) {
       return errors;
@@ -1156,6 +1165,6 @@ export function formatHintVerdict(p: HintRoundPayload): string {
   const focus = p.focusOn ? ` focus=${JSON.stringify(p.focusOn)}` : '';
   return (
     `hint_round gateOpen=${p.gateOpen} confusion=${p.confusionIndex} messages=${p.messageCount} ` +
-    `outcome=${p.outcome} attempts=${p.attempts}${cause}${focus}`
+    `outcome=${p.outcome} attempts=${p.attempts} promptChars=${p.promptChars}${cause}${focus}`
   );
 }
