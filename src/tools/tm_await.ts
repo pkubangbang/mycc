@@ -53,6 +53,27 @@ export const tmAwaitTool: ToolDefinition = {
         return 'No teammates to wait for. Create teammates with tm_create first.';
       }
 
+      // The participant set is captured BEFORE the wait, as a snapshot of the
+      // whole roster — NOT a filter on `working`. Two shapes make that filter
+      // wrong, and both were observed:
+      //   * after the wait, `all done` fires exactly when nobody is working, so
+      //     every participant is already idle and the set is EMPTY;
+      //   * before the wait, a `tm_create` immediately followed by `tm_await`
+      //     can catch the teammate before its first `working` status arrives.
+      //
+      // CONTRACT: a teammate is a participant of this wait when, at the moment
+      // the wait returns, it is still working OR its record changed during the
+      // wait (status flip, or a terminal reason that was not there before). A
+      // teammate that had ALREADY ended a phase — with the same reason — before
+      // the call was never part of this wait and is not reported, whatever its
+      // status column says. A NAMED wait reports just that one.
+      const before = new Map(
+        (name ? ctx.team.listTeammates().filter((t) => t.name === name) : ctx.team.listTeammates()).map((t) => [
+          t.name,
+          t
+        ])
+      );
+
       const reason = await waitInSlices(ctx, name, explicitTimeout);
       // INV-5: a timeout must be diagnosable. "Timeout waiting for teammates"
       // alone leaves the lead unable to tell a slow teammate from a silent one
@@ -65,18 +86,18 @@ export const tmAwaitTool: ToolDefinition = {
       // so a teammate that gave up after N empty turns reports exactly like one
       // that finished its work. Attach the recorded terminal reason so the lead
       // can tell "completed" from "blocked" from "gave up".
-      //
-      // The aggregate receipt covers ONLY the teammates that were still working
-      // when this wait began. `all done` means "nobody is working", which also
-      // holds when every teammate was already idle before the call; counting
-      // those as participants would report an idle-onlooker as an unfinished
-      // phase it was never part of. A NAMED wait reports just that one.
-      const participants = name
-        ? [name]
-        : ctx.team
-            .listTeammates()
-            .filter((t) => t.status === 'working')
-            .map((t) => t.name);
+      const participants = [...before.keys()].filter((n) => {
+        const now = ctx.team.getTeammate(n);
+        if (!now) return false;
+        const was = before.get(n);
+        // Still working: the wait is about it even if nothing moved yet.
+        if (now.status === 'working') return true;
+        // Changed state during the wait (working -> idle, crash, ...).
+        if (now.status !== was?.status) return true;
+        // Ended a NEW phase during the wait: the reason differs from the one it
+        // carried when the call was made.
+        return !!now.terminalReason && now.terminalReason !== was?.terminalReason;
+      });
       const receipt =
         reason === 'timeout'
           ? teammateEvidence(ctx, name)

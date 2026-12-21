@@ -72,9 +72,9 @@ let workStarted = false;
 // such reminder therefore saturates after a bounded number of injections, and
 // the turn is then closed into a terminal state (completion mail + idle).
 // MAX_BUDGET_NUDGES bounds the "request a time budget" nag;
-// MAX_NO_TOOL_STREAK bounds text-only turns that made no tool call at all.
+// MAX_ALLOWED_NO_TOOL_TURNS bounds text-only turns that made no tool call at all.
 const MAX_BUDGET_NUDGES = 3;
-const MAX_NO_TOOL_STREAK = 4;
+const MAX_ALLOWED_NO_TOOL_TURNS = 4;
 
 // Heartbeat interval (30s)
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -432,7 +432,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
   let emptyTurnRetries = 0;
   const MAX_EMPTY_TURN_RETRIES = 3;
 
-  // Bounded reminder counters (see MAX_BUDGET_NUDGES / MAX_NO_TOOL_STREAK).
+  // Bounded reminder counters (see MAX_BUDGET_NUDGES / MAX_ALLOWED_NO_TOOL_TURNS).
   // `budgetNudges` counts injections of the "request a time budget" reminder.
   // `noToolStreak` counts CONSECUTIVE contentful text-only turns that made no
   // tool call; a tool call is forward progress and ends the run, so it is
@@ -690,7 +690,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           {
             hasContent,
             hasOpenTodo: ctx.todo.hasOpenTodo(),
-            maxNoToolStreak: MAX_NO_TOOL_STREAK,
+            maxNoToolTurns: MAX_ALLOWED_NO_TOOL_TURNS,
             emptyTurnRetries,
             maxEmptyTurnRetries: MAX_EMPTY_TURN_RETRIES
           },
@@ -765,7 +765,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // so the pair was not redundancy, it was the same event delivered
           // twice, with one write failure able to kill both. The single notice
           // below carries everything the lead needs to act.
-          const streakNote = `${MAX_NO_TOOL_STREAK} turns with no tool call`;
+          const streakNote = `${MAX_ALLOWED_NO_TOOL_TURNS} turns with no tool call`;
           const delivered = sendTerminalMail(
             'Teammate phase blocked',
             `${assistantMessage.content || '(no content)'}

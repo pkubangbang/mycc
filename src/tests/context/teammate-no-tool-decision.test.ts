@@ -35,14 +35,14 @@ import {
 } from '../../context/teammate-no-tool-decision.js';
 
 /** The worker's live constants — keep in sync with teammate-worker.ts. */
-const MAX_NO_TOOL_STREAK = 4;
+const MAX_ALLOWED_NO_TOOL_TURNS = 4;
 const MAX_EMPTY_TURN_RETRIES = 3;
 
 function state(overrides: Partial<NoToolState> = {}): NoToolState {
   return {
     hasContent: true,
     hasOpenTodo: true,
-    maxNoToolStreak: MAX_NO_TOOL_STREAK,
+    maxNoToolTurns: MAX_ALLOWED_NO_TOOL_TURNS,
     emptyTurnRetries: 0,
     maxEmptyTurnRetries: MAX_EMPTY_TURN_RETRIES,
     ...overrides
@@ -100,7 +100,7 @@ const CASES: Case[] = [
   {
     name: 'contentful turn with no open todo → finish, counters re-armed',
     s: { hasContent: true, hasOpenTodo: false },
-    streak: MAX_NO_TOOL_STREAK,
+    streak: MAX_ALLOWED_NO_TOOL_TURNS,
     decision: 'finish',
     emptyTurnRetries: 0,
     noToolStreak: 0
@@ -118,15 +118,15 @@ const CASES: Case[] = [
   {
     name: 'streak still below the cap → nudge, streak advanced by exactly one',
     s: { hasContent: true, hasOpenTodo: true },
-    streak: MAX_NO_TOOL_STREAK - 1,
+    streak: MAX_ALLOWED_NO_TOOL_TURNS - 1,
     decision: 'nudge',
     emptyTurnRetries: 0,
-    noToolStreak: MAX_NO_TOOL_STREAK
+    noToolStreak: MAX_ALLOWED_NO_TOOL_TURNS
   },
   {
     name: 'streak one past the cap → blocked (the transition exists)',
     s: { hasContent: true, hasOpenTodo: true },
-    streak: MAX_NO_TOOL_STREAK,
+    streak: MAX_ALLOWED_NO_TOOL_TURNS,
     decision: 'blocked',
     emptyTurnRetries: 0,
     noToolStreak: 0
@@ -134,7 +134,7 @@ const CASES: Case[] = [
   {
     name: 'a long streak → still blocked, streak re-armed to 0',
     s: { hasContent: true, hasOpenTodo: true },
-    streak: MAX_NO_TOOL_STREAK * 3,
+    streak: MAX_ALLOWED_NO_TOOL_TURNS * 3,
     decision: 'blocked',
     emptyTurnRetries: 0,
     noToolStreak: 0
@@ -165,7 +165,7 @@ describe('decideNoToolCall — branch priority', () => {
 
   it('a non-empty turn with nothing open never nudges or blocks, whatever the streak', () => {
     // INV-1: the completion exit is not gated on the streak or the budget.
-    for (const streak of [0, 1, MAX_NO_TOOL_STREAK, MAX_NO_TOOL_STREAK * 10]) {
+    for (const streak of [0, 1, MAX_ALLOWED_NO_TOOL_TURNS, MAX_ALLOWED_NO_TOOL_TURNS * 10]) {
       expect(decideNoToolCall(state({ hasContent: true, hasOpenTodo: false }), streak).decision).toBe('finish');
     }
   });
@@ -174,13 +174,13 @@ describe('decideNoToolCall — branch priority', () => {
     // The caller resets `noToolStreak` to 0 on any tool call. Play three
     // text-only turns, reset, then three more — the phase must still be alive.
     let streak = 0;
-    for (let i = 0; i < MAX_NO_TOOL_STREAK - 1; i++) {
+    for (let i = 0; i < MAX_ALLOWED_NO_TOOL_TURNS - 1; i++) {
       const out = decideNoToolCall(state(), streak);
       expect(out.decision).toBe('nudge');
       streak = out.noToolStreak;
     }
     streak = 0; // forward progress: a tool call happened
-    for (let i = 0; i < MAX_NO_TOOL_STREAK - 1; i++) {
+    for (let i = 0; i < MAX_ALLOWED_NO_TOOL_TURNS - 1; i++) {
       const out = decideNoToolCall(state(), streak);
       expect(out.decision).toBe('nudge');
       streak = out.noToolStreak;
@@ -190,7 +190,7 @@ describe('decideNoToolCall — branch priority', () => {
   it('a blocked phase re-armed by a fresh mail gets a FULL allowance again', () => {
     // Saturation reset to 0 is what makes the post-idle phase usable; keeping
     // the cap here would force the next phase idle on its first turn.
-    const blocked = decideNoToolCall(state(), MAX_NO_TOOL_STREAK);
+    const blocked = decideNoToolCall(state(), MAX_ALLOWED_NO_TOOL_TURNS);
     expect(blocked.decision).toBe('blocked');
     expect(blocked.noToolStreak).toBe(0);
     const next = decideNoToolCall(state(), blocked.noToolStreak);
@@ -206,7 +206,7 @@ describe('decideNoToolCall — branch priority', () => {
 
   it('the caps are honoured from the state, not hard-coded', () => {
     // A worker that tightens its budget must take effect here.
-    const strict = state({ maxNoToolStreak: 1, maxEmptyTurnRetries: 1 });
+    const strict = state({ maxNoToolTurns: 1, maxEmptyTurnRetries: 1 });
     expect(decideNoToolCall(strict, 1).decision).toBe('blocked');
     expect(decideNoToolCall({ ...strict, hasContent: false, hasOpenTodo: false, emptyTurnRetries: 1 }, 0).decision).toBe(
       'emptyGiveUp'

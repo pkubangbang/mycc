@@ -39,9 +39,11 @@ export interface NoToolState {
   hasContent: boolean;
   /** At least one todo is still open. */
   hasOpenTodo: boolean;
-  /** The streak cap: how many tool-less turns this branch tolerates before it
-   *  closes the phase. */
-  maxNoToolStreak: number;
+  /** How many tool-less turns this branch TOLERATES. Reaching the cap is
+   *  still tolerated; the turn AFTER it closes the phase as `blocked`. The
+   *  name says "allowed", not "cap on the streak", because the streak itself
+   *  reaches this value + 1 before blocking. */
+  maxNoToolTurns: number;
   /** Empty responses already retried in the current run. */
   emptyTurnRetries: number;
   /** The retry cap for empty responses. */
@@ -82,9 +84,11 @@ export function decideNoToolCall(state: NoToolState, streak: number): NoToolOutc
     return { decision: 'finish', emptyTurnRetries: 0, noToolStreak: 0 };
   }
 
-  // 3. Open work + a text-only turn: bounded by the streak, then closed.
+  // 3. Open work + a text-only turn: tolerated up to maxNoToolTurns, then
+  //    closed. The cap counts TOLERATED turns, so the streak reaches cap + 1
+  //    on the turn that blocks — that is the contract the name states.
   const nextStreak = streak + 1;
-  if (nextStreak > state.maxNoToolStreak) {
+  if (nextStreak > state.maxNoToolTurns) {
     return { decision: 'blocked', emptyTurnRetries: 0, noToolStreak: 0 };
   }
 
