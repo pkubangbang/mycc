@@ -2,3 +2,8 @@ states/
 *.TTrace_*
 .mycc-tlc*/
 
+# TLC state/fingerprint dumps written under per-run metadirs such as
+# mb-R1_AuthorityIsSingleSource/<timestamp>/. Only the .cfg matrix and the
+# run scripts belong in the repo.
+*.st
+*.fp
