@@ -141,7 +141,7 @@ const HINT_SCHEMA = {
         'Search query for the wiki knowledge base. Use 3-8 keywords describing the specific knowledge gap, NOT a full sentence. Base the query on the actual error messages, tool names, or concepts visible in the conversation. Examples: "intent language verb object table", "ollama retry timeout configuration", "worktree branch switching git". Guessing is encouraged — a rough keyword query is far better than leaving this empty. Leave empty only when the blocker is purely about code logic or syntax.'
     }
   },
-  required: ['blocker', 'next_step', 'focus_on']
+  required: ['blocker', 'next_step', 'focus_on', 'wiki_domain', 'wiki_query']
 } as const;
 
 const HINT_SYSTEM_PROMPT = `You are a problem-analysis assistant. Your task is to analyze the gap between the user's intent and the agent's current progress, then output a structured JSON analysis.
