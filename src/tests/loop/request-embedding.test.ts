@@ -295,52 +295,49 @@ describe('RequestEmbeddingTracker', () => {
       expect(report).toMatch(/similarity=\d\.\d{3}/);
     });
 
-    it('should only report pairs involving the last 5 entries', async () => {
-      // Add 10 entries with all-same embeddings (high similarity between all pairs)
-      for (let i = 0; i < 10; i++) {
+    it('should pair the LATEST entry against every earlier entry', async () => {
+      // 6 entries, all identical embeddings → latest (Call #6) is similar to #1–#5,
+      // and no pair NOT involving the latest may appear.
+      for (let i = 0; i < 6; i++) {
         mockGetEmbedding.mockResolvedValueOnce(fakeEmbedding(1));
         await tracker.addEntry('tool', { index: i });
       }
 
       const report = tracker.getDuplicationReport();
-
-      // Pairs that are BOTH from the old range (calls 1–5) should be excluded.
-      // The oldest 5 are calls 1–5. Only pairs involving calls 6–10 should appear.
-      // "Call #1" through "Call #5" in a pair that also mentions "Call #1"–"Call #5"
-      // would mean both are old — those should be filtered out.
-      // But "Call #6 similar to Call #1" is fine (one recent, one old).
-
-      // Verify no pair has BOTH numbers ≤ 5
       const pairPattern = /Call #(\d+).*Call #(\d+)/;
       for (const line of report.split('\n')) {
         const match = line.match(pairPattern);
         if (match) {
           const a = parseInt(match[1], 10);
           const b = parseInt(match[2], 10);
-          // At least one must be > 5 (in the recent 5: calls 6–10)
-          expect(a > 5 || b > 5).toBe(true);
+          // The latest call is #6 — every reported pair must involve it
+          expect(a === 6 || b === 6).toBe(true);
         }
       }
     });
 
-    it('should include pairs from all 20 entries when buffer is full', async () => {
-      // Fill buffer to max
+    it('should cap the report at 5 pair lines and count the omitted rest when the buffer is full', async () => {
+      // Fill buffer to max with identical embeddings: 19 hits, only 5 shown
       for (let i = 0; i < 20; i++) {
         mockGetEmbedding.mockResolvedValueOnce(fakeEmbedding(1));
         await tracker.addEntry('tool', { index: i });
       }
 
       const report = tracker.getDuplicationReport();
-      // Old pairs (both ≤ 15) should be excluded; recent pairs (involving 16–20) included
-      const pairPattern = /Call #(\d+).*Call #(\d+)/;
-      for (const line of report.split('\n')) {
-        const match = line.match(pairPattern);
-        if (match) {
-          const a = parseInt(match[1], 10);
-          const b = parseInt(match[2], 10);
-          expect(a > 15 || b > 15).toBe(true);
-        }
-      }
+      const pairLines = report.split('\n').filter((l) => l.includes('similar to'));
+      expect(pairLines).toHaveLength(5);
+      expect(report).toContain('and 14 more similar pairs omitted');
+    });
+
+    it('should include a snippet of the repeated call text in each line', async () => {
+      mockGetEmbedding.mockResolvedValueOnce(fakeEmbedding(7));
+      await tracker.addEntry('bash', { command: 'pnpm test --filter hint' });
+
+      mockGetEmbedding.mockResolvedValueOnce(fakeEmbedding(7));
+      await tracker.addEntry('bash', { command: 'pnpm test --filter hint' });
+
+      const report = tracker.getDuplicationReport();
+      expect(report).toContain('repeated: bash: command="pnpm test --filter hint"');
     });
   });
 

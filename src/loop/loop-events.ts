@@ -168,6 +168,8 @@ export interface HintRoundPayload {
   /** LLM attempts spent (0 when the gate never opened). */
   attempts: number;
   focusOn: string;
+  /** Chars in the analysis user prompt (0 when the gate never opened). Lets a trace see the hint round's context size actually shrink. */
+  promptChars: number;
   /** Present only on `aborted`: which of the three stops fired. */
   abortCause?: HintAbortCause;
 }
