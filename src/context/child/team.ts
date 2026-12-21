@@ -72,7 +72,7 @@ export class ChildTeam implements TeamModule {
   /**
    * FORBIDDEN: the wait interval is closed by the parent that opened it.
    */
-  endWaitInterval(): never {
+  endWaitInterval(_token?: number): never {
     throw new Error('FORBIDDEN: endWaitInterval not available to child');
   }
 

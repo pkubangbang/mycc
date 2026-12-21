@@ -42,6 +42,12 @@ export const tmAwaitTool: ToolDefinition = {
     // "defaults to the teammate's ETA" means exactly that: an EXPLICIT timeout
     // wins, and only an omitted one defers to the declared budget.
     const explicitTimeout = typeof args.timeout === 'number' ? args.timeout : undefined;
+    // Identity of THIS wait's ledger interval. Hoisted above the `try` so the
+    // `finally` can close exactly the interval this call opened: `escAware`
+    // races the tool against ESC without cancelling it, so an aborted wait
+    // keeps running in the background — its late finalisation must not close a
+    // newer wait's interval, and the token is what makes that impossible.
+    let waitToken: number | undefined;
 
     try {
       if (name) {
@@ -65,7 +71,7 @@ export const tmAwaitTool: ToolDefinition = {
       // the history of the interval; only the parent, which receives every
       // completion as it arrives, can. So the parent keeps a ledger and this
       // scope projects it.
-      ctx.team.beginWaitLedger(name);
+      waitToken = ctx.team.beginWaitLedger(name);
       const reason = await waitInSlices(ctx, name, explicitTimeout);
       // INV-5: a timeout must be diagnosable. "Timeout waiting for teammates"
       // alone leaves the lead unable to tell a slow teammate from a silent one
@@ -98,7 +104,7 @@ export const tmAwaitTool: ToolDefinition = {
       // the wait itself (the `finally` below is the backstop): it stops
       // accepting new events (a phase that ends after this call belongs to no
       // wait) while keeping what it already recorded.
-      ctx.team.endWaitInterval();
+      ctx.team.endWaitInterval(waitToken);
       const terminal = terminalReceipt(ctx, phaseEnds);
       if (reason === 'timeout') return reasonToMessage(reason) + teammateEvidence(ctx, name) + terminal;
       return reasonToMessage(reason) + terminal;
@@ -109,8 +115,11 @@ export const tmAwaitTool: ToolDefinition = {
     } finally {
       // The success path already closed the interval; this covers a THROW,
       // which would otherwise leave it OPEN and let later terminal events be
-      // recorded into a wait that has already returned.
-      ctx.team.endWaitInterval();
+      // recorded into a wait that has already returned. The token makes a
+      // re-close harmless and, more importantly, keeps an ABORTED wait (ESC
+      // races the tool without cancelling it) from closing the interval a
+      // later wait has since opened.
+      ctx.team.endWaitInterval(waitToken);
     }
   }
 };

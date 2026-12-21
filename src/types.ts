@@ -1290,12 +1290,14 @@ export interface TeamModule {
    * the ledger to `name` when the wait is NAMED, and OPEN the recording
    * interval.
    */
-  beginWaitLedger(name?: string): void;
+  beginWaitLedger(name?: string): number;
   /**
    * Close the recording interval once the receipt is built. Recorded entries
-   * are preserved until the next `beginWaitLedger`.
+   * are preserved until the next `beginWaitLedger`. A token belonging to a wait
+   * that no longer owns the ledger is ignored — an aborted wait keeps running
+   * in the background and must not close the interval a later wait opened.
    */
-  endWaitInterval(): void;
+  endWaitInterval(token?: number): void;
   /**
    * The teammates that ENDED a phase since the current wait began, each with
    * the outcome observed then. Non-consuming: the entries survive until the

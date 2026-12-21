@@ -97,7 +97,20 @@ export class TeamManager implements TeamModule {
   /** `name` a NAMED wait is scoped to; undefined = whole team. */
   private namedWaitTarget: string | undefined;
   /**
-   * TRUE only while a wait is OBSERVING phase ends.
+   * Identity of the wait currently owning the ledger, and whether it still
+   * observes phase ends.
+   *
+   * An ABORTED wait does not stop running: `escAware` races the tool against
+   * ESC without cancelling it, so a wait that already returned keeps polling in
+   * the background until its own timeout. Without a token that zombie's
+   * `endWaitInterval()` would close the interval a LATER wait had opened, and
+   * every outcome the new wait should have captured would be dropped. Each
+   * begin mints a token; `end` accepts only its own.
+   */
+  private waitIntervalOwner: number | undefined;
+  private waitTokenSeq = 0;
+  /**
+   * TRUE only while the owning wait is OBSERVING phase ends.
    *
    * The ledger answers "how did the phases this wait watched end", so an event
    * that arrives after the receipt was built belongs to no wait and must not be
@@ -108,12 +121,25 @@ export class TeamManager implements TeamModule {
    */
   private waitRecording = false;
   /**
-   * How many consecutive mail wakes were held back because a terminal IPC was
-   * still in flight. The deferral is bounded to ONE tick: the count is the
-   * bound, so a killed worker whose `terminal_idle` never lands cannot spin the
-   * wait forever.
+   * How many consecutive mail wakes were held back because a terminal report
+   * was still in flight. The deferral is bounded to ONE tick PER WAIT: the
+   * count is that bound, and it is reset when a wait begins, so a killed worker
+   * whose report never lands cannot spin the wait forever while a later wait
+   * still gets the protection.
    */
   private mailWakeDeferred = 0;
+  /**
+   * Teammates that have STARTED their terminal sequence — the mailbox report
+   * and/or the `terminal_idle` IPC may be on the wire — but whose outcome the
+   * parent has not recorded yet.
+   *
+   * The worker writes the report to the mailbox before the parent can learn of
+   * it, so a mailbox wake can arrive with the ledger still empty. No status
+   * field can stand in for this: the worker's `idle` status is announced LAST,
+   * after the very IPC this has to wait for. Only the parent, which receives
+   * that IPC, can tell the two apart.
+   */
+  private terminalReportsInFlight = new Set<string>();
   /**
    * Children whose termination THIS side asked for (tm_remove / dismissTeam /
    * the spawn rollback). The `exit` handler reads it to tell an intentional
@@ -374,6 +400,8 @@ Answer: ${answer}
         // invalidates it too — otherwise the receipt keeps reporting an outcome
         // that is no longer the teammate's current one.
         this.forgetPhaseEndOnNewPhase(sender);
+        // Nothing of the old phase's ending is pending any more.
+        this.terminalReportsInFlight.delete(sender);
       }
       MemoryStore.updateTeammateStatus(sender, status);
       // awaitTeammates polls this.statuses on each 1s tick, so a status
@@ -438,6 +466,9 @@ Answer: ${answer}
         );
         return;
       }
+      // A well-formed terminal outcome is on the wire: from now until it is
+      // recorded, a mailbox wake may be running ahead of it.
+      this.terminalReportsInFlight.add(sender);
       MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
       this.recordPhaseEndDuringWait(sender, reason, delivery);
       this.statuses.set(sender, 'idle');
@@ -727,20 +758,28 @@ Answer: ${answer}
    * Begin a fresh wait: drop the previous wait's phase ends, narrow the ledger
    * to one teammate when the wait is NAMED, and OPEN the recording interval.
    *
-   * Called from BOTH the tool and `awaitTeammates`, so either entry point
-   * starts from a clean ledger. `endWaitInterval` closes it once the receipt
-   * has been built.
+   * Returns the token identifying THIS interval — pass it to
+   * `endWaitInterval`. Called from BOTH the tool and `awaitTeammates`, so
+   * either entry point starts from a clean ledger.
    */
-  beginWaitLedger(name?: string): void {
+  beginWaitLedger(name?: string): number {
     this.waitPhaseEnds.clear();
     this.namedWaitTarget = name;
     this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
+    this.mailWakeDeferred = 0;
+    this.waitTokenSeq += 1;
+    this.waitIntervalOwner = this.waitTokenSeq;
     this.waitRecording = true;
+    return this.waitIntervalOwner;
   }
 
   /**
-   * Close the recording interval — the wait has returned and its receipt is
-   * built.
+   * Close the recording interval identified by `token` — that wait has returned
+   * and its receipt is built.
+   *
+   * A token from a wait that no longer owns the ledger is IGNORED: an aborted
+   * wait keeps running after the tool returned and would otherwise close the
+   * interval a later wait had opened.
    *
    * Entries are PRESERVED: reading is non-consuming, and `beginWaitLedger` is
    * what clears them. What stops here is only the ACCEPTANCE of new events —
@@ -748,7 +787,8 @@ Answer: ${answer}
    * it in would make `listTeammates` overlay an out-of-interval outcome onto a
    * live row.
    */
-  endWaitInterval(): void {
+  endWaitInterval(token?: number): void {
+    if (token !== undefined && token !== this.waitIntervalOwner) return;
     this.waitRecording = false;
   }
 
@@ -786,9 +826,20 @@ Answer: ${answer}
    * ordinary work: an unrelated mail must NOT cost a tick, so it must not
    * defer. `holding` is the worker parked on a question — nothing to expect.
    */
+  /**
+   * TRUE when a teammate's terminal report may be in flight but not yet
+   * recorded.
+   *
+   * The worker's terminal path writes the report to the mailbox FIRST and sends
+   * `terminal_idle` over async IPC LAST, so a mailbox wake is visible strictly
+   * before the ledger can be. Only the parent can see that IPC land, which is
+   * why the mark is set when the terminal sequence's FIRST message arrives and
+   * cleared when the outcome is recorded — no status field can serve as a proxy
+   * for it (the worker announces `idle` after the very IPC this waits for).
+   */
   private terminalInFlight(rows: TeammateRow[]): boolean {
     if (!this.waitRecording) return false;
-    return rows.some((t) => t.status === 'idle' && !this.waitPhaseEnds.has(t.name));
+    return rows.some((t) => this.terminalReportsInFlight.has(t.name));
   }
 
   /**
