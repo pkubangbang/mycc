@@ -1,2 +1,4 @@
 states/
 *.TTrace_*
+.mycc-tlc*/
+

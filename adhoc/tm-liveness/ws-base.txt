@@ -1,0 +1,12 @@
+CHANNEL = "wal"
+LOSS = "none"
+SEQ = "on"
+DEATH_MODE = "replay-visible"
+REPLAY_TRIGGER = "poll-and-wake"
+FILE_ID = "dedicated"
+TORN = "off"
+ID_MODE = "name+inc"
+READERS = "single"
+MaxLen = 3
+MaxStep = 5
+
