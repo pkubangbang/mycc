@@ -34,6 +34,12 @@ interface TrackedEntry {
 export class RequestEmbeddingTracker {
   private buffer: TrackedEntry[] = [];
   private readonly MAX_SIZE = 20;
+  /** Max pair lines emitted by getDuplicationReport() (env-overridable). */
+  private static readonly MAX_REPORT_LINES = (() => {
+    const val = process.env.HINT_DUPLICATION_REPORT_LINES;
+    const parsed = val ? parseInt(val, 10) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
+  })();
   // TODO: make MAX_TEXT_LENGTH configurable via env var
   private readonly MAX_TEXT_LENGTH = 1000;
   /** Max chars per individual arg value before truncation */
@@ -139,36 +145,40 @@ export class RequestEmbeddingTracker {
 
   /**
    * Get a human-readable duplication report for the hint round.
-   * Lists pairs with similarity above 0.7.
+   *
+   * Pairs the LATEST entry against every earlier one — the same comparison
+   * getMaxSimilarity() feeds the confusion index, so the report can no longer
+   * be empty when the triggering call is the duplicated one. Hits (sim >= 0.7)
+   * are sorted by similarity descending and capped at MAX_REPORT_LINES so the
+   * hint prompt stays bounded even when the whole buffer is mutually
+   * similar; each line carries a snippet of the duplicated call's text so
+   * the analyzer sees WHAT repeated, not just call numbers.
    * Returns empty string if no significant duplication found.
    */
   getDuplicationReport(): string {
     if (this.buffer.length < 2) return '';
 
-    const lines: string[] = ['Semantic Duplication Analysis:'];
-    let found = false;
-
-    // Only report pairs involving the last 5 entries to keep the report
-    // focused on recent/active duplication rather than stale historical pairs.
-    const recentStart = Math.max(0, this.buffer.length - 5);
-
-    for (let i = 1; i < this.buffer.length; i++) {
-      const latest = this.buffer[i];
-      for (let j = 0; j < i; j++) {
-        // Skip pairs where neither entry is in the recent window
-        if (i < recentStart && j < recentStart) continue;
-
-        const sim = this.cosineSimilarity(latest.embedding, this.buffer[j].embedding);
-        if (sim >= 0.7) {
-          found = true;
-          lines.push(
-            `  - Call #${i + 1} ("${latest.tool}") similar to Call #${j + 1} ("${this.buffer[j].tool}"): similarity=${sim.toFixed(3)}`
-          );
-        }
-      }
+    const latest = this.buffer[this.buffer.length - 1];
+    const hits: Array<{ index: number; sim: number }> = [];
+    for (let j = 0; j < this.buffer.length - 1; j++) {
+      const sim = this.cosineSimilarity(latest.embedding, this.buffer[j].embedding);
+      if (sim >= 0.7) hits.push({ index: j, sim });
     }
+    if (hits.length === 0) return '';
 
-    if (!found) return '';
+    hits.sort((a, b) => b.sim - a.sim);
+    const shown = hits.slice(0, RequestEmbeddingTracker.MAX_REPORT_LINES);
+    const omitted = hits.length - shown.length;
+
+    const lines: string[] = ['Semantic Duplication Analysis:'];
+    for (const h of shown) {
+      const earlier = this.buffer[h.index];
+      const snippet = earlier.text.length > 80 ? `${earlier.text.slice(0, 80)}...` : earlier.text;
+      lines.push(
+        `  - Call #${this.buffer.length} ("${latest.tool}") similar to Call #${h.index + 1} ("${earlier.tool}"): similarity=${h.sim.toFixed(3)} | repeated: ${snippet}`
+      );
+    }
+    if (omitted > 0) lines.push(`  - ... and ${omitted} more similar pairs omitted`);
     lines.push('');
     return lines.join('\n');
   }
