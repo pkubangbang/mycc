@@ -1,15 +1,15 @@
 # TLA+ 复核：`tm_await` 等待账本（WaitLedger）
 
 对象：`adhoc/tm-liveness/WaitLedger.tla`（独立 MODULE，自带 cfg）。
-目标代码（工作区未提交）：`src/context/parent/team.ts:75/:77/:84/:109/:734-753/:764-774/:799-801/:813-815/:674-678` + `src/tools/tm_await.ts:67-94`。
-TLC 2 (2026.12.16)，Java 21；全部实跑，0 timeout。
+目标代码（工作区未提交）：`src/context/parent/team.ts:75/:77/:84/:109/:371-377/:734-753/:764-774/:789-792/:799-801/:813-815/:940-948` + `src/tools/tm_await.ts:67-112`。
+TLC 2 (2026.12.16)，Java 21；24 个 cfg 全部实跑，0 timeout。
 
 ## 1. 抽象边界（明确声明）
 
 **没有时间。「等待区间」= `Reset`（`beginWaitLedger`）之后、`EndInterval`（`endWaitInterval`）之前。**
 由变量 `inWait` 承担；`EndInterval` 只关闭**接受**，不丢弃已记录条目（这正是 C7）。
 
-**六个动作**：
+**十个动作**：
 
 | 动作 | 代码对应 |
 |---|---|
@@ -25,7 +25,7 @@ TLC 2 (2026.12.16)，Java 21；全部实跑，0 timeout。
 | `Wake` | 用**同一份账本快照**同时构造 `timeout` 回执（`aux.tRec`）与 `all done` 回执（`aux.aRec`）；`RECEIPT_MODE=exclusive` 时 `tRec={}` |
 
 **不建模，且是故意的**：邮件队列、IPC 时序、投递延迟与重试、`awaitTeammates` 轮询切片、首拍即 `all done`、等待自身 timeout。
-**mail 让位（`terminalInFlight` + `mailWakeDeferred <= 1`，`:940-948`）不建模**——它是**两个通道的可见性顺序**（同步 mailbox 文件 vs 异步 IPC），本模块没有通道。该 deferral 有界一次 tick，且**不改变账本语义**：无论让位与否，回执都只是"等待返回时账本里有什么"的投影，而 C1–C7 约束的正是这个投影。
+**mail 让位（`terminalInFlight` + `mailWakeDeferred <= 1`，`:940-948`）只建模其判定谓词**——两个通道的可见性顺序（同步 mailbox 文件 vs 异步 IPC）不在本模块，见 §5.3。模型里 `Deferral` 读的正是 `terminalInFlight` 那一个布尔条件，不引入通道变量；该 deferral 有界一次 tick，且**不改变账本语义**：无论让位与否，回执都只是"等待返回时账本里有什么"的投影，而 C1–C7 约束的正是这个投影。
 
 **声明的建模简化**：`waitRoster`（`beginWaitLedger` 时取的名册快照，`:737/:769`）只以 `InScope` 的形式出现；等待开始后才 spawn 的队友天然不在 scope 内，未单独建模。
 
