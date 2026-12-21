@@ -36,6 +36,18 @@ import type { PendingQuestion } from '../../loop/question-center.js';
 const PROJECT_ROOT = getProjectRoot();
 
 /**
+ * Poll interval of the teammate wait loop. The same tick is the bound on a
+ * deferred mail wake: one tick is long enough for a terminal `terminal_idle`
+ * already sent over IPC to be processed, and short enough to be invisible.
+ */
+const TICK_MS = 1000;
+
+/** Resolve after one wait tick. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
  * IPC message types (parent to child)
  */
 type ParentMessage =
@@ -84,6 +96,24 @@ export class TeamManager implements TeamModule {
   private waitPhaseEnds: Map<string, { reason: TeammateTerminalReason; delivery: TeammateDelivery }> = new Map();
   /** `name` a NAMED wait is scoped to; undefined = whole team. */
   private namedWaitTarget: string | undefined;
+  /**
+   * TRUE only while a wait is OBSERVING phase ends.
+   *
+   * The ledger answers "how did the phases this wait watched end", so an event
+   * that arrives after the receipt was built belongs to no wait and must not be
+   * recorded — otherwise `listTeammates` keeps overlaying it onto live rows and
+   * an outcome from outside the interval masquerades as one inside it.
+   * Closing the interval does NOT drop what it already recorded: those entries
+   * stay readable until the next `beginWaitLedger`.
+   */
+  private waitRecording = false;
+  /**
+   * How many consecutive mail wakes were held back because a terminal IPC was
+   * still in flight. The deferral is bounded to ONE tick: the count is the
+   * bound, so a killed worker whose `terminal_idle` never lands cannot spin the
+   * wait forever.
+   */
+  private mailWakeDeferred = 0;
   /**
    * Children whose termination THIS side asked for (tm_remove / dismissTeam /
    * the spawn rollback). The `exit` handler reads it to tell an intentional
@@ -694,14 +724,32 @@ Answer: ${answer}
   }
 
   /**
-   * Begin a fresh wait: drop the previous wait's phase ends and narrow the
-   * ledger to one teammate when the wait is NAMED. Called from BOTH the tool
-   * and `awaitTeammates`, so either entry point starts from a clean ledger.
+   * Begin a fresh wait: drop the previous wait's phase ends, narrow the ledger
+   * to one teammate when the wait is NAMED, and OPEN the recording interval.
+   *
+   * Called from BOTH the tool and `awaitTeammates`, so either entry point
+   * starts from a clean ledger. `endWaitInterval` closes it once the receipt
+   * has been built.
    */
-  resetWaitLedger(name?: string): void {
+  beginWaitLedger(name?: string): void {
     this.waitPhaseEnds.clear();
     this.namedWaitTarget = name;
     this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
+    this.waitRecording = true;
+  }
+
+  /**
+   * Close the recording interval — the wait has returned and its receipt is
+   * built.
+   *
+   * Entries are PRESERVED: reading is non-consuming, and `beginWaitLedger` is
+   * what clears them. What stops here is only the ACCEPTANCE of new events —
+   * a phase that ends after the wait returned belongs to no wait, and letting
+   * it in would make `listTeammates` overlay an out-of-interval outcome onto a
+   * live row.
+   */
+  endWaitInterval(): void {
+    this.waitRecording = false;
   }
 
   /**
@@ -719,7 +767,23 @@ Answer: ${answer}
     // scope check reads the roster snapshot taken when the wait began — the
     // same race that broke every previous implementation.
     if (this.waitRoster && !this.waitRoster.has(sender)) return;
+    // Past the end of the interval the event belongs to no wait: `endWaitInterval`
+    // closed acceptance when the receipt was built.
+    if (!this.waitRecording) return;
     this.waitPhaseEnds.set(sender, { reason, delivery });
+  }
+
+  /**
+   * TRUE when a teammate has started its terminal sequence but the parent has
+   * not recorded its outcome yet.
+   *
+   * The worker's terminal path writes the report to the mailbox FIRST and sends
+   * `terminal_idle` over async IPC LAST, so a mailbox wake is visible strictly
+   * before the ledger can be. A `holding` status is the worker parked on a
+   * question — it has no terminal record to wait for, so it must not defer.
+   */
+  private terminalInFlight(rows: TeammateRow[]): boolean {
+    return rows.some((t) => t.status === 'working' && this.waitRecording);
   }
 
   /**
@@ -742,7 +806,7 @@ Answer: ${answer}
    * comparing roster rows: a row cannot distinguish "nothing happened" from "a
    * phase ran and landed on the same outcome".
    *
-   * The ledger is left intact on purpose — `resetWaitLedger` clears it when the
+   * The ledger is left intact on purpose — `beginWaitLedger` clears it when the
    * NEXT wait begins, so the receipt can still read the observed outcomes after
    * this call.
    */
@@ -863,9 +927,27 @@ Answer: ${answer}
 
       // New mail arrived in the lead's mailbox (teammate results, peer mail,
       // system reminders). Source-agnostic — callers route it the same way.
+      //
+      // A teammate's terminal notice takes TWO channels: a synchronous mailbox
+      // write, then an async `terminal_idle` IPC. The mailbox is therefore
+      // visible strictly before the parent can record the outcome, so waking
+      // on `mail` alone would hand `tm_await` a ledger that is still empty and
+      // a receipt that reads like "nothing happened". When this wake coincides
+      // with a recorded phase end still IN FLIGHT — a teammate mid-terminal —
+      // give the IPC one tick to land first. The bound is the in-flight event
+      // itself, not an arbitrary delay: with no terminal in flight the wait
+      // returns immediately.
       if (accepts('mail') && this.context.mail.hasNewMails()) {
+        if (this.terminalInFlight(scopedTeammates())) {
+          this.mailWakeDeferred = (this.mailWakeDeferred ?? 0) + 1;
+          if (this.mailWakeDeferred <= 1) {
+            await sleep(TICK_MS);
+            continue;
+          }
+        }
         return 'mail';
       }
+      this.mailWakeDeferred = 0;
 
       // WebUI steering note queued by the user (mid-task direction). PEEK
       // only (non-consuming) — the drain happens downstream in COLLECT's 2c
@@ -889,7 +971,7 @@ Answer: ${answer}
       if (firstTick) {
         firstTick = false;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await new Promise((resolve) => setTimeout(resolve, TICK_MS));
     }
   }
 

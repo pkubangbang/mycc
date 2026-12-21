@@ -152,6 +152,57 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     expect(receipt).not.toContain('Terminal outcomes:');
   });
 
+  it('does not record a phase that ends after the wait returned', async () => {
+    // The ledger describes the interval a wait OBSERVED. `endWaitInterval`
+    // closes acceptance when the receipt is built, so a phase ending later
+    // belongs to no wait — otherwise `listTeammates` would keep overlaying an
+    // out-of-interval outcome onto a live row.
+    MemoryStore.createTeammate('late', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    handle('late', { type: 'status', status: 'working' });
+
+    ctx.team.beginWaitLedger();
+    ctx.team.endWaitInterval();
+    handle('late', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' });
+
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([]);
+    // The recorded interval is not re-opened by reading it either.
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([]);
+  });
+
+  it('defers a mail wake while a terminal report is still in flight', async () => {
+    // The worker writes the mailbox FIRST and sends `terminal_idle` over async
+    // IPC LAST, so a mail wake is visible before the ledger can be filled.
+    // The wait must give the IPC one tick before treating the mail as the
+    // outcome, and it must do so a BOUNDED number of times.
+    MemoryStore.createTeammate('mailer', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    let mail = false;
+    const mailState = ctx.mail as unknown as { hasNewMails: () => boolean };
+    mailState.hasNewMails = () => mail;
+    handle('mailer', { type: 'status', status: 'working' });
+
+    ctx.team.beginWaitLedger();
+    const wait = ctx.team.awaitTeammates({ timeoutMs: 4000 });
+    // Terminal sequence: mailbox first …
+    mail = true;
+    // … IPC one tick later, exactly as the worker sends it.
+    setTimeout(() => {
+      handle('mailer', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' });
+    }, 200);
+
+    const reason = await wait;
+    // Either wake is a correct end: once the deferred IPC lands the wait
+    // resolves on `all done`, and while the teammate is still working it
+    // resolves on `mail`. What must NEVER happen is `mail` returning with an
+    // empty ledger — that is the race the deferral closes.
+    expect(['mail', 'all done']).toContain(reason);
+    // The deferral let the IPC land, so the ledger is NOT empty.
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([
+      { name: 'mailer', reason: 'completed', delivery: 'delivered' }
+    ]);
+  });
+
   it('two consecutive reads of the ledger see the same entries', async () => {
     // Reading must not consume: the receipt is built AFTER the wait, and a
     // clear-on-read would drop the outcome the moment the first reader asked.
@@ -159,7 +210,7 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     const { ctx, handle } = makeContext();
     handle('keeper', { type: 'status', status: 'working' });
 
-    ctx.team.resetWaitLedger();
+    ctx.team.beginWaitLedger();
     handle('keeper', { type: 'terminal_idle', reason: 'gave_up', delivery: 'failed' });
 
     expect(ctx.team.getWaitPhaseEnds()).toEqual([
@@ -170,7 +221,7 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     ]);
 
     // …and the NEXT wait starts from a clean ledger.
-    ctx.team.resetWaitLedger();
+    ctx.team.beginWaitLedger();
     expect(ctx.team.getWaitPhaseEnds()).toEqual([]);
   });
 });

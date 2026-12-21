@@ -1286,14 +1286,20 @@ export interface TeamModule {
   getTeammate(name: string): Teammate | undefined;
   listTeammates(): TeammateRow[];
   /**
-   * Begin a fresh wait: drop the previous wait's recorded phase ends and, for a
-   * NAMED wait, narrow the ledger to that teammate.
+   * Begin a fresh wait: drop the previous wait's recorded phase ends, narrow
+   * the ledger to `name` when the wait is NAMED, and OPEN the recording
+   * interval.
    */
-  resetWaitLedger(name?: string): void;
+  beginWaitLedger(name?: string): void;
+  /**
+   * Close the recording interval once the receipt is built. Recorded entries
+   * are preserved until the next `beginWaitLedger`.
+   */
+  endWaitInterval(): void;
   /**
    * The teammates that ENDED a phase since the current wait began, each with
    * the outcome observed then. Non-consuming: the entries survive until the
-   * next `resetWaitLedger`.
+   * next `beginWaitLedger`.
    */
   getWaitPhaseEnds(): WaitPhaseEnd[];
   /**

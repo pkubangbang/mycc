@@ -64,7 +64,7 @@ export const tmAwaitTool: ToolDefinition = {
       // the history of the interval; only the parent, which receives every
       // completion as it arrives, can. So the parent keeps a ledger and this
       // scope projects it.
-      ctx.team.resetWaitLedger(name);
+      ctx.team.beginWaitLedger(name);
       const reason = await waitInSlices(ctx, name, explicitTimeout);
       // INV-5: a timeout must be diagnosable. "Timeout waiting for teammates"
       // alone leaves the lead unable to tell a slow teammate from a silent one
@@ -87,6 +87,10 @@ export const tmAwaitTool: ToolDefinition = {
       // the one that wins the race. Dropping the outcome there would lose the
       // very receipt the caller waited for.
       const phaseEnds = ctx.team.getWaitPhaseEnds();
+      // The interval closes HERE, after the ledger has been projected: it stops
+      // accepting new events (a phase that ends after this call belongs to no
+      // wait) while keeping what it already recorded.
+      ctx.team.endWaitInterval();
       const receipt = reason === 'timeout' ? teammateEvidence(ctx, name) : terminalReceipt(ctx, phaseEnds);
       return reasonToMessage(reason) + receipt;
     } catch (error: unknown) {

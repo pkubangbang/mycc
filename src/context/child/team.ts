@@ -65,8 +65,15 @@ export class ChildTeam implements TeamModule {
    * FORBIDDEN: the wait ledger belongs to the parent process — a child has no
    * roster to record phase ends against.
    */
-  resetWaitLedger(): never {
-    throw new Error('FORBIDDEN: resetWaitLedger not available to child');
+  beginWaitLedger(): never {
+    throw new Error('FORBIDDEN: beginWaitLedger not available to child');
+  }
+
+  /**
+   * FORBIDDEN: the wait interval is closed by the parent that opened it.
+   */
+  endWaitInterval(): never {
+    throw new Error('FORBIDDEN: endWaitInterval not available to child');
   }
 
   /**

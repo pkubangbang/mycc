@@ -1,103 +1,114 @@
 # TLA+ 复核：`tm_await` 等待账本（WaitLedger）
 
 对象：`adhoc/tm-liveness/WaitLedger.tla`（独立 MODULE，自带 cfg）。
-目标代码（工作区未提交）：`src/context/parent/team.ts:75/:77/:688-691/:702-709/:721-723/:674-678` + `src/tools/tm_await.ts:67-90`。
+目标代码（工作区未提交）：`src/context/parent/team.ts:75/:77/:84/:109/:734-753/:764-774/:799-801/:813-815/:674-678` + `src/tools/tm_await.ts:67-94`。
 TLC 2 (2026.12.16)，Java 21；全部实跑，0 timeout。
 
 ## 1. 抽象边界（明确声明）
 
-**没有时间。「等待区间」= `Reset` 之后、下一次 `Reset` 之前发生的动作序列。**
-由变量 `inWait` 承担：`Reset(s)` 置 TRUE 并清账本、缩 scope、取 `preWait` 快照；下一次 `Reset` 才清掉上一轮的条目。
+**没有时间。「等待区间」= `Reset`（`beginWaitLedger`）之后、`EndInterval`（`endWaitInterval`）之前。**
+由变量 `inWait` 承担；`EndInterval` 只关闭**接受**，不丢弃已记录条目（这正是 C7）。
 
-**动作集**（就这四个，加一个 `BeginPhase` 支撑）：
+**六个动作**：
 
-| 动作 | 含义 |
+| 动作 | 代码对应 |
 |---|---|
-| `Reset(s)` | 等待开始：清账本、`scope := s`、`preWait := store` |
-| `PhaseEndInInterval(n, r)` | `inWait` 时的阶段结束：写行 + 账本记录**当刻观测** |
-| `PhaseEndOutsideInterval(n, r)` | 非 `inWait` 时的阶段结束：只写行，账本不动 |
-| `Read` | `getWaitPhaseEnds()` 连续调用两次，**中间无别的动作** |
-| `BeginPhase(n)` | 阶段开始，`working` 清 reason/delivery（`:318-320`）——存在只是为了让反例是真实的圆圈 |
+| `Reset(s)` | `beginWaitLedger`：清账本、`scope := s`、`preWait := store`、开区间（`:734-739`） |
+| `EndInterval` | `endWaitInterval`：`inWait := FALSE`；`CLOSE_MODE="drain"` 时清空（`:751-753`） |
+| `PhaseEndInInterval(n,r)` | 区间内的阶段结束：写行 + 账本记当刻观测 |
+| `PhaseEndOutsideInterval(n,r)` | 区间结束后才结束的阶段：**必须不入账本**（C6） |
+| `Read` | `getWaitPhaseEnds()` 连续两次，中间无动作 |
+| `BeginPhase(n)` | `working` 清 reason/delivery，并 `forgetPhaseEndOnNewPhase`（`:371-377`） |
 
-**不建模，且是故意的**：邮件队列、IPC 时序（`terminal_reason`/`terminal_idle` 与 status flip 的先后）、投递延迟与重试、`awaitTeammates` 的轮询切片、首拍即 `all done`、等待自身的 timeout。这些是**原语的边界**，不是账本的性质。`status` 只在「行比较依赖它」的范围内建模。
+**不建模，且是故意的**：邮件队列、IPC 时序、投递延迟与重试、`awaitTeammates` 轮询切片、首拍即 `all done`、等待自身 timeout。
+**mail 让位（`terminalInFlight` + `mailWakeDeferred <= 1`，`:940-948`）不建模**——它是**两个通道的可见性顺序**（同步 mailbox 文件 vs 异步 IPC），本模块没有通道。该 deferral 有界一次 tick，且**不改变账本语义**：无论让位与否，回执都只是"等待返回时账本里有什么"的投影，而 C1–C7 约束的正是这个投影。
 
-一个**声明的建模决定**：`PhaseEndOutsideInterval` 不动账本。而代码里 `recordPhaseEndDuringWait` 是无条件调用的（`:371/:399`），真正限定区间的是 `resetWaitLedger` 的作用。所以这条动作建模的是**要求**而非代码当前的守卫——报告里如实标注，不给实现背书。
+**声明的建模简化**：`waitRoster`（`beginWaitLedger` 时取的名册快照，`:737/:769`）只以 `InScope` 的形式出现；等待开始后才 spawn 的队友天然不在 scope 内，未单独建模。
 
-## 2. 四条 claim 的模式矩阵（实测）
+## 2. 七条 claim × 常量矩阵（实测，每格一份 cfg）
 
-`a` = 行动者，`b` = 旁观者；`MaxEpoch = 5`；`DETECT_MODE ∈ {ledger, state-diff, row-terminal}`、`READ_MODE ∈ {snapshot, take}`。
+默认取值：`DETECT_MODE=ledger`、`READ_MODE=snapshot`、`INTERVAL_GUARD=on`、`CLOSE_MODE=keep`、`FORGET_MODE=forget`、`MaxEpoch=5`、`Names={a,b}`。
 
-| cfg | DETECT | READ | claim | exit | states/distinct | 结论 |
-|---|---|---|---|---|---|---|
-| `wait-ledger` | ledger | snapshot | 四条同时 | 0 | 1871/627 | **全 HOLDS** |
-| `wait-c1-ledger` | ledger | snapshot | C1 | 0 | 1871/627 | **HOLDS** |
-| `wait-c1-take` | ledger | take | C1 | 12 | 307/149 | **REFUTED** |
-| `wait-c2-ledger` | ledger | snapshot | C2 | 0 | 1871/627 | **HOLDS** |
-| `wait-c2-statediff` | state-diff | snapshot | C2 | 12 | 130/74 | **REFUTED** |
-| `wait-c2-rowterminal` | row-terminal | snapshot | C2 | 12 | 320/174 | REFUTED |
-| `wait-c3-ledger` | ledger | snapshot | C3 | 0 | 1871/627 | **HOLDS** |
-| `wait-c3-statediff` | state-diff | snapshot | C3 | 12 | 2/2 | REFUTED |
-| `wait-c3-rowterminal` | row-terminal | snapshot | C3 | 12 | 初始状态即违反 | REFUTED |
-| `wait-c4-ledger` | ledger | snapshot | C4 | 0 | 1871/627 | **HOLDS** |
-| `wait-c4-take` | ledger | take | C4 | 12 | 307/149 | **REFUTED** |
-| `wait-c4-statediff-take` | state-diff | take | C4 | 0 | 2121/772 | HOLDS（见注） |
-| `wait-c5-ledger` | ledger | snapshot | C5（清单外） | 12 | 302/148 | REFUTED（见 §4） |
+| claim | 默认取值 | 反例变体 | 变体结论 |
+|---|---|---|---|
+| **C1** `PhaseEndRecordedDuringWait` | **HOLDS** 5112/2120 | `READ_MODE=take` | **REFUTED** 458/261 |
+| **C2** `IdenticalOutcomeStillReported` | **HOLDS** 5112/2120 | `DETECT_MODE=state-diff` | **REFUTED** 171/119 |
+| **C3** `BystanderExcluded` | **HOLDS** 5112/2120 | `state-diff` / `row-terminal` | **REFUTED** 2/2 · **初始状态即违反** |
+| **C4** `ReadDoesNotConsume` | **HOLDS** 5112/2120 | `READ_MODE=take` | **REFUTED** 458/261 |
+| **C5** `LedgerEntryBelongsToTheInterval` | **HOLDS** 5112/2120 | `FORGET_MODE=keep` | **REFUTED** 452/259 |
+| **C6** `PhaseEndAfterCloseIsNotRecorded` | **HOLDS** 5112/2120 | `INTERVAL_GUARD=off`（3cb82aab） | **REFUTED** 13/13 |
+| **C7** `ReadAfterCloseStillSeesRecorded` | **HOLDS** 5112/2120 | `CLOSE_MODE=drain` | **REFUTED** 2106/992 |
 
-注：`state-diff` + `take` 下 C4 仍 HOLDS，因为这个投影**从不读账本**。消费式读只伤害消费式来源——这条本身就是证据的一部分。
+四断言同跑的 `wait-ledger.cfg` 现在是**七断言**同跑：`Model checking completed. No error has been found. 5112 states generated, 2120 distinct states found, depth 6`。
+
+两处**诚实的非对称**：
+- `wait-c2-rowterminal` 对 C2 **HOLDS**（6876/3002）。这不是证据反了：`row-terminal` 把"任何带 reason 的行"都报进回执，所以"行 == 快照 ⇒ 在回执里"自然成立；它的缺陷由 **C3** 捕获（初始状态即把旁观者报成参与）。两条投影各自死在自己的 claim 上，这正是"一条 claim 一个 cfg"的目的。
+- `wait-c4-statediff-take` 对 C4 **HOLDS**（5868/2570）：`state-diff` 投影从不读账本，所以消费式读伤不到它。
 
 ## 3. 反例状态（实际 TLC 输出）
 
-**C2 在 `state-diff` 下——正是判决 P1 的圆圈 `idle(completed) → working → idle(completed)`：**
-
+**C6 / `INTERVAL_GUARD=off` —— 区间外的事件进了账本：**
 ```
 State 1: <Initial predicate>
-  store  = [a |-> [status|->"idle", reason|->"completed", delivery|->"delivered"], b |-> 同]
-  preWait = 同 store
-State 2: <Reset("a")>            scope="a", inWait=TRUE, preWait 仍 = store
-State 3: <BeginPhase("a")>       store[a] = [status|->"working", reason|->"none", ...]
+State 2: <BeginPhase("a")>              store[a] = [working, none, none]
+State 3: <PhaseEndOutsideInterval("a","completed")>
+  inWait   = FALSE            ← 没有任何等待在进行
+  ends     = [a |-> 0, b |-> 0]
+  lReason  = [a |-> "completed", b |-> "none"]   ← 账本却收了
+Error: Invariant PhaseEndAfterCloseIsNotRecorded is violated.
+```
+这是"没有区间"的最短形状（BFS 在 3 步命中）。请求中的 `Reset → EndInterval → PhaseEnd` 形状同样违反：`EndInterval` 之后 `inWait=FALSE`，而 `Accepts` 在 `guard=off` 下恒真，记录照收。两条迹都指向同一行——`parent/team.ts:772` 的 `if (!this.waitRecording) return;`。
+
+**C7 / `CLOSE_MODE=drain` —— 闭合把已观测的事实一起扔了：**
+```
+State 2: <BeginPhase("a")>
+State 3: <Reset("a")>                   scope="a", inWait=TRUE
+State 4: <PhaseEndInInterval("a","completed")>   lReason[a]="completed", ends[a]=1
+State 5: <EndInterval>                  closedAt=4, inWait=FALSE
+State 6: <Read>                         readAt=5 > closedAt=4
+  lReason = [a |-> "none", b |-> "none"]     ← drain 清掉了
+  read1   = {}                                ← 闭合后的读什么也看不到
+Error: Invariant ReadAfterCloseStillSeesRecorded is violated.
+```
+
+**C2 / `state-diff` —— 判决 P1 的圆圈：**
+```
+State 2: <Reset("a")>   preWait = store = 两队友 [idle, completed, delivered]
+State 3: <BeginPhase("a")>              store[a] = [working, none, none]
 State 4: <PhaseEndInInterval("a","completed")>
-  store[a] = [status|->"idle", reason|->"completed", delivery|->"delivered"]   ← 与 State 1 完全相同
-  lReason = [a |-> "completed", b |-> "none"]                                  ← 账本记住了
+  store[a] = [idle, completed, delivered]   ← 与 State 1 逐字段相同
+  lReason  = [a |-> "completed", ...]        ← 只有账本记得
 Error: Invariant IdenticalOutcomeStillReported is violated.
 ```
-即：`ends[a] = 1`、`store[a] = preWait[a]`、`Receipt(state-diff) = {}`。行完全复原，只有账本知道期间发生过阶段。**这就是「账本模型必要」的证据。**
 
-**C1 / C4 在 `take` 下：**
-```
-State 1..4: BeginPhase → Reset("a") → PhaseEndInInterval("a","completed")
-State 5: <Read>
-  read1 = {"a"}      ← 第一次读到了
-  read2 = {}         ← 第二次空了
-  lReason = [a |-> "none", b |-> "none"]   ← 读把账本清了，而 ends[a] 仍是 1
-Error: Invariant ReadDoesNotConsume is violated.      (C4)
-Error: Invariant PhaseEndRecordedDuringWait is violated. (C1，同一条迹)
-```
+**C1/C4 / `take`：** `State 5 <Read>` → `read1 = {"a"}`、`read2 = {}`、`lReason[a] = "none"`，而 `ends[a]` 仍为 1。
 
-**C3 在 `row-terminal` 下：初始状态即违反**——旁观者 `b` 在等待开始前就带 `reason = "completed"`，投影把它当成本次参与。在 `state-diff` 下则是 `BeginPhase("a")` 一步就让 `store ≠ preWait`，把「刚开始干活」读成「完成了」。
+## 4. C1/C2 的表述在本轮被收紧（重要）
 
-## 4. 清单外发现（C5，已实跑，不是猜测）
+加上 `FORGET_MODE="forget"`（`forgetPhaseEndOnNewPhase`，`:376/:799`，即 C5 的修法）之后，C1/C2 的原表述**在默认取值下就会 REFUTED**：一个队友结束时被记录，随后开始**新阶段**，条目被作废——此时"结束过就该在账本里"不再成立，而这恰恰是**期望行为**。
 
-`LedgerEntryBelongsToTheInterval`：账本条目会**活过它自己描述的那个阶段**，于是回执可能把「已经重新开始干活」的队友报成该阶段的结果。
+因此两条 claim 各加了一个限定 `store[n].status /= "working"`，即把它们真正的主张写出来：
 
-```
-State 1..4: BeginPhase → Reset("a") → PhaseEndInInterval("a","completed")
-State 5: <BeginPhase("a")>
-  store[a] = [status|->"working", reason|->"none", delivery|->"none"]
-  lReason  = [a |-> "completed", b |-> "none"]   ← 条目仍在
-Error: Invariant LedgerEntryBelongsToTheInterval is violated.
-```
+- C1：区间内结束、且**没有被后续阶段取代**的队友，账本必有其 name 与当刻 reason/delivery。
+- C2：同上条件下，即使行与快照完全相同，也必须在回执里。
 
-这不是四条 claim 的失败，而是账本**「条目保留到下一次 reset」这一特性本身的另一面**：同一个性质让读成为非消费式（C4），也让条目能描述一个不再当前的阶段。`tm_await` 的通常情形（没人 working 时等待即返回）不会触发它；但 `waitInSlices` 的切片之间若有队友完成一个阶段又进入下一阶段，回执会这么报。建议在 receipt 里带上「该阶段结束的时刻是否早于该队友最近一次 `working`」，或让 `recordPhaseEndDuringWait` 在 `working` 时清掉该 name 的条目。**未在四条 claim 内，故单列。**
+这是本轮唯一一处**断言表述变更**，不是放宽到空真：C5 仍然独立地约束"条目不得描述不再当前的阶段"，两条 claim 合起来才是完整语义。
 
-## 5. 诚实标注
+## 5. 建模决定（本轮更新）
 
-- **模型不变式**：C1/C3/C4 在 `ledger`+`snapshot` 下成立，是规格写法 + 账本语义的直接结果，不是对实现运行时的保证。
-- **被证明必要的设计选择**：C2 在 `state-diff` 下 REFUTED，是「必须用账本而非行比较」的形式化证据。
-- **未覆盖**：账本与邮件的**一致性**（邮件投递失败但账本记 delivered）不在本模块，那属于 `TeammateLiveness.tla` 的 `TerminalReportDelivered`（故意 REFUTED）。
-- **`PhaseEndOutsideInterval` 不动账本是建模要求**，代码里 `recordPhaseEndDuringWait` 无 `inWait` 守卫；如果将来有代码路径在没有等待时调用它，账本会收进区间外的条目，本模型不会报警。
-- C5 是对**产品行为**的发现，不改代码也不主张它是回归；它只是账本特性的必然推论。
+1. **`PhaseEndOutsideInterval` 现在对齐代码的守卫**。上一版声明"建模的是要求而非守卫"；本轮代码加了 `if (!this.waitRecording) return;`（`:772`），所以现在的守卫就是代码的守卫。`INTERVAL_GUARD="off"` 精确复现 3cb82aab（删掉那一行），C6 在该取值下 REFUTED —— 这就是"守卫不是摆设"的证据。
+2. **`EndInterval` 的 `keep`/`drain`**：`keep` 对应 `endWaitInterval` 只置 `waitRecording=false`（`:751-753`）。`drain` 是诱人的"随手清理"，它同时会破坏 C1、C4、C7（因为 `listTeammates` 仍要 overlay 账本，第二次读仍要工作）。
+3. **mail 让位不进模型**（理由见 §1）。若一定要建模，需要引入第二条通道与可见性顺序变量，状态空间与"能忠实陈述什么"都不划算——我判断**不加**。
+4. **`Read` 是单步**：两次 `getWaitPhaseEnds()` 之间不许有其他动作，否则"连续调用"这个前提就不成立。
 
-## 6. 复现
+## 6. 诚实标注
+
+- **C1–C7 在默认取值下 HOLDS 是规格写法 + 账本语义的直接结果**，不是运行时保证。它们的价值在**反例变体**：每一条都能被某个具体的历史实现（`take` / `state-diff` / `row-terminal` / `keep` / `guard=off` / `drain`）驳倒，这才是"证明账本必要"的形式化证据。
+- **未覆盖**：账本与邮件的一致性（投递失败但账本记 `delivered`）不在本模块，属 `TeammateLiveness.tla` 的 `TerminalReportDelivered`（故意 REFUTED）。
+- **未覆盖**：mail/IPC 可见性顺序（见 §1）；`waitRoster` 与 spawn 时序（简化为 `InScope`）。
+- **C5 是上一轮的清单外发现**，本轮代码已修（`forgetPhaseEndOnNewPhase`），模型加了 `FORGET_MODE` 让它保持可反驳。
+
+## 7. 复现
 
 ```
 java -XX:+UseParallelGC -cp D:/dev/mycc/.mycc/temp/tla/tla2tools.jar tlc2.TLC -cleanup `
@@ -105,4 +116,5 @@ java -XX:+UseParallelGC -cp D:/dev/mycc/.mycc/temp/tla/tla2tools.jar tlc2.TLC -c
      D:/dev/mycc/adhoc/tm-liveness/WaitLedger.tla
 ```
 
-cfg 一览：`wait-ledger.cfg`（四断言同时）、`wait-c{1..5}-*.cfg`（每条 claim 单跑，避免互相遮蔽）。
+cfg：`wait-ledger.cfg`（七断言同跑）+ `wait-c{1..7}-*.cfg`（每条 claim 单跑，避免互相遮蔽）。
+`retired/` 内是上一代「多断言叠加」的组合 cfg，后缀 `.retired`，TLC 不会匹配。
