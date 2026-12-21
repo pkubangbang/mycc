@@ -114,10 +114,11 @@ AuxType ==
     deferred : BOOLEAN,     \* a mail wake was deferred
     dOutcome : BOOLEAN,     \* SNAPSHOT, at the deferral decision, of "an outcome really is in flight"
     tRec     : SUBSET Names,  \* terminal entries in the `timeout` receipt
-    aRec     : SUBSET Names ] \* terminal entries in the `all done` receipt
+    aRec     : SUBSET Names,  \* terminal entries in the `all done` receipt
+    rRec     : SUBSET Names ] \* terminal projection built by the RETURNING wait itself
 
 InitAux == [returned |-> FALSE, deferred |-> FALSE, dOutcome |-> FALSE,
-            tRec |-> {}, aRec |-> {}]
+            tRec |-> {}, aRec |-> {}, rRec |-> {}]
 
 TypeOK ==
   /\ store \in [Names -> RowValues]
@@ -138,6 +139,7 @@ TypeOK ==
   /\ aux.dOutcome \in BOOLEAN
   /\ aux.tRec \in SUBSET Names
   /\ aux.aRec \in SUBSET Names
+  /\ aux.rRec \in SUBSET Names
 
 (***************************************************************************)
 (* Acceptance: does `recordPhaseEndDuringWait` ADMIT this event?            *)
@@ -241,11 +243,17 @@ EndInterval ==
 ReturnWait ==
   /\ epoch < MaxEpoch
   /\ inWait
-  /\ read1' = Receipt
   /\ CloseLedger
   /\ epoch' = epoch + 1
-  /\ aux' = [aux EXCEPT !.returned = TRUE]
-  /\ UNCHANGED <<store, preWait, scope, ends, read2, readAt>>
+  /\ aux' = [aux EXCEPT !.returned = TRUE, !.rRec = Receipt]
+  /\ UNCHANGED <<store, preWait, scope, ends, read1, read2, readAt>>
+(***************************************************************************)
+(* `ReturnWait` must NOT write `read1`: C4 (ReadDoesNotConsume) compares the  *)
+(* two reads of `getWaitPhaseEnds()` and knows nothing about a returning wait. *)
+(* Measured before this fix: the default cfg refuted C4 at depth 5 purely      *)
+(* because `ReturnWait` wrote `read1` while leaving `read2` stale. The         *)
+(* returned projection lives in `aux.rRec` instead.                           *)
+(***************************************************************************)
 
 (***************************************************************************)
 (* WaitAborts — `waitInSlices` THROWS (tm_await.ts:104-112). No projection, *)
