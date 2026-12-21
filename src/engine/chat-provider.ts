@@ -8,10 +8,23 @@
 import { getApiProvider } from '../config.js';
 import * as ollamaMod from './ollama.js';
 import * as deepseekMod from './deepseek.js';
+import * as unslothMod from './unsloth.js';
 import type { Message, Tool } from '../types.js';
 import type { RetryConfig } from './chat-helpers.js';
 
-const active = getApiProvider() === 'deepseek' ? deepseekMod : ollamaMod;
+/**
+ * The active provider module. Both provider modules are statically imported —
+ * no top-level await — and the selection is a lookup, not a chain of name
+ * comparisons: an entry added to the registry needs one line here, nothing
+ * anywhere else.
+ */
+const PROVIDER_MODULES = {
+  ollama: ollamaMod,
+  deepseek: deepseekMod,
+  unsloth: unslothMod
+} as const;
+
+const active = PROVIDER_MODULES[getApiProvider()];
 
 // Chat (switchable — active provider)
 export const MODEL = active.MODEL;
