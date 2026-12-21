@@ -9,17 +9,24 @@ import type {
   TeamModule,
   Teammate,
   TeammateStatus,
+  TeammateTerminalReason,
+  TeammateDelivery,
+  TeammateRow,
   TeammateWaitReason,
   AgentContext,
   IpcHandlerRegistration,
   SendResponseCallback,
-  AskResult
+  AskResult,
+  Mail,
+  MailModule
 } from '../../types.js';
 import chalk from 'chalk';
 import { getSessionDir } from '../../config.js';
 import { getProjectRoot, spawnTsx } from '../../utils/tsx-run.js';
 import * as MemoryStore from '../memory-store.js';
+import { RingStateLog, isStateWalRecord, type StateWalRecord } from '../shared/state-wal.js';
 import { MailBox } from '../shared/mail.js';
+import { terminalReportSenders } from './terminal-mail.js';
 import { IpcRegistry } from '../ipc-registry.js';
 import { readSession, writeSession, getSessionId } from '../../session/index.js';
 import { agentIO } from '../../loop/agent-io.js';
@@ -31,6 +38,31 @@ import type { PendingQuestion } from '../../loop/question-center.js';
 
 // Project root for resolving paths
 const PROJECT_ROOT = getProjectRoot();
+
+/**
+ * Poll interval of the teammate wait loop. The same tick is the bound on a
+ * deferred mail wake: one tick is long enough for a terminal `terminal_idle`
+ * already sent over IPC to be processed, and short enough to be invisible.
+ */
+const TICK_MS = 1000;
+
+/**
+ * How many ticks a wait may spend reconciling a terminal mailbox wake before it
+ * answers anyway.
+ *
+ * A terminal notice travels two channels (mailbox append, then `terminal_idle`
+ * over IPC) that are not a transaction, so a mailbox wake can be observed
+ * before the announcement is even handled. The tick IS the bound: enough for a
+ * message already on the wire to be processed, short enough to stay invisible.
+ * Exceeding it means the outcome is not coming — a worker killed mid-sequence —
+ * and the receipt must then speak, missing outcome and all, rather than hang.
+ */
+const TERMINAL_RECONCILE_TICKS = 2;
+
+/** Resolve after one wait tick. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * IPC message types (parent to child)
@@ -58,6 +90,241 @@ export class TeamManager implements TeamModule {
   private context: AgentContext;
   private processes: Map<string, ChildProcess> = new Map();
   private statuses: Map<string, TeammateStatus> = new Map();
+  /**
+   * Names on the roster as of the moment the CURRENT wait began.
+   *
+   * The ledger's scope check uses THIS, not `statuses`: a teammate spawned or
+   * reset just before `tm_await` may have no status entry yet, and its phase
+   * end would then be dropped — the same `tm_create → tm_await` race that broke
+   * the previous implementations.
+   */
+  private waitRoster: Set<string> | undefined;
+  /**
+   * Teammates whose phase ENDED since the current wait began, with the outcome
+   * and delivery AS OBSERVED at that moment.
+   *
+   * A returned row cannot reconstruct the wait's interval: `idle` + `completed`
+   * coming out of a wait is indistinguishable from the same pair going into it,
+   * and a later phase overwrites the store row (the reason is cleared on
+   * `working`, then possibly rewritten identically). The parent receives every
+   * completion as it arrives, so it records the event here and
+   * `getWaitPhaseEnds` hands that record to the receipt.
+   */
+  private waitPhaseEnds: Map<string, { reason: TeammateTerminalReason; delivery: TeammateDelivery }> = new Map();
+  /** `name` a NAMED wait is scoped to; undefined = whole team. */
+  private namedWaitTarget: string | undefined;
+  /**
+   * Identity of the wait currently owning the ledger, and whether it still
+   * observes phase ends.
+   *
+   * An ABORTED wait does not stop running: `escAware` races the tool against
+   * ESC without cancelling it, so a wait that already returned keeps polling in
+   * the background until its own timeout. Without a token that zombie's
+   * `endWaitInterval()` would close the interval a LATER wait had opened, and
+   * every outcome the new wait should have captured would be dropped. Each
+   * begin mints a token; `end` accepts only its own.
+   */
+  private waitIntervalOwner: number | undefined;
+  /**
+   * Non-zero for the FIRST interval this process opened; 0 means "no wait has
+   * ever begun here" (the roster's initial empty state).
+   */
+  private waitTokenSeq = 0;
+  /**
+   * TRUE only while the owning wait is OBSERVING phase ends.
+   *
+   * The ledger answers "how did the phases this wait watched end", so an event
+   * that arrives after the receipt was built belongs to no wait and must not be
+   * recorded — otherwise `listTeammates` keeps overlaying it onto live rows and
+   * an outcome from outside the interval masquerades as one inside it.
+   * Closing the interval does NOT drop what it already recorded: those entries
+   * stay readable until the next `beginWaitLedger`.
+   */
+  private waitRecording = false;
+  /**
+   * One ring per teammate, mirroring the child's own ring.
+   *
+   * This is where the WAL of `adhoc/tm-liveness/REPORT-wal-sync.md` lives: the
+   * log is in memory on BOTH sides (a ring of the last N changes, not a file —
+   * the teammate's state is internal to it and needs to survive only as long as
+   * the sync does), while the ordering guarantees the proof establishes are
+   * unchanged. The parent applies what it receives BY SEQ, which is what lets a
+   * duplicated or reordered arrival be harmless and a lost notification be a
+   * latency problem rather than a lost state.
+   */
+  private stateLogs: Map<string, RingStateLog> = new Map();
+  /**
+   * Teammates whose ring said the parent's cursor fell BELOW its floor.
+   *
+   * A ring that overwrote records the parent never saw cannot answer "what
+   * happened in between" — the history is gone. Recording the fact here is what
+   * keeps the wait receipt from saying "nothing" about a suffix that was never
+   * delivered (RingSync `lost`, contract C5).
+   */
+  private stateLostHistory: Set<string> = new Set();
+  /**
+   * Monotone id for outbound replay requests.
+   *
+   * A request/response carries its own id so an answer that arrives after the
+   * wait returned can be DROPPED instead of being applied to a later interval.
+   */
+  private replayReqSeq = 0;
+  /** In-flight replay requests, by id, with the teammate they were about. */
+  private pendingReplays: Map<number, string> = new Map();
+  /**
+   * Replay id of the LAST request issued for a teammate, and what it has since
+   * answered.
+   *
+   * A replay request is a QUESTION ("what do you hold after my cursor?"), so
+   * its answer is only meaningful for the interval that asked. The wait loop
+   * needs the answer for ONE purpose the notifications cannot serve: to learn
+   * that a teammate's ring still has records for it, which arrives as an
+   * ordered batch rather than as a message the parent happened to receive.
+   */
+  private lastReplayId: Map<string, number> = new Map();
+
+  /**
+   * Ask one teammate to replay its state ring from THIS side's cursor.
+   *
+   * This is the replay channel the proof requires (RingSync `Poll`): the parent
+   * does not wait for a notification to learn that records exist, it asks. A
+   * lost wake therefore costs at most one poll interval of latency and never
+   * the state itself.
+   *
+   * A teammate that has exited, or whose IPC is gone, is skipped without
+   * throwing: there is nothing to replay from, and `tm_await` must not wait on
+   * a process that will never answer.
+   */
+  private requestStateReplay(name: string): void {
+    const child = this.processes.get(name);
+    if (!child || !child.connected || typeof child.send !== 'function') return;
+    // A new request SUPERSEDES the previous one for this teammate: only the
+    // freshest question has an answer worth applying, and dropping the old id
+    // here keeps a late answer from being attributed to this poll.
+    const previous = this.lastReplayId.get(name);
+    if (previous !== undefined) this.pendingReplays.delete(previous);
+    const cursor = this.stateLogFor(name).lastSeq;
+    const reqId = ++this.replayReqSeq;
+    this.lastReplayId.set(name, reqId);
+    try {
+      child.send({ type: 'state_replay_request', reqId, cursor });
+      this.pendingReplays.set(reqId, name);
+    } catch {
+      // A send failure is the same as a lost wake: the next poll retries.
+      this.pendingReplays.delete(reqId);
+    }
+  }
+
+  /**
+   * Ask every live teammate that still holds records this side never admitted.
+   *
+   * This is the wait loop's POLL, and it is what keeps a lost wake from being
+   * waited out: the parent does not learn "there is nothing more" from silence
+   * on a channel it does not control. A teammate whose ring answers with an
+   * empty, non-lost suffix is genuinely caught up, so its silence about an
+   * outcome is evidence rather than an assumption — and the next tick asks
+   * again, because the answer is a sample, not a subscription.
+   *
+   * A `lost` answer is honoured for the same reason from the other side: the
+   * history it names is gone, so the receipt must carry "unobserved" instead of
+   * "nothing".
+   */
+  private pollStateReplays(names: readonly string[]): void {
+    for (const name of names) {
+      // One outstanding question per teammate per tick: the previous answer is
+      // stale the moment the ring advances, and re-asking every tick would let
+      // a slow child accumulate requests that are all superseded on arrival.
+      const outstanding = this.lastReplayId.get(name);
+      if (outstanding !== undefined && this.pendingReplays.has(outstanding)) continue;
+      this.requestStateReplay(name);
+    }
+  }
+
+  /**
+   * Apply a replay answer.
+   *
+   * `lost` is honoured BEFORE the records: an answer whose cursor fell below
+   * the child's floor means the parent has permanently missed entries, and that
+   * fact must survive into the receipt instead of being inferred from an empty
+   * suffix (`RingSync` `lossIsRecorded`).
+   */
+  private applyReplayAnswer(name: string, data: unknown): void {
+    if (typeof data !== 'object' || data === null) return;
+    const payload = data as { records?: unknown; lost?: unknown };
+    if (Array.isArray(payload.records)) {
+      const records = payload.records.filter(isStateWalRecord).sort((a, b) => a.seq - b.seq);
+      // The replay is also a NOTIFICATION that records exist: a suffix the
+      // parent had never heard about ends the terminal-report window the same
+      // way the live message would have — which is why the admission itself is
+      // shared instead of re-implemented here.
+      for (const record of records) {
+        if (this.admitRecord(name, record).length === 0) break;
+      }
+    }
+    if (payload.lost === true) this.stateLostHistory.add(name);
+  }
+
+  /**
+   * Fold newly admitted records into the parent's picture of a teammate.
+   *
+   * A replay is the same evidence as a live notification — the records came out
+   * of the child's own ring — so a terminal outcome that arrived only through
+   * replay must end the "report still in flight" window exactly as the live
+   * `terminal_idle` would. Otherwise a mailbox wake that beat the IPC would keep
+   * deferring on a report the replay has already delivered.
+   *
+   * A `working` record reopens a phase, so it invalidates the outcome (the
+   * projection in `applyIncomingState` already did that) and nothing of the old
+   * phase may stay pending.
+   */
+  private noteStateAdvance(name: string, accepted: readonly StateWalRecord[]): void {
+    const reopened = accepted.some((record) => record.kind === 'status' && record.status === 'working');
+    if (reopened) {
+      this.terminalReportsInFlight.delete(name);
+      return;
+    }
+    if (accepted.some((record) => record.kind === 'terminal')) this.terminalReportsInFlight.delete(name);
+  }
+  /**
+   * How many mailbox wakes were held back during the CURRENT wait because a
+   * terminal report had not been recorded yet. The bound is
+   * {@link TERMINAL_RECONCILE_TICKS}: a bounded number of ticks per wait,
+   * reset when a wait begins, so a killed worker whose outcome never lands
+   * cannot spin the wait forever while a later wait still gets the
+   * protection.
+   */
+  private mailWakeDeferred = 0;
+  /**
+   * Teammates that have STARTED their terminal sequence — the mailbox report
+   * and/or the `terminal_idle` IPC may be on the wire — but whose outcome the
+   * parent has not recorded yet.
+   *
+   * The worker writes the report to the mailbox before the parent can learn of
+   * it, so a mailbox wake can arrive with the ledger still empty. No status
+   * field can stand in for this: the worker's `idle` status is announced LAST,
+   * after the very IPC this has to wait for. Only the parent, which receives
+   * that IPC, can tell the two apart.
+   */
+  private terminalReportsInFlight = new Set<string>();
+
+  /**
+   * The lead's unread mail, PEEKED without consuming it.
+   *
+   * The wait loop must be able to recognize a terminal report sitting in the
+   * mailbox (see `terminalInFlight`), and it must survive a mailbox stub that
+   * implements only the cheap size check — the wait itself never consumes mail,
+   * COLLECT owns that. Any failure therefore reads as "no mail", which is the
+   * behaviour the wake path had before reconciliation existed.
+   */
+  private peekMails(): Mail[] {
+    const mail = this.context.mail as Partial<MailModule>;
+    if (typeof mail.listMails !== 'function') return [];
+    try {
+      return mail.listMails();
+    } catch {
+      return [];
+    }
+  }
   /**
    * Children whose termination THIS side asked for (tm_remove / dismissTeam /
    * the spawn rollback). The `exit` handler reads it to tell an intentional
@@ -222,9 +489,27 @@ Answer: ${answer}
       const status: TeammateStatus = crashed ? 'failed' : 'shutdown';
       this.statuses.set(name, status);
       MemoryStore.updateTeammateStatus(name, status);
+      // A crash is not a finished phase, so the reason the LAST phase left on
+      // the row is no longer true: it says "completed" for a process that died
+      // inside the next one. Clearing it here keeps the wait receipt's row
+      // fallback from reviving a stale outcome — the crash itself is recorded
+      // below as a phase end.
+      if (crashed) MemoryStore.updateTeammateTerminalReason(name, undefined);
+      // A crash is a PHASE END the wait must see. Without this the row says
+      // `failed` while the ledger stays empty, so a wait woken by the failure
+      // returns a receipt with NO terminal section at all — the lead reads
+      // "a teammate crashed" and no outcome, which is the same blind spot as a
+      // silently dropped end.
+      if (crashed) this.recordPhaseEndDuringWait(name, 'gave_up', 'failed');
       this.processes.delete(name);
       // A queued question from a dead child can never be answered.
       this.dropPendingQuestionsFrom((s) => s === name, `teammate ${name} exited`);
+      // The child's ring can no longer advance, so no replay answer can ever be
+      // meaningful — and its incarnation is over. Releasing the per-name replay
+      // state HERE (not only in `removeTeammate`) keeps a name that is removed
+      // after its process died from starting the next incarnation on the old
+      // one's history.
+      this.forgetReplayState(name);
       // Route the exit notice into the teammate's own drawer (not the main
       // chat log) by using the @name/tool label convention. The `exit` tool
       // tag doubles as a sentinel: the WebUI treats a teammate whose LAST
@@ -298,18 +583,226 @@ Answer: ${answer}
   }
 
   /**
+   * Release EVERYTHING this side remembers about one name.
+   *
+   * A name can be reused (`tm_remove` then `tm_create`), and the per-name state
+   * is the OLD incarnation's history: its ring, its "history was overwritten"
+   * marker, its outstanding replay question and the pending answer that question
+   * may never get. Keeping any of them lets the new incarnation start with the
+   * old one's facts as its own — `FreshIncarnationHasNoInheritedOutcome` in
+   * `adhoc/tm-liveness/REPORT-tm-wal-sync-MASTER.md`. A late answer to the dead
+   * incarnation's question must find neither a pending id (so it is dropped by
+   * the request-id check) nor a ring to be admitted into.
+   */
+  private forgetReplayState(name: string): void {
+    this.stateLogs.delete(name);
+    this.stateLostHistory.delete(name);
+    const outstanding = this.lastReplayId.get(name);
+    if (outstanding !== undefined) this.pendingReplays.delete(outstanding);
+    this.lastReplayId.delete(name);
+    // Any OTHER pending id still pointing at this name is stale too: it can no
+    // longer be answered, and leaving it would keep the poll from re-asking.
+    for (const [reqId, target] of this.pendingReplays) {
+      if (target === name) this.pendingReplays.delete(reqId);
+    }
+    this.terminalReportsInFlight.delete(name);
+  }
+
+  /**
+   * The ring this side keeps for one teammate.
+   *
+   * Created on first use and dropped when the name is removed, because the ring
+   * is the child's OWN state history: a reused name starts a new incarnation
+   * with an empty log, never inheriting the previous one's outcome.
+   */
+  private stateLogFor(name: string): RingStateLog {
+    let log = this.stateLogs.get(name);
+    if (!log) {
+      log = new RingStateLog();
+      this.stateLogs.set(name, log);
+    }
+    return log;
+  }
+
+  /**
+   * Admit one record into this side's ring and project what was accepted —
+   * the SINGLE admission path for both channels.
+   *
+   * A live message and a replay answer carry the same records; duplicating the
+   * admit+project sequence between them let the two drift (a fix applied to one
+   * silently missed the other). Everything that follows admission — the ring
+   * advancing, the projection, closing the terminal window — hangs off this one
+   * place, so "what the ring holds" and "what the parent believes" cannot
+   * diverge no matter how the record arrived.
+   *
+   * @returns the accepted records (empty when the ring refused them).
+   */
+  private admitRecord(name: string, record: StateWalRecord): StateWalRecord[] {
+    const log = this.stateLogFor(name);
+    const accepted = log.acceptBatch([record]);
+    if (accepted.length === 0) return [];
+    for (const admitted of accepted) this.applyIncomingState(name, admitted);
+    this.noteStateAdvance(name, accepted);
+    return accepted;
+  }
+
+  /**
+   * Project one just-accepted state record onto this side's picture.
+   *
+   * The record — not the message payload — is the source: both carry the same
+   * fields, but the record is the one that got a `seq`, so projecting from it
+   * means "what the ring holds" and "what the parent believes" cannot diverge.
+   */
+  private applyIncomingState(name: string, record: StateWalRecord): void {
+    if (record.kind === 'terminal') {
+      MemoryStore.updateTeammateTerminalReason(name, record.reason, record.delivery);
+      this.recordPhaseEndDuringWait(name, record.reason!, record.delivery!);
+      this.statuses.set(name, 'idle');
+      MemoryStore.updateTeammateStatus(name, 'idle');
+      return;
+    }
+
+    const status = record.status!;
+    // `working` begins a fresh phase, so the PREVIOUS phase's outcome is no
+    // longer this teammate's state. Clearing it here keeps the ring and the
+    // projection in step: the record sequence says "a new phase started", and
+    // the projection must not keep answering with the old phase's ending.
+    if (status === 'working') {
+      MemoryStore.updateTeammateTerminalReason(name, undefined);
+      this.forgetPhaseEndOnNewPhase(name);
+      this.terminalReportsInFlight.delete(name);
+    }
+    this.statuses.set(name, status);
+    MemoryStore.updateTeammateStatus(name, status);
+  }
+
+  /**
    * Handle IPC message from child process
    */
   private async handleChildMessage(sender: string, msg: IpcMessage): Promise<void> {
+    // A `state` record carried by a status/terminal message is admitted to this
+    // side's ring first, and its presence decides whether the payload is new.
+    // The ring is what makes the sync orderable: a duplicated or reordered
+    // message is refused BY SEQ, so a projection can never be moved backwards
+    // by a stale arrival.
+    const incoming = msg.state;
+    // The worker's terminal sequence OPENS here, before it writes the mailbox.
+    // That announcement is the only evidence the parent can have before the
+    // outcome arrives: the mailbox write and the `terminal_idle` IPC travel
+    // different channels, so a mailbox wake is visible strictly before the
+    // outcome can be recorded. Inferring it from an already-arrived terminal
+    // would be too late by exactly the window this protects.
+    if (msg.type === 'terminal_begin') {
+      this.terminalReportsInFlight.add(sender);
+      return;
+    }
+    if (isStateWalRecord(incoming)) {
+      this.admitRecord(sender, incoming);
+      // The record IS the state change: everything below would project the
+      // same payload a second time. Idempotent today, but the projection is
+      // the ring's job now, so the direct writes stop here.
+      if (msg.type === 'status' || msg.type === 'terminal_reason' || msg.type === 'terminal_idle') return;
+    }
     const reqId = typeof msg.reqId === 'number' ? msg.reqId : undefined;
+
+    // A replay ANSWER closes the request the poll loop opened. An answer whose
+    // request id is no longer pending belongs to an interval that has already
+    // returned, so it is dropped rather than applied to a newer one.
+    if (msg.type === 'state_replay_result' && reqId !== undefined) {
+      const target = this.pendingReplays.get(reqId);
+      this.pendingReplays.delete(reqId);
+      if (target === undefined) return;
+      this.applyReplayAnswer(target, msg.data);
+      return;
+    }
 
     // === Notifications (no response expected) ===
     if (msg.type === 'status') {
       const status = msg.status as TeammateStatus;
       this.statuses.set(sender, status);
+      // A new working phase INVALIDATES the previous phase's outcome. The
+      // reason describes how ONE phase ended, so carrying it into the next
+      // phase would let a crash be reported as the earlier `completed`. The
+      // clear lives here (and not in the worker) because this record is the
+      // parent's: `working` is exactly the moment a fresh phase begins.
+      if (status === 'working') {
+        MemoryStore.updateTeammateTerminalReason(sender, undefined);
+        // The ledger entry describes the phase that just ENDED, so a new phase
+        // invalidates it too — otherwise the receipt keeps reporting an outcome
+        // that is no longer the teammate's current one.
+        this.forgetPhaseEndOnNewPhase(sender);
+        // Nothing of the old phase's ending is pending any more.
+        this.terminalReportsInFlight.delete(sender);
+      }
       MemoryStore.updateTeammateStatus(sender, status);
       // awaitTeammates polls this.statuses on each 1s tick, so a status
       // change is picked up on the next poll — no subscriber plumbing.
+      return;
+    }
+
+    if (msg.type === 'terminal_reason') {
+      // The worker reports WHY its phase ended; the parent owns the record.
+      // A child's local write cannot reach it (separate process, independent
+      // module-level Map), so this message is the only channel. The status is
+      // deliberately NOT touched here — the worker's own status flip follows,
+      // and a reason without it (a crash mid-transition) must still leave the
+      // row readable as "idle with a known outcome".
+      //
+      // `delivery` is stored ALONGSIDE the reason, never folded into it: the
+      // lead must be able to tell "the phase completed" from "its report
+      // reached me", and a phase whose report was lost is not a deliverable.
+      const reason = msg.reason as TeammateTerminalReason;
+      if (reason !== 'completed' && reason !== 'blocked' && reason !== 'gave_up') {
+        this.context.core.brief(
+          'warn',
+          `@${sender}/terminal_reason`,
+          `ignored unknown terminal reason '${String(reason)}'`
+        );
+        return;
+      }
+      const delivery = msg.delivery as TeammateDelivery;
+      if (delivery !== 'delivered' && delivery !== 'failed') {
+        this.context.core.brief(
+          'warn',
+          `@${sender}/terminal_reason`,
+          `ignored unknown delivery outcome '${String(delivery)}'`
+        );
+        return;
+      }
+      MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
+      this.recordPhaseEndDuringWait(sender, reason, delivery);
+      this.statuses.set(sender, 'idle');
+      MemoryStore.updateTeammateStatus(sender, 'idle');
+      return;
+    }
+
+    if (msg.type === 'terminal_idle') {
+      //
+      // The worker awaits the acknowledgement this handler does not need to
+      // send explicitly — `process.send`'s own callback confirms the write.
+      // Recording both here (rather than waiting for a separate `status` flip)
+      // is what makes the record survive: the worker is usually KILLED right
+      // after entering idle, and a reason recorded only when some later status
+      // message arrives would lose the race against the exit.
+      const reason = msg.reason as TeammateTerminalReason;
+      const delivery = msg.delivery as TeammateDelivery;
+      const knownReason = reason === 'completed' || reason === 'blocked' || reason === 'gave_up';
+      const knownDelivery = delivery === 'delivered' || delivery === 'failed';
+      if (!knownReason || !knownDelivery) {
+        this.context.core.brief(
+          'warn',
+          `@${sender}/terminal_idle`,
+          `ignored unknown terminal outcome '${String(reason)}'/'${String(delivery)}'`
+        );
+        return;
+      }
+      // A well-formed terminal outcome is on the wire: from now until it is
+      // recorded, a mailbox wake may be running ahead of it.
+      this.terminalReportsInFlight.add(sender);
+      MemoryStore.updateTeammateTerminalReason(sender, reason, delivery);
+      this.recordPhaseEndDuringWait(sender, reason, delivery);
+      this.statuses.set(sender, 'idle');
+      MemoryStore.updateTeammateStatus(sender, 'idle');
       return;
     }
 
@@ -549,6 +1042,8 @@ Answer: ${answer}
       name: stored.name,
       role: stored.role,
       status: (this.statuses.get(name) || stored.status) as TeammateStatus,
+      terminalReason: stored.terminalReason,
+      terminalDelivery: stored.terminalDelivery,
       process: this.processes.get(name),
       prompt: stored.prompt,
       createdAt: stored.createdAt
@@ -558,13 +1053,251 @@ Answer: ${answer}
   /**
    * List all teammates
    */
-  listTeammates(): { name: string; role: string; status: TeammateStatus }[] {
+  listTeammates(): TeammateRow[] {
     const stored = MemoryStore.listTeammates();
-    return stored.map((t) => ({
-      name: t.name,
-      role: t.role,
-      status: (this.statuses.get(t.name) || t.status) as TeammateStatus
-    }));
+    return stored.map((t) => {
+      const row: TeammateRow = {
+        name: t.name,
+        role: t.role,
+        status: (this.statuses.get(t.name) || t.status) as TeammateStatus
+      };
+      // WHY the phase ended, when the worker said so. Absent while working and
+      // on a crash/clean exit, where `status` is already the whole story.
+      // A row that carries it is a FINISHED phase whose outcome is known;
+      // `status: 'idle'` alone is a teammate resting between phases and must
+      // not be read as completion.
+      //
+      // `terminalDelivery` MUST travel with it: the receipt answers "did the
+      // report reach me", and a row that drops this field makes every finished
+      // phase read as "delivery unrecorded" no matter what the worker reported.
+      //
+      // When THIS wait already recorded the phase that ended, the recorded
+      // outcome wins: the store row has since been overwritten by a later
+      // phase (cleared on `working`, or rewritten with an identical reason), so
+      // the live row can no longer describe what the wait observed.
+      const recorded = this.waitPhaseEnds.get(t.name);
+      const reason = recorded?.reason ?? t.terminalReason;
+      const delivery = recorded?.delivery ?? t.terminalDelivery;
+      if (reason) row.terminalReason = reason;
+      if (delivery) row.terminalDelivery = delivery;
+      return row;
+    });
+  }
+
+  /**
+   * Begin a fresh wait: drop the previous wait's phase ends, narrow the ledger
+   * to one teammate when the wait is NAMED, and OPEN the recording interval.
+   *
+   * Returns the token identifying THIS interval — pass it to
+   * `endWaitInterval`. Called from BOTH the tool and `awaitTeammates`, so
+   * either entry point starts from a clean ledger.
+   */
+  beginWaitLedger(name?: string): number {
+    this.waitPhaseEnds.clear();
+    this.namedWaitTarget = name;
+    this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
+    this.mailWakeDeferred = 0;
+    this.waitTokenSeq += 1;
+    this.waitIntervalOwner = this.waitTokenSeq;
+    this.waitRecording = true;
+    return this.waitIntervalOwner;
+  }
+
+  /**
+   * Re-enter the running wait WITHOUT dropping what it already recorded.
+   *
+   * `tm_await` drives a wait in SLICES so a teammate's declared ETA can be
+   * re-read between them; each slice must not erase the outcomes the previous
+   * one observed, or the receipt would only describe the last slice. The
+   * roster and the named scope are re-read (a teammate spawned mid-wait belongs
+   * to the same wait).
+   *
+   * OWNERSHIP IS MINTED BY `beginWaitLedger` ALONE. A slice is not a new wait:
+   * the token identifies the LOGICAL wait, so continuing must leave it (and
+   * `waitIntervalOwner`) untouched. Rotating it here made every
+   * `endWaitInterval(token)` stale — the tool holds the token its own `begin`
+   * returned — and the interval then stayed open after `tm_await` returned,
+   * attributing later terminal events to a wait that had already finished.
+   *
+   * A SUPERSEDED token is still rejected: an aborted wait keeps running in the
+   * background after the tool returned, and its slices must not re-open the
+   * interval a later wait has since owned. The RETURN VALUE carries no
+   * ownership claim in that case: a superseded caller gets back the token it
+   * passed, so it can never mistake the CURRENT owner's token for its own.
+   */
+  continueWaitInterval(name?: string, token?: number): number {
+    if (token !== undefined && token !== this.waitIntervalOwner) return token;
+    this.namedWaitTarget = name;
+    this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
+    this.waitRecording = true;
+    return this.waitIntervalOwner ?? token ?? 0;
+  }
+
+  /**
+   * Close the recording interval identified by `token` — that wait has returned
+   * and its receipt is built.
+   *
+   * A token from a wait that no longer owns the ledger is IGNORED: an aborted
+   * wait keeps running after the tool returned and would otherwise close the
+   * interval a later wait had opened.
+   *
+   * Entries are PRESERVED: reading is non-consuming, and `beginWaitLedger` is
+   * what clears them. What stops here is only the ACCEPTANCE of new events —
+   * a phase that ends after the wait returned belongs to no wait, and letting
+   * it in would make `listTeammates` overlay an out-of-interval outcome onto a
+   * live row.
+   */
+  endWaitInterval(token?: number): void {
+    if (token !== undefined && token !== this.waitIntervalOwner) return;
+    this.waitRecording = false;
+  }
+
+  /**
+   * TRUE while `token` is the interval this side currently owns AND that
+   * interval is still accepting events.
+   *
+   * A wait driven in slices (`awaitTeammates({waitToken})`) uses this to notice
+   * it has been superseded: a later `beginWaitLedger` stamps a new owner, and an
+   * `endWaitInterval` of its own interval closes recording. Either way the
+   * interval is no longer this call's to serve, so it must stop polling rather
+   * than keep running to its own bound.
+   */
+  ownsWaitInterval(token: number): boolean {
+    return this.waitRecording && this.waitIntervalOwner === token;
+  }
+
+  /**
+   * Record that `sender` ENDED a phase during the running wait, together with
+   * the outcome observed at that instant.
+   *
+   * The outcome is stored as observed because the store row is overwritten
+   * afterwards: `working` clears the reason, and the next phase can end with an
+   * identical one. Only phase ENDS are recorded — a teammate that keeps working
+   * has nothing to report yet.
+   */
+  private recordPhaseEndDuringWait(sender: string, reason: TeammateTerminalReason, delivery: TeammateDelivery): void {
+    if (this.namedWaitTarget !== undefined && this.namedWaitTarget !== sender) return;
+    // SCOPE: was this teammate part of the wait? A teammate spawned at
+    // `tm_create` may have no status entry yet, so the roster — not
+    // `statuses` — answers. `waitRoster` is undefined until an interval is
+    // OPENED (`beginWaitLedger` / `continueWaitInterval`); a phase end that
+    // arrives before any wait has a scope belongs to no wait and is recorded
+    // (the store check below still applies once a roster exists).
+    //
+    // The roster is re-read HERE rather than only at the interval's entry
+    // points: one `awaitTeammates` call polls for up to a whole slice, and a
+    // teammate spawned inside that window belongs to the same wait. A snapshot
+    // taken at entry would silently drop its phase end for the rest of the
+    // slice.
+    if (
+      this.waitRoster &&
+      !this.waitRoster.has(sender) &&
+      !MemoryStore.listTeammates().some((t) => t.name === sender)
+    ) {
+      return;
+    }
+    // Past the end of the interval the event belongs to no wait: `endWaitInterval`
+    // closed acceptance when the receipt was built.
+    if (!this.waitRecording) return;
+    this.waitPhaseEnds.set(sender, { reason, delivery });
+  }
+
+  /**
+   * TRUE when a teammate's terminal report may be in flight but not yet
+   * recorded.
+   *
+   * The worker's terminal path writes the report to the mailbox FIRST and sends
+   * `terminal_idle` over async IPC LAST, so a mailbox wake is visible strictly
+   * before the ledger can be. That window is opened by the teammate going
+   * `idle` — the status flip and the mailbox write both happen in the worker's
+   * terminal sequence — while the outcome itself only lands when the parent
+   * processes the IPC. A teammate still `working` that has no ledger entry is
+   * ordinary work: an unrelated mail must NOT cost a tick, so it must not
+   * defer. `holding` is the worker parked on a question — nothing to expect.
+   */
+  /**
+   * TRUE when a teammate's terminal report may be in flight but not yet
+   * recorded.
+   *
+   * The worker's terminal path opens the window (`terminal_begin`) BEFORE the
+   * mailbox write and sends `terminal_idle` over async IPC after it, so a
+   * mailbox wake is visible strictly before the ledger can be. Only the parent
+   * can see that IPC land, which is why the mark is set when the terminal
+   * sequence's FIRST message arrives — `closePhase` in the worker guarantees
+   * that message precedes the write — and cleared when the outcome is recorded.
+   * No status field can serve as a proxy for it (the worker announces `idle`
+   * after the very IPC this waits for).
+   *
+   * The mark is DROPPED for a teammate that is no longer `working`. A worker
+   * killed between the window and `terminal_idle` never clears it itself, and
+   * leaving it set would defer every later mailbox wake of a live wait on a
+   * report that can never arrive. The evidence that the sequence is over is the
+   * process itself: a teammate that is idle/shutdown is not mid-terminal, so it
+   * cannot still be about to record one. `enterIdleState` is entered AFTER
+   * `closePhase` returns, so a teammate whose report did land is already
+   * projected before this check runs.
+   *
+   * `unreconciled` names teammates whose terminal MAIL is already visible in the
+   * lead's mailbox. That is the independent witness the mark alone cannot be: a
+   * mailbox wake can be observed before `terminal_begin` has been handled at
+   * all, and a teammate that is still `working` with no mark would otherwise
+   * read as ordinary work. The mail is authored by the worker itself, so its
+   * presence proves a terminal sequence is under way whatever the IPC has done.
+   */
+  private terminalInFlight(names: Iterable<string>, unreconciled: ReadonlySet<string> = new Set()): boolean {
+    if (!this.waitRecording) return false;
+    let any = false;
+    for (const name of names) {
+      const marked = this.terminalReportsInFlight.has(name);
+      const mailed = unreconciled.has(name);
+      if (!marked && !mailed) continue;
+      if (this.statuses.get(name) !== 'working') {
+        this.terminalReportsInFlight.delete(name);
+        continue;
+      }
+      any = true;
+    }
+    return any;
+  }
+
+  /**
+   * Drop a teammate's ledger entry when it BEGINS a new phase.
+   *
+   * Without this the entry outlives the phase it describes: `completes → starts
+   * again` leaves the receipt reporting a `completed` phase that is no longer
+   * the teammate's current one (TLC found this shape, C5 in
+   * `adhoc/tm-liveness/REPORT-wait-ledger.md`). The receipt answers "how did
+   * the phase this wait watched END", so a teammate that is working again has
+   * nothing finished to report yet.
+   */
+  private forgetPhaseEndOnNewPhase(sender: string): void {
+    this.waitPhaseEnds.delete(sender);
+  }
+
+  /**
+   * The teammates that ended a phase since the wait began, each with the
+   * outcome observed then. `tm_await` builds its receipt from THIS, never by
+   * comparing roster rows: a row cannot distinguish "nothing happened" from "a
+   * phase ran and landed on the same outcome".
+   *
+   * The ledger is left intact on purpose — `beginWaitLedger` clears it when the
+   * NEXT wait begins, so the receipt can still read the observed outcomes after
+   * this call.
+   */
+  getWaitPhaseEnds(): { name: string; reason: TeammateTerminalReason; delivery: TeammateDelivery }[] {
+    return Array.from(this.waitPhaseEnds, ([name, outcome]) => ({ name, ...outcome }));
+  }
+
+  /**
+   * Teammates the state ring could not replay in full.
+   *
+   * `lost` is a fact about the READER's position, not about the child: the ring
+   * overwrote records this side never admitted. Only the receipt can turn that
+   * into "unobserved" — the alternative is a clean-looking suffix that hides
+   * the phase which actually happened.
+   */
+  getLostHistory(): string[] {
+    return Array.from(this.stateLostHistory);
   }
 
   /**
@@ -624,8 +1357,16 @@ Answer: ${answer}
     name?: string;
     timeoutMs?: number;
     reasons?: TeammateWaitReason[];
+    waitToken?: number;
   }): Promise<TeammateWaitReason> {
     const name = opts?.name;
+    // A caller that owns the interval (STOP/AWAIT via `beginWaitLedger`, or
+    // `tm_await` across slices) keeps ONE interval: this call CONTINUES it
+    // rather than resetting the ledger, so an outcome an earlier slice already
+    // observed survives into the receipt the caller eventually builds. The
+    // rotation happens exactly once per call, at entry — a per-tick rotation
+    // would keep minting tokens and make every `endWaitInterval` stale.
+    if (opts?.waitToken !== undefined) this.continueWaitInterval(name, opts.waitToken);
     const maxWaitMs = opts?.timeoutMs ?? 10 * 60 * 1000;
     // 'failed' is part of the default set: a crash is a teammate event, and
     // omitting it would report a crashed teammate as 'all done'.
@@ -658,9 +1399,18 @@ Answer: ${answer}
       }
 
       const live = scopedTeammates();
+      // The replay POLL. Notifications are an uncontrolled channel: one can be
+      // lost, and silence on it is not evidence that nothing happened. Asking
+      // every live teammate what its ring holds after this side's cursor turns
+      // a lost wake into one tick of latency instead of a wait that never ends.
+      // It runs before the event checks so a record the poll admits this tick
+      // is already projected when the checks run.
+      this.pollStateReplays(live.filter((t) => t.status === 'working' || t.status === 'holding').map((t) => t.name));
+
+      const afterPoll = scopedTeammates();
 
       // A teammate is holding (has a question for the lead).
-      if (accepts('holding') && live.some((t) => t.status === 'holding')) {
+      if (accepts('holding') && afterPoll.some((t) => t.status === 'holding')) {
         return 'holding';
       }
 
@@ -680,9 +1430,34 @@ Answer: ${answer}
 
       // New mail arrived in the lead's mailbox (teammate results, peer mail,
       // system reminders). Source-agnostic — callers route it the same way.
+      //
+      // A teammate's terminal notice takes TWO channels: a synchronous mailbox
+      // write and the `terminal_begin` / `terminal_idle` IPC pair. Nothing makes
+      // them a transaction — the IPC is queued, the mailbox is an append — so
+      // this wake can be visible before the announcement has even been handled,
+      // and returning on it would hand `tm_await` a ledger that is still empty.
+      //
+      // The wake is therefore treated as a HINT and reconciled: while a terminal
+      // report is unaccounted for — marked in flight, or present in the mailbox
+      // under a terminal subject — the wait holds the wake for one tick, bounded
+      // by TERMINAL_RECONCILE_TICKS so a report that will never arrive (killed
+      // mid-sequence) still produces an answer. With no terminal mail in the
+      // mailbox and nothing in flight the wait returns immediately.
       if (accepts('mail') && this.context.mail.hasNewMails()) {
+        const scope = scopedTeammates().map((t) => t.name);
+        // Peek only: `hasNewMails` is a size check and must stay cheap, so the
+        // subject scan happens exactly once per wake, never per tick.
+        const terminalMail = terminalReportSenders(this.peekMails(), scope);
+        if (this.terminalInFlight(scope, new Set(terminalMail))) {
+          this.mailWakeDeferred = (this.mailWakeDeferred ?? 0) + 1;
+          if (this.mailWakeDeferred <= TERMINAL_RECONCILE_TICKS) {
+            await sleep(TICK_MS);
+            continue;
+          }
+        }
         return 'mail';
       }
+      this.mailWakeDeferred = 0;
 
       // WebUI steering note queued by the user (mid-task direction). PEEK
       // only (non-consuming) — the drain happens downstream in COLLECT's 2c
@@ -701,12 +1476,25 @@ Answer: ${answer}
         return 'timeout';
       }
 
+      // A SUPERSEDED wait must stop here. `escAware` races the tool against ESC
+      // without cancelling it, so an aborted wait keeps running in this loop
+      // until its own bound; without this check it polls every live teammate's
+      // ring once a tick for the whole remaining budget, and the poll is the
+      // one thing here with an outbound IPC cost. The token makes the check
+      // exact: a newer `beginWaitLedger` (which stamps a new owner) or an
+      // `endWaitInterval` of this interval means no interval is this call's to
+      // serve any more, and 'timeout' is the honest verdict for a bound it no
+      // longer observes.
+      if (opts?.waitToken !== undefined && !this.ownsWaitInterval(opts.waitToken)) {
+        return 'timeout';
+      }
+
       // Nothing fired — sleep briefly and re-check. The 1s poll keeps the
       // wait responsive to teammate transitions without busy-spinning.
       if (firstTick) {
         firstTick = false;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await new Promise((resolve) => setTimeout(resolve, TICK_MS));
     }
   }
 
@@ -786,6 +1574,12 @@ Answer: ${answer}
 
     this.teammateEta.delete(name);
     MemoryStore.removeTeammate(name);
+    // Every per-name replay fact goes with the name — the ring, its lost
+    // marker, the outstanding question and the in-flight terminal window. A
+    // name can be reused (`tm_remove` then `tm_create`), and any survivor would
+    // let the new incarnation inherit the old one's history as its own starting
+    // state (`FreshIncarnationHasNoInheritedOutcome`).
+    this.forgetReplayState(name);
     // Release the mailbox with the name: pending mail for a teammate that no
     // longer exists must not be inherited by a future incarnation, and a
     // truncate here cannot race a live sender (a removed teammate is no longer

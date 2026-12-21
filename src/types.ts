@@ -474,15 +474,81 @@ export type TeammateStatus = 'working' | 'idle' | 'holding' | 'shutdown' | 'fail
 export type TeammateWaitReason = 'all done' | 'failed' | 'holding' | 'mail' | 'steering' | 'esc' | 'timeout';
 
 /**
+ * Why a teammate stopped working, when it did so without crashing.
+ *
+ * `status = 'idle'` alone is AMBIGUOUS: a teammate goes idle both when its
+ * phase finished and when it gave up (no-tool-call cap, empty-turn cap). The
+ * lead's wait primitive reports the same `'all done'` for both, so without this
+ * field a failed phase is reported as a completed one — a WRONG answer, which
+ * the lead does not think to question, rather than a missing one.
+ *
+ * Written by the worker immediately before `enterIdleState()`, carried on the
+ * teammate record, and consumed by `tm_await`'s receipt.
+ */
+export type TeammateTerminalReason = 'completed' | 'blocked' | 'gave_up';
+
+/**
+ * Whether the mail carrying the terminal report actually reached the lead's
+ * mailbox — a SEPARATE dimension from {@link TeammateTerminalReason}.
+ *
+ * Execution outcome answers "what did the worker decide about its work";
+ * delivery answers "did the lead receive the report". Collapsing them into one
+ * field would lose one of the two: a phase can complete and still have its
+ * report lost, and the lead must never read that as a delivered result.
+ *
+ * `'failed'` means `ctx.team.mailTo` threw while appending the mailbox file,
+ * so nothing is on disk. A worker that never reported (crash, clean exit)
+ * leaves this field absent.
+ */
+export type TeammateDelivery = 'delivered' | 'failed';
+
+/**
  * Teammate - child process agent
  */
 export interface Teammate {
   name: string;
   role: string;
   status: TeammateStatus;
+  /** Set when the teammate reached a terminal state it can explain (see
+   *  {@link TeammateTerminalReason}). Absent while working, or on a
+   *  crash/clean-exit where `status` already says what happened. */
+  terminalReason?: TeammateTerminalReason;
+  /** Whether the report for that terminal state reached the lead (see
+   *  {@link TeammateDelivery}). Travels with `terminalReason`: both describe
+   *  the SAME phase and are cleared together. */
+  terminalDelivery?: TeammateDelivery;
   process?: ChildProcess;
   prompt?: string;
   createdAt: Date;
+}
+
+/**
+ * The row shape `TeamModule.getTeammate` / `listTeammates` return.
+ *
+ * A row carrying `status: 'idle'` together with `terminalReason` is a FINISHED
+ * phase whose outcome is known; `'idle'` alone means the teammate is resting
+ * between phases and nothing should be concluded from it.
+ */
+export interface TeammateRow {
+  name: string;
+  role: string;
+  status: TeammateStatus;
+  terminalReason?: TeammateTerminalReason;
+  terminalDelivery?: TeammateDelivery;
+}
+
+/**
+ * One phase END observed during a wait, as recorded by the parent at the
+ * moment it arrived.
+ *
+ * `reason` is the full outcome, not just a completion: `completed`, `blocked`
+ * and `gave_up` all END a phase, and a receipt that reported only completions
+ * would hide the two failures the lead most needs to see.
+ */
+export interface WaitPhaseEnd {
+  name: string;
+  reason: TeammateTerminalReason;
+  delivery: TeammateDelivery;
 }
 
 // ============================================================================
@@ -1218,7 +1284,60 @@ export interface IpcHandlerRegistration {
 export interface TeamModule {
   createTeammate(name: string, role: string, prompt: string): Promise<string>;
   getTeammate(name: string): Teammate | undefined;
-  listTeammates(): { name: string; role: string; status: TeammateStatus }[];
+  listTeammates(): TeammateRow[];
+  /**
+   * Begin a fresh wait: drop the previous wait's recorded phase ends, narrow
+   * the ledger to `name` when the wait is NAMED, and OPEN the recording
+   * interval.
+   */
+  beginWaitLedger(name?: string): number;
+  /**
+   * Close the recording interval once the receipt is built. Recorded entries
+   * are preserved until the next `beginWaitLedger`. A token belonging to a wait
+   * that no longer owns the ledger is ignored — an aborted wait keeps running
+   * in the background and must not close the interval a later wait opened.
+   */
+  endWaitInterval(token?: number): void;
+  /**
+   * The teammates that ENDED a phase since the current wait began, each with
+   * the outcome observed then. Non-consuming: the entries survive until the
+   * next `beginWaitLedger`.
+   */
+  getWaitPhaseEnds(): WaitPhaseEnd[];
+
+  /**
+   * Begin a fresh wait WITHOUT clearing what `getWaitPhaseEnds` already holds.
+   *
+   * The same interval semantics as `beginWaitLedger` (roster snapshot, named
+   * scope, fresh token, recording open), minus the reset. It exists because a
+   * wait is often driven in SLICES (`tm_await` re-derives the declared ETA
+   * between them): a slice that reset the ledger would drop every outcome the
+   * previous slice already observed, and the final receipt would report only
+   * whatever happened to land in the last minute.
+   */
+  continueWaitInterval(name?: string, token?: number): number;
+  /**
+   * TRUE while `token` is the interval this side currently owns AND that
+   * interval is still accepting events.
+   *
+   * A caller that drives ONE wait in slices uses this to notice it has been
+   * superseded — a later `beginWaitLedger` stamps a new owner, and an
+   * `endWaitInterval` of its own interval (the tool returned, or ESC raced it)
+   * closes recording. Either way the interval is no longer that call's to
+   * serve, so it stops polling instead of running out its whole bound.
+   */
+  ownsWaitInterval(token: number): boolean;
+
+  /**
+   * Teammates whose state ring told this wait that history BELOW its cursor was
+   * overwritten — records that were never delivered and can no longer be
+   * replayed.
+   *
+   * The fact has to reach the receipt: an empty suffix from such a teammate is
+   * "unobserved", not "nothing happened", and only the caller that knows the
+   * difference can say so instead of presenting silence as a clean finish.
+   */
+  getLostHistory(): string[];
   /**
    * Absolute deadline (epoch ms) declared by `mail_to(eta=…)`, or undefined
    * when the teammate never declared a budget. A display/wait hint, NOT a
@@ -1239,6 +1358,17 @@ export interface TeamModule {
      *  `timeoutMs` (bounded interactive wait); AWAIT passes the event reasons
      *  and excludes 'all done'/'timeout' (unbounded wait for new events). */
     reasons?: TeammateWaitReason[];
+    /**
+     * Token of the wait interval this call runs INSIDE.
+     *
+     * A caller that drives ONE wait in several slices (`tm_await` re-reads the
+     * declared ETA between them) opens the interval once and hands the same
+     * token to every slice. The first slice CONTINUES the interval — it does
+     * not reset the ledger, so outcomes observed by an earlier slice survive
+     * into the receipt. Omit it for a caller that opens its own interval with
+     * `beginWaitLedger` (STOP / AWAIT).
+     */
+    waitToken?: number;
   }): Promise<TeammateWaitReason>;
   printTeam(): string | Promise<string>;
   removeTeammate(name: string, force?: boolean): void;

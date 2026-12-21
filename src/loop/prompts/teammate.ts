@@ -37,6 +37,7 @@ Your very first tool call MUST be a mail_to to "lead" with an eta (seconds from 
 - The lead will wait for your completion until the deadline.
 - If you need more time, send another mail_to with a new eta to extend.
 - You will get REMINDER notes showing remaining seconds (~30s left., etc.).
+- If mail_to is unavailable to you (rejected, or your instructions forbid it), do not stall on the reminder: deliver in your reply body instead. Your ending words on a text-only turn with no open todos are mailed to the lead automatically, and the completion mail never requires an eta.
 
 ${buildTeammateAgentMemorySection()}
 

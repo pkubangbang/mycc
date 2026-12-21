@@ -253,7 +253,18 @@ class ChildTeam implements TeamModule {
 ### 状态转换
 
 1. **spawn → WORK**：收到 spawn 消息后开始工作
-2. **WORK → IDLE**：LLM 返回无工具调用，且无未完成的 todo（若仍有 open todo 则仅注入提醒继续工作，不进入 idle）；或连续网络失败达到上限（`MAX_CONSECUTIVE_FAILURES = 3`）后进入 idle 恢复邮件轮询
+2. **WORK → IDLE**：LLM 返回无工具调用，且无未完成的 todo（若仍有 open todo 则仅注入提醒继续工作，不进入 idle，但该提醒有上限）；或连续网络失败达到上限（`MAX_CONSECUTIVE_FAILURES = 3`）后进入 idle 恢复邮件轮询
+
+> **完成信不依赖 eta。** 完成出口走 `ctx.team.mailTo('lead', 'Teammate phase completed', …)`，其 `eta` 参数可省略（只有 `eta>0` 才额外发 `eta_update`），因此「ETA 必须」只约束 `mail_to` 工具调用，不约束完成信与 idle。完成出口排在预算提醒之前，`budgetSent` 为假不会阻塞队友进入 idle。
+
+> **三种终局都要能被 lead 看见，且必须可区分；「完成」与「送达」是两个事实。** `enterIdleState()` 在**所有**终局分支上都会唤醒 `tm_await`，所以从不是「lead 看不到」——丢失的是**原因**与**投递结果**：耗尽空回合重试后放弃的队友，与干完活的队友，在 lead 眼里一模一样；而报告写好了却没送到的队友，与报告已送达的队友，也一样。因此终局记录有**两个字段**（`src/types.ts`）：`terminalReason`（`completed` / `blocked` / `gave_up`，执行结果）与 `terminalDelivery`（`delivered` / `failed`，投递结果）。两者描述**同一个 phase**，同写同清，绝不合并成一个值——`completed` 且 `failed` 是合法且必须可读的组合。
+
+> **终局上报是一条原子 IPC 消息，父进程是权威记录。** 子进程不能写父进程的 `MemoryStore`（`memory-store.ts` 的 `teammates` 是模块级 Map，worker 是独立 `spawnTsx` 进程，本地的 `updateTeammateTerminalReason` 恒返回 `false` 且不抛异常）。因此 worker 在三个终局分支上 `await markTerminalAndIdle(reason, delivered)` —— `sendTerminalIdle`（`ipc-helpers.ts`）把 **reason + delivery + idle 状态放在同一条消息**里，并返回**带回调确认**的 Promise；父进程 `parent/team.ts` 的 `terminal_idle` 分支收到后一次写入两字段并把 status 置 `idle`。分成两条消息会输给进程退出竞态：worker 进入 idle 后很快被杀，状态到了原因没到，父进程只能记下「idle 但没有投递记录」。
+>
+> **`tm_await` 的回执必须能区分「未知」与「已送达」。** 聚合结论分四档：有未完成 / 有投递失败 / **有投递未记录** / 全部送达 —— `undefined` 不等于 `delivered`。聚合范围是**等待开始时仍在 working 的队友**：`'all done'` 的语义是「没人在 working」，团队本来就全 idle 时同样成立，把旁观者算进参与者在场会让它被报成未完成的 phase。
+
+
+> **提醒有上限。** 无工具调用的分支由 `decideNoToolCall`（`src/context/teammate-no-tool-decision.ts`，纯函数）收敛到终态：`MAX_BUDGET_NUDGES = 3` 限制「请求时间预算」提醒的注入次数，`MAX_NO_TOOL_STREAK = 4` 限制有 open todo 却没有工具调用的**连续**回合数（任何一次工具调用都是前进，把 streak 清零）。终局分支各发**恰好一封** `sendTerminalMail`，然后 `enterIdleState()`；空回合耗尽（`MAX_EMPTY_TURN_RETRIES = 3`）时给 `gave_up`，streak 达限时给 `blocked`——都不是把同一段文本无限再喂回模型。心跳由主循环入口的 `workStarted` 门控而非 `budgetSent`，时间基 `startTime` 也只在该处初始化（否则未报预算者会报出 `Date.now() - 0` ≈ 1.79e9 秒），未报预算时文案为 `budget not declared`；心跳走 `brief`（`type:'log'`）绝不进邮箱，否则 `hasNewMails()` 恒真、60s 阀门永不落 PROMPT。
 3. **IDLE → WORK**：收到新邮件或自动认领了任务
 4. **WORK → HOLDING**：调用 `question()` 等待用户回答
 5. **HOLDING → WORK**：收到用户回答后恢复工作
@@ -414,6 +425,33 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 | `external_path_access` | 外部路径访问请求 | `{ type: 'external_path_access', reqId, tool, requestedPath }` |
 
 > 完整的 handler 注册列表见 `src/context/parent-context.ts` 的 `initializeIpcHandlers()`。
+
+## 状态环与回放（RingSync / WalSync）
+
+teammate 的状态不是"一条消息"，而是一段**有序历史**。子进程与主进程各持一个内存环（`RingStateLog`，容量 `DEFAULT_RING_CAPACITY = 64`），IPC 只是唤醒，环才是权威。
+
+- **记录形状**：`{ seq, at, kind: 'status' | 'terminal', status?, reason?, delivery? }`；`seq` 由**写端**在入环时分配，因此"存储即发送"——线上那条记录的 `seq` 与本侧环里的完全一致。
+- **接纳规则（唯一前缀）**：只接纳 `lastSeq + 1`。高于空洞的记录**被拒而不存**，写端继续持有它等待重放。于是重复、乱序到达都无害，丢一次唤醒只损失时延，不丢状态。
+- **`terminal_begin`（子→主）**：worker 在**写邮箱之前**发出 `{ type: 'terminal_begin', reason, delivery }`。它不带 record（此刻环尚未变化，不该消耗 `seq`），唯一作用是让主进程在结果到达之前就知道"本阶段的终点正在路上"——邮箱与 `terminal_idle` 走两条不同的通道，等待循环不能从"已经到达的 terminal"反推这件事。主进程据此置 `terminalReportsInFlight`，因此一次 mailbox 唤醒最多被推迟一个 tick，不会空手返回回执。
+- **`terminal_idle`（子→主）**：reason + delivery + idle 合成**一次**确认写（`process.send` 的回调 resolve）。worker 通常在进入 idle 后立刻被杀，两次发送会让 reason 输给退出。
+
+### 重放请求 / 应答
+
+| 方向 | 消息 | 说明 |
+|------|------|------|
+| 主 → 子 | `{ type: 'state_replay_request', reqId, cursor }` | 主进程从**自己的** `lastSeq` 提问："你环里 cursor 之后还有什么？" |
+| 子 → 主 | `{ type: 'state_replay_result', reqId, data: { records, lost, nextSeq } }` | 子进程用 `replaySince(cursor)` 回答 |
+
+- **为什么是轮询**：通知是不可控通道，沉默不构成"没有新事情"的证据。等待循环每 tick 对 working/holding 的 teammate 问一次，因此"已追平"是被问出来的，而不是被假设的。
+- **一 tick 一问**：同一 teammate 上一个请求仍未决时不重复发；发新请求会**取代**旧请求（旧 `reqId` 从 `pendingReplays` 移除），因此迟到的应答被丢弃，而不是被算作本轮答案。
+- **`lost` 的语义**：`lost === true` 表示主进程的 cursor 已跌到环底之下——那一段历史被覆盖，**永远无法补回**。它与"空后缀"必须区分：前者是"未观察到（unobserved）"，后者才是"确实没有新事情"。`tm_await` 的回执会把这类 teammate 单独列为 `UNOBSERVED`，**且该段独立于是否有相位结束而输出**。
+
+### 生命周期不变量
+
+- **单一接纳路径**：live 消息与 replay 应答都走 `admitRecord(name, record)`（环接纳 → 投影 → 推进标记）。投影只读**已接纳的 record**，所以"环里有什么"与"主进程认为什么"不会分叉。
+- **终态窗口的关闭**：任一路径接纳到 `terminal` 记录都关闭 in-flight 标记；接纳到 `working` 则视为新阶段开始，同时清掉上一阶段的结论（reason、台账条目、in-flight）。
+- **名字复用即新化身**：`forgetReplayState(name)` 在 `removeTeammate`（force/软关闭共用）与子进程 `exit` 时清空该名的环、`lost` 标记、未决回放请求与 in-flight。旧化身问题的迟到应答因为 `reqId` 不再 pending 而被丢弃，**不可能落入新化身的环**（`FreshIncarnationHasNoInheritedOutcome`）。
+- **切片等待共享一个台账区间**：`tm_await` 只 `beginWaitLedger` 一次，把 token 交给每一片；`awaitTeammates({ waitToken })` 在**入口**续接一次（不重置台账、不每 tick 轮换）。因此先到的相位终点不会因为后面几片超时而从回执里消失。回执在 `endWaitInterval` 边界物化：台账条目与 `lost` 集合在关闭后不再接受写入，读是非消费的。
 
 ## IPC 处理器注册
 

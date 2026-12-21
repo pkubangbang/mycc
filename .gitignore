@@ -14,5 +14,8 @@ sigma/
 # migrated to the built-in skills/ directory (see tool-and-skill-development).
 .vitest/
 
+# TLC trace artifacts (written next to the spec when a run finds a counter-example).
+adhoc/tm-liveness/*_TTrace_*
+
 # TypeScript incremental build state (from a local typecheck run)
 src/web/tsconfig.tsbuildinfo

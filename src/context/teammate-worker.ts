@@ -15,6 +15,13 @@ import { retryChat, MODEL, isTransientError } from '../engine/chat-provider.js';
 import { StreamAbortedError } from '../engine/chat-provider.js';
 import type { AgentContext } from '../types.js';
 import type { ToolCall } from '../types.js';
+import type { TeammateTerminalReason } from '../types.js';
+import {
+  decideNoToolCall,
+  emptyResponsesNoticeCount,
+  MAX_ALLOWED_NO_TOOL_TURNS_CAP,
+  MAX_EMPTY_TURN_RETRIES_CAP
+} from './teammate-no-tool-decision.js';
 import { buildNormalModePrompt } from '../loop/prompts/lead.js';
 import {
   buildPlatformCalendarMessages,
@@ -33,9 +40,10 @@ import { cancelProcess, getProcessSignal } from '../loop/cancel-token.js';
 import { isCancellation } from '../loop/cancellation.js';
 import { composeTurnWatchdog, type TurnWatchdog } from './turn-watchdog.js';
 import { JsonlTranscriptWriter, asAppendablePiece } from '../loop/triologue/transcript.js';
-import { ipc, sendStatus } from './child/ipc-helpers.js';
+import { ipc, sendStatus, sendTerminalIdle } from './child/ipc-helpers.js';
 import { parseIntent, isReadOnlyVerb } from '../context/grant/intent-parser.js';
 import { formatMailNote } from '../peer/mail-identity.js';
+import { TERMINAL_PHASE_TITLES, type TerminalPhaseTitle } from './parent/terminal-mail.js';
 
 const POLL_INTERVAL = 5000; // 5 seconds
 const CONFUSION_THRESHOLD = 10; // Same as main process
@@ -56,6 +64,23 @@ const WORKDIR = process.cwd();
 let budgetSent = false;
 let startTime = 0;
 let deadlineMs = 0; // Absolute deadline in ms (computed from eta)
+
+// True once the first LLM turn has actually run — i.e. the worker is working,
+// independent of whether it ever declared an ETA. Heartbeats are gated on this,
+// not on `budgetSent`: a teammate forbidden to call mail_to still needs its
+// liveness visible to the lead.
+let workStarted = false;
+
+// === Bounded no-tool-call reminders ===
+// A REMINDER the model cannot satisfy (it is forbidden to call the tool being
+// requested) re-enters the loop verbatim and becomes a pure text self-loop: no
+// tool call, no idle, and no event that could wake the lead's tm_await. Every
+// such reminder therefore saturates after a bounded number of injections, and
+// the turn is then closed into a terminal state (completion mail + idle).
+// MAX_BUDGET_NUDGES bounds the "request a time budget" nag;
+// MAX_ALLOWED_NO_TOOL_TURNS bounds text-only turns that made no tool call at all.
+const MAX_BUDGET_NUDGES = 3;
+const MAX_ALLOWED_NO_TOOL_TURNS = MAX_ALLOWED_NO_TOOL_TURNS_CAP;
 
 // Heartbeat interval (30s)
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -129,6 +154,110 @@ function notifyLeadInBestEffort(title: string, text: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Mail the lead a TERMINAL notice, and tell the caller whether it landed.
+ *
+ * `ctx.team.mailTo` (child/team.ts) is a SYNCHRONOUS file append with no
+ * internal try/catch, so "no throw" means the bytes are on disk. What it cannot
+ * promise is that the LEAD is still alive to read them — that is out of scope
+ * here and is what the status flip covers.
+ *
+ * The TITLE is constrained to {@link TERMINAL_PHASE_TITLES}: it is the
+ * correlation the parent uses to reconcile a mailbox wake
+ * (`src/context/parent/terminal-mail.ts`), so a free-form subject would write a
+ * report no receipt can account for.
+ */
+function sendTerminalMail(title: TerminalPhaseTitle, text: string): boolean {
+  try {
+    ctx.team.mailTo('lead', title, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Record WHY this phase ended AND whether the report reached the lead, before
+ * the status flip to idle.
+ *
+ * Order matters: `awaitTeammates` stops the lead's wait the moment no teammate
+ * is `working`, so a reason reported after `enterIdleState()` would race the
+ * wake-up it is supposed to explain. Reporting it first means a woken lead can
+ * always read a reason; reporting it never means the lead reads a bare `idle`,
+ * which is indistinguishable from completion.
+ *
+ * The two fields answer different questions and are reported together:
+ * `reason` is what the worker decided about its WORK, `delivered` is whether
+ * the report carrying it reached the lead's mailbox. A completed phase whose
+ * report was lost must not read as a delivered result, so the transport outcome
+ * travels as its own field instead of being folded into the reason.
+ *
+ * The record lives in the PARENT process: `MemoryStore` is a module-level Map
+ * and this worker is a separate `spawnTsx` process whose copy holds no
+ * teammate row, so a local write is a silent no-op (`updateTeammateTerminalReason`
+ * returns false, it does not throw). The IPC notification is the only channel
+ * that reaches the authoritative record, which is why the outcome leaves
+ * through `closePhase` rather than a store write.
+ */
+/**
+ * Open the terminal window on the PARENT side.
+ *
+ * The parent can only learn "a report is on its way" from the process that is
+ * writing it. The mailbox write and the `terminal_idle` IPC travel different
+ * channels, so a wake on the mailbox is visible strictly before the parent can
+ * record the outcome — and a parent that had to infer it would either defer on
+ * ordinary mail or return a receipt that is still empty. This message is the
+ * fact itself.
+ *
+ * It carries no record: nothing has changed yet (the ring is appended at the
+ * terminal write), so it must not consume a `seq`.
+ *
+ * NOT called directly by the terminal paths — `closePhase` is the only caller,
+ * because the ordering below is the guarantee, not a convention.
+ */
+function announceTerminalWindow(reason: TeammateTerminalReason, delivered: boolean): void {
+  ipc.sendNotification('terminal_begin', { reason, delivered: delivered ? 'delivered' : 'failed' });
+}
+
+/**
+ * Close a phase. The one place a terminal sequence starts.
+ *
+ * ORDER IS THE CONTRACT, and it is fixed here so no call site can get it wrong:
+ *
+ *   1. `terminal_begin` — the terminal window opens on the PARENT side. It must
+ *      precede the mailbox write, because the mailbox wake is what can race the
+ *      receipt: a parent that has not yet been told a report is coming returns a
+ *      receipt without the outcome, which is exactly the race the announcement
+ *      exists to eliminate. The one-tick deferral the parent applies cannot help
+ *      before this message arrives — nothing establishes the deferral condition
+ *      yet.
+ *   2. `deliver` — the mailbox write. The terminal wording may need the decision
+ *      that precedes it, but never the outcome of the write itself, so it is
+ *      passed as a `delivery` callback evaluated AFTER the window is open.
+ *   3. `terminal_idle` — the outcome AND the idle status in one acknowledged IPC
+ *      write. Both facts belong on the same message: the worker is normally
+ *      killed soon after (`setImmediate` in the lifecycle handlers), so a reason
+ *      sent separately can lose the race against the exit while the status
+ *      arrives, and the parent then records `idle` with no outcome.
+ *
+ * Awaiting the returned promise means the bytes are on the wire before the
+ * caller enters the wait loop.
+ *
+ * @param reason    why the phase ended
+ * @param deliver   writes the report to the lead's mailbox; returns whether the
+ *                  bytes landed (`ctx.team.mailTo` is a synchronous file append,
+ *                  so "did not throw" means they did)
+ */
+async function closePhase(reason: TeammateTerminalReason, deliver: () => boolean): Promise<boolean> {
+  // The window opens BEFORE the write, so `delivery` is filled in afterwards;
+  // the announcement's payload is informational (the authoritative delivery
+  // fact travels with `terminal_idle` below), so it never has to be predicted.
+  announceTerminalWindow(reason, true);
+  const delivered = deliver();
+  await sendTerminalIdle(reason, delivered ? 'delivered' : 'failed');
+  return delivered;
 }
 
 /**
@@ -352,10 +481,24 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
   // undelivered deliverable (observed: sim-b's 7 empty turns and its lost ROOT C
   // report). Now an empty turn re-prompts via the existing REMINDER, bounded by
   // emptyTurnRetries so it can never spin forever; only a CONTENTFUL text-only
-  // turn can declare the phase complete. Reset to 0 whenever the LLM produces
-  // tool calls (forward progress).
+  // turn can declare the phase complete. CLEARED to 0 whenever the LLM produces
+  // tool calls (forward progress). The count is consecutive, so a phase is not
+  // given up on because of empties scattered across an otherwise productive run.
   let emptyTurnRetries = 0;
-  const MAX_EMPTY_TURN_RETRIES = 3;
+  const MAX_EMPTY_TURN_RETRIES = MAX_EMPTY_TURN_RETRIES_CAP;
+
+  // Bounded reminder counters (see MAX_BUDGET_NUDGES / MAX_ALLOWED_NO_TOOL_TURNS).
+  // `budgetNudges` counts injections of the "request a time budget" reminder.
+  // `noToolStreak` counts CONSECUTIVE contentful text-only turns that made no
+  // tool call; a tool call is forward progress and ends the run, so it is
+  // cleared there (the tool-call branch below), not only in the two terminal
+  // branches. `decideNoToolCall` owns the increment and the saturation reset;
+  // this block only persists what it returns.
+  // All three counters are re-armed after a bounded-exhaustion idle or a
+  // completed phase, so a teammate that is later woken by fresh mail gets a
+  // fresh allowance instead of being forced idle on its first turn.
+  let budgetNudges = 0;
+  let noToolStreak = 0;
 
   // Check if tool result indicates error
   function isErrorResult(result: string): boolean {
@@ -384,6 +527,15 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
 
   while (!shutdownRequested) {
     sendStatus('working');
+    // The worker is running from its first turn on — heartbeat liveness must
+    // not wait for a mail_to(eta) that may never be permitted (see P3).
+    workStarted = true;
+    // The heartbeat's time base: elapsed work must be measured from the FIRST
+    // turn, not from the first budget. `startTime` used to be initialised only
+    // when an eta>0 mail_to succeeded, so a teammate that never declared a
+    // budget reported `Date.now() - 0` — about 1.79e9 seconds, a figure that
+    // discredits itself while claiming "still working".
+    if (startTime === 0) startTime = Date.now();
 
     const lastRole = triologue.getLastRole();
 
@@ -574,7 +726,10 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
       // accumulate to the threshold (~10 turns) and fire spurious guidance
       // requests. Scoring now happens per-tool below, aligned with tool.ts.
 
-      // ---- No tools: re-prompt or enter idle ----
+      // Every tool-less turn consumes ONE retry or ONE streak slot; the
+      // exact value is decided by `decideNoToolCall`, so nothing here may
+      // pre-increment. `MAX_*` are caps the decision compares against, not
+      // "retries allowed" counts.
       if (!toolCalls || toolCalls.length === 0) {
         const hasContent = !!(assistantMessage.content && assistantMessage.content.trim());
 
@@ -583,64 +738,142 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
 
         nextBriefNudge = 5;
 
-        // Empty turn guard (see MAX_EMPTY_TURN_RETRIES): an assistant turn with
-        // neither content nor tool calls is a non-response, NOT task completion.
-        // It is a stall whether or not the first eta has been sent — gating this
-        // on `budgetSent` let a teammate that never mailed a budget emit empty
-        // turns forever with no counter and no notification. Re-prompt, bounded,
-        // then tell the lead.
-        if (!hasContent && !ctx.todo.hasOpenTodo()) {
-          emptyTurnRetries++;
-          if (emptyTurnRetries > MAX_EMPTY_TURN_RETRIES) {
-            // The LLM keeps returning empty even after re-prompts. Surface it
-            // to the lead rather than silently going idle with no report.
-            notifyLeadInBestEffort(
-              `WARNING: ${teammateName} produced no output`,
-              `Teammate "${teammateName}" returned ${MAX_EMPTY_TURN_RETRIES} consecutive EMPTY responses ` +
-                `(no content, no tool calls) and is entering idle. The phase is NOT complete — no deliverable ` +
-                `was sent. Consider sending mail with explicit instructions, or tm_remove.`
-            );
-            triologue.note(
-              'SYSTEM',
-              `Produced ${MAX_EMPTY_TURN_RETRIES} consecutive empty responses (no content, no tool calls). ` +
-                `The lead has been notified that the phase is NOT complete. Entering idle to resume mail polling.`
-            );
-            emptyTurnRetries = 0;
-            const result = await enterIdleState(triologue);
-            if (result === 'shutdown') {
-              process.exit(0);
-            }
-            continue;
-          }
-          triologue.note(
-            'REMINDER',
-            budgetSent
-              ? 'Your previous response was EMPTY (no content and no tool calls) — that is not a completion. ' +
-                  'If you have a deliverable, send it now via mail_to(name="lead", eta=<seconds>, title="<subject>", content="<your report>"). ' +
-                  'Otherwise call the tool that advances the next step.'
-              : 'Your previous response was EMPTY (no content and no tool calls) — that is not a completion, and you have not ' +
-                  'reported a time budget yet. Send mail_to(name="lead", eta=<seconds>, title="<subject>", content="<details>") FIRST, ' +
-                  'then do the work.'
-          );
-          continue;
-        }
+        // WHAT this turn means is decided by a pure function, so the branch
+        // order itself is unit-testable — see teammate-no-tool-decision.ts.
+        // Every side effect below is still owned here.
+        const verdict = decideNoToolCall(
+          {
+            hasContent,
+            hasOpenTodo: ctx.todo.hasOpenTodo(),
+            maxNoToolTurns: MAX_ALLOWED_NO_TOOL_TURNS,
+            emptyTurnRetries,
+            maxEmptyTurnRetries: MAX_EMPTY_TURN_RETRIES
+          },
+          noToolStreak
+        );
+        emptyTurnRetries = verdict.emptyTurnRetries;
+        noToolStreak = verdict.noToolStreak;
 
-        if (!budgetSent) {
-          triologue.note(
-            'REMINDER',
-            'Request a time budget from lead via mail_to(name="lead", eta=<seconds>, title="<subject>", content="<details>").'
+        if (verdict.decision === 'emptyGiveUp') {
+          // The LLM keeps returning empty even after re-prompts. Surface it
+          // to the lead rather than silently going idle with no report.
+          // The count is the number of RESPONSES it took, which is one more
+          // than the retry cap (see emptyResponsesNoticeCount) — reporting the
+          // cap overstated how quickly the worker gave up on itself.
+          const emptyResponses = emptyResponsesNoticeCount(MAX_EMPTY_TURN_RETRIES);
+          const delivered = await closePhase('gave_up', () =>
+            sendTerminalMail(
+              TERMINAL_PHASE_TITLES.notComplete,
+              `Teammate "${teammateName}" returned ${emptyResponses} consecutive EMPTY responses ` +
+                `(no content, no tool calls) and is entering idle. The phase is NOT complete — no deliverable ` +
+                `was sent, and this is an EMPTY OUTPUT stall rather than a no-tool-call stall. ` +
+                `Consider sending mail with explicit instructions, or tm_remove.`
+            )
           );
-        } else if (!ctx.todo.hasOpenTodo()) {
-          // No open todos and the LLM produced a CONTENTFUL text-only turn —
-          // likely done. Auto-mail that content to lead (never empty; the
-          // empty case was handled above).
-          ctx.team.mailTo('lead', 'Teammate phase completed', assistantMessage.content || '');
+          triologue.note(
+            'SYSTEM',
+            delivered
+              ? `Produced ${emptyResponses} consecutive empty responses (no content, no tool calls). ` +
+                  `The lead has been notified that the phase is NOT complete. Entering idle to resume mail polling.`
+              : `Produced ${emptyResponses} consecutive empty responses. The notice could NOT be delivered — ` +
+                  `the lead will see this teammate go idle without an explanation. Entering idle.`
+          );
           const result = await enterIdleState(triologue);
           if (result === 'shutdown') {
             process.exit(0);
           }
-          // Resume work phase
+          // Re-arm the phase-local counters: the phase can be woken by fresh
+          // mail, and a new phase must not inherit the exhausted one's streak.
+          budgetNudges = 0;
+          noToolStreak = 0;
+          emptyTurnRetries = 0;
           continue;
+        }
+
+        if (verdict.decision === 'finish') {
+          // A contentful text-only turn with no open todo is the teammate saying
+          // it has finished. The mail names the OUTCOME rather than being the
+          // outcome itself: the authoritative record is the teammate row, and
+          // the mail is what the lead reads when it wakes. Neither needs a
+          // budget to have been declared (INV-1).
+          //
+          // Delivery is recorded SEPARATELY from the decision: a completed
+          // phase whose report never left this process is not a delivered
+          // result, and the lead must be able to tell the two apart.
+          const delivered = await closePhase('completed', () =>
+            sendTerminalMail(TERMINAL_PHASE_TITLES.completed, assistantMessage.content || '')
+          );
+          if (!delivered) {
+            triologue.note(
+              'SYSTEM',
+              'This phase completed but the completion mail could NOT be delivered — the lead will see this ' +
+                'teammate go idle without the report. Entering idle; recover by mailing again on the next phase.'
+            );
+          }
+          const result = await enterIdleState(triologue);
+          if (result === 'shutdown') {
+            process.exit(0);
+          }
+          // Resume work phase — the reminders re-arm for the next phase; the
+          // PARENT clears the finished phase's reason when it sees `working`.
+          budgetNudges = 0;
+          noToolStreak = 0;
+          continue;
+        }
+
+        if (verdict.decision === 'blocked') {
+          // The turn never converts into a tool call, so close it into a
+          // terminal state instead of re-prompting once more.
+          //
+          // ONE mail, not two: this branch used to send a best-effort WARNING
+          // and then a 'Teammate phase blocked' notice. Both landed in the same
+          // `unread-lead.jsonl`, and COLLECT drains that mailbox in one pass —
+          // so the pair was not redundancy, it was the same event delivered
+          // twice, with one write failure able to kill both. The single notice
+          // below carries everything the lead needs to act.
+          const streakNote = `${MAX_ALLOWED_NO_TOOL_TURNS + 1} turns with no tool call`;
+          const delivered = await closePhase('blocked', () =>
+            sendTerminalMail(
+              'Teammate phase blocked',
+              `${assistantMessage.content || '(no content)'}
+
+[BLOCKED: ${streakNote} while todos were still open — this phase is NOT complete. ` +
+                `Send explicit instructions, or tm_remove to release the name.]`
+            )
+          );
+          triologue.note(
+            'SYSTEM',
+            delivered
+              ? `Made no tool call for ${streakNote}. The lead has been notified this phase is BLOCKED; ` +
+                  `entering idle to resume mail polling.`
+              : `Made no tool call for ${streakNote}. The BLOCKED notice could NOT be delivered — the lead will ` +
+                  `see this teammate go idle without an explanation. Entering idle; recover with a fresh mail.`
+          );
+          budgetNudges = 0;
+          const result = await enterIdleState(triologue);
+          if (result === 'shutdown') {
+            process.exit(0);
+          }
+          continue;
+        }
+
+        // Budget reminder, saturating at MAX_BUDGET_NUDGES. It no longer
+        // `continue`s into a self-loop: the nudge is injected and the turn then
+        // falls through to the same terminal-state decision, so a teammate that
+        // genuinely cannot mail still reaches idle in bounded turns.
+        if (!budgetSent && budgetNudges < MAX_BUDGET_NUDGES) {
+          budgetNudges++;
+          triologue.note(
+            'REMINDER',
+            'Request a time budget from lead via mail_to(name="lead", eta=<seconds>, title="<subject>", content="<details>").'
+          );
+        } else if (!budgetSent) {
+          triologue.note(
+            'SYSTEM',
+            `The time-budget reminder was suppressed after ${MAX_BUDGET_NUDGES} attempts — mail_to is evidently ` +
+              `unavailable to this teammate. Deliver in your reply instead: your ending words are mailed to the lead ` +
+              `automatically on a text-only turn with no open todos.`
+          );
         } else {
           triologue.note(
             'REMINDER',
@@ -650,8 +883,12 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
         continue;
       }
 
-      // Tool calls present — this is forward progress; clear the empty-turn streak.
+      // Tool calls present — this is forward progress. BOTH stall counters are
+      // per-CONSECUTIVE-run measures, so a turn that produced a tool call ends
+      // the run: a productive teammate must never be blocked by text-only turns
+      // scattered between successful tool calls.
       emptyTurnRetries = 0;
+      noToolStreak = 0;
 
       // There are tool calls — register assistant message with pending tool calls
       triologue.agent(assistantMessage.content || '', toolCalls, { reasoningContent });
@@ -679,6 +916,12 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
 
           // Track budget from mail_to call.
           //
+          // A REJECTED call must not latch `budgetSent`: mail_to.ts returns
+          // without emitting `eta_update` when eta is missing, non-integer or
+          // above 86400s, so a latched flag would hide the missing budget from
+          // the nudge and the heartbeat (and the lead would never get a
+          // deadline). Only a successful call with eta>0 counts as declared.
+          //
           // The deadline must be refreshed on EVERY eta>0 mail — not only the
           // first — otherwise a teammate's own view of its budget freezes at
           // the initial eta while the LEAD's view keeps extending (mail_to.ts
@@ -695,23 +938,23 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // the turn cap after an extension and makes the nudge followable.
           //
           // `budgetSent` remains a one-way latch (it gates the "request a
-          // budget" nudge and the heartbeat), so the one-time side effects
-          // (startTime / lastHeartbeatTime) are initialized only on the first
-          // budget — heartbeat elapsed time must not reset on each extension.
-          if (toolName === 'mail_to') {
+          // budget" nudge); the heartbeat's time base is `startTime`, set once
+          // at the top of the loop and never re-anchored here — elapsed must
+          // not restart on every extension.
+          if (toolName === 'mail_to' && !isErrorResult(output)) {
             const eta = args?.eta as number | undefined;
-            if (eta && eta > 0) {
-              const firstBudget = !budgetSent;
+            if (typeof eta === 'number' && eta > 0) {
               budgetSent = true;
               deadlineMs = Date.now() + eta * 1000;
-              if (firstBudget) {
-                startTime = Date.now();
-                lastHeartbeatTime = Date.now();
-              }
             }
           }
 
           // Heartbeat every 30s to lead.
+          //
+          // Gated on `workStarted`, not `budgetSent`: the beat is the lead's
+          // only liveness evidence for a teammate that never declared (or was
+          // not allowed to declare) a budget, and withholding it is exactly what
+          // makes such a teammate indistinguishable from a dead one.
           //
           // Observation, not wake-up: this goes over `brief` (the `type:'log'`
           // IPC path the parent renders as an `@<name>/progress` line), NOT the
@@ -720,12 +963,12 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // COLLECT->LLM->STOP (a 30s beat beats the 60s wait valve, so the
           // cycle never ends). `mail` = "there is something to act on";
           // `brief` = "here is something to watch".
-          if (budgetSent && Date.now() - lastHeartbeatTime >= HEARTBEAT_INTERVAL_MS) {
+          if (workStarted && Date.now() - lastHeartbeatTime >= HEARTBEAT_INTERVAL_MS) {
             const elapsed = Math.round((Date.now() - startTime) / 1000);
-            ctx.core.brief('info', 'progress', `${elapsed}s elapsed, still working.`);
+            const budget = budgetSent ? '' : ', budget not declared';
+            ctx.core.brief('info', 'progress', `${elapsed}s elapsed, still working${budget}.`);
             lastHeartbeatTime = Date.now();
           }
-
           // Confusion scoring based on tool classification
           // Check for repetition (same tool in last 5 calls)
           const isRepetition = recentToolCalls.includes(toolName);

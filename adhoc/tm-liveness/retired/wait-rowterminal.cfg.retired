@@ -1,0 +1,10 @@
+CONSTANT Names = {"a", "b"}
+CONSTANT MaxEpoch = 4
+CONSTANT DETECT_MODE = "row-terminal"
+CONSTANT READ_MODE = "snapshot"
+SPECIFICATION Spec
+CHECK_DEADLOCK FALSE
+INVARIANT TypeOK
+INVARIANT IdenticalOutcomeStillReported
+INVARIANT BystanderExcluded
+INVARIANT ReadDoesNotConsume

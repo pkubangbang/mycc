@@ -62,6 +62,49 @@ export class ChildTeam implements TeamModule {
   }
 
   /**
+   * FORBIDDEN: the wait ledger belongs to the parent process — a child has no
+   * roster to record phase ends against.
+   */
+  beginWaitLedger(): never {
+    throw new Error('FORBIDDEN: beginWaitLedger not available to child');
+  }
+
+  /**
+   * FORBIDDEN: the wait interval is closed by the parent that opened it.
+   */
+  endWaitInterval(_token?: number): never {
+    throw new Error('FORBIDDEN: endWaitInterval not available to child');
+  }
+
+  /**
+   * FORBIDDEN: a child cannot observe another teammate's phase end.
+   */
+  getWaitPhaseEnds(): never {
+    throw new Error('FORBIDDEN: getWaitPhaseEnds not available to child');
+  }
+
+  /**
+   * FORBIDDEN: no child drives a wait, so none of them owns an interval.
+   */
+  continueWaitInterval(): never {
+    throw new Error('FORBIDDEN: continueWaitInterval not available to child');
+  }
+
+  /**
+   * FORBIDDEN: interval ownership is the parent's, along with the wait itself.
+   */
+  ownsWaitInterval(_token: number): never {
+    throw new Error('FORBIDDEN: ownsWaitInterval not available to child');
+  }
+
+  /**
+   * FORBIDDEN: lost ring history is the reader's finding, recorded by the parent.
+   */
+  getLostHistory(): never {
+    throw new Error('FORBIDDEN: getLostHistory not available to child');
+  }
+
+  /**
    * FORBIDDEN: a child has no roster, so it cannot know any teammate's budget
    */
   getTeammateEtaDeadline(): never {
