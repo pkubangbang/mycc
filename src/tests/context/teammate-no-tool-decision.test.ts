@@ -212,4 +212,37 @@ describe('decideNoToolCall — branch priority', () => {
       'emptyGiveUp'
     );
   });
+
+  it('a tool call between text-only turns restarts the streak', () => {
+    // The counter is a per-CONSECUTIVE-run measure. The worker clears it on
+    // every turn that produced a tool call; replaying that lifecycle here is
+    // the only way to prove a productive teammate cannot be blocked by
+    // text-only turns scattered between successful tool calls.
+    const open = state();
+    let streak = 0;
+    for (let cycle = 0; cycle < MAX_ALLOWED_NO_TOOL_TURNS * 3; cycle++) {
+      const verdict = decideNoToolCall(open, streak);
+      expect(verdict.decision).toBe('nudge');
+      streak = verdict.noToolStreak;
+      // …then a tool call: the worker resets the streak to 0.
+      streak = 0;
+    }
+    expect(streak).toBe(0);
+  });
+
+  it('blocking is reached on the turn AFTER the tolerated allowance', () => {
+    const open = state();
+    let streak = 0;
+    let blockedAt = -1;
+    for (let turn = 1; turn <= MAX_ALLOWED_NO_TOOL_TURNS + 1; turn++) {
+      const verdict = decideNoToolCall(open, streak);
+      if (verdict.decision === 'blocked') {
+        blockedAt = turn;
+        break;
+      }
+      streak = verdict.noToolStreak;
+    }
+    // The constant counts TOLERATED turns; the notice reports the same number.
+    expect(blockedAt).toBe(MAX_ALLOWED_NO_TOOL_TURNS + 1);
+  });
 });

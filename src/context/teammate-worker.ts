@@ -722,6 +722,11 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           if (result === 'shutdown') {
             process.exit(0);
           }
+          // Re-arm the phase-local counters: the phase can be woken by fresh
+          // mail, and a new phase must not inherit the exhausted one's streak.
+          budgetNudges = 0;
+          noToolStreak = 0;
+          emptyTurnRetries = 0;
           continue;
         }
 
@@ -765,7 +770,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
           // so the pair was not redundancy, it was the same event delivered
           // twice, with one write failure able to kill both. The single notice
           // below carries everything the lead needs to act.
-          const streakNote = `${MAX_ALLOWED_NO_TOOL_TURNS} turns with no tool call`;
+          const streakNote = `${MAX_ALLOWED_NO_TOOL_TURNS + 1} turns with no tool call`;
           const delivered = sendTerminalMail(
             'Teammate phase blocked',
             `${assistantMessage.content || '(no content)'}
@@ -816,8 +821,12 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
         continue;
       }
 
-      // Tool calls present — this is forward progress; clear the empty-turn streak.
+      // Tool calls present — this is forward progress. BOTH stall counters are
+      // per-CONSECUTIVE-run measures, so a turn that produced a tool call ends
+      // the run: a productive teammate must never be blocked by text-only turns
+      // scattered between successful tool calls.
       emptyTurnRetries = 0;
+      noToolStreak = 0;
 
       // There are tool calls — register assistant message with pending tool calls
       triologue.agent(assistantMessage.content || '', toolCalls, { reasoningContent });
