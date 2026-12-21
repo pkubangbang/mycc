@@ -1,14 +1,44 @@
-states/
-*.TTrace_*
-.mycc-tlc*/
+# Only two things belong in the repo here:
+#   1. the models        *.tla
+#   2. the reports       *.md
+# Everything else is the residue of a TLC run -- the cfg constant matrix,
+# run logs, TTrace dumps and per-run state directories -- and is regenerable.
+# The claim matrix itself lives in the models and in the reports, so a .cfg
+# left on disk is a one-off combination, not the source of truth.
 
-# TLC state/fingerprint dumps written under per-run metadirs such as
-# mb-R1_AuthorityIsSingleSource/<timestamp>/. Only the .cfg matrix and the
-# run scripts belong in the repo.
+# TLC state/fingerprint dumps
 *.st
 *.fp
 
-# TLC per-run metadirs: the spec, the cfg matrix and the run scripts belong
-# in the repo; the outputs of a run are regenerable and stay local.
+# TLC trace dump: <Spec>_TTrace_<epoch>.tla
+*_TTrace_*
+
+# Per-run metadirs (mb-*, mbx-*, md-*, ms-*, mq-*, rounds/, reports/) and the
+# scratch dirs TLC writes its own outputs into.
 *-*[0-9][0-9][0-9][0-9][0-9][0-9]/
+md-*/
+mb-*/
+mb2-*/
+mbx-*/
+mq-*/
+ms-*/
+ms2-*/
+reports/
+rounds/
+.mycc-tlc*/
+.mycc-[0-9]*/
+.mycc-tmp/
+
+# Run output next to the source
+*.log
 *.err
+states/
+
+# Constant matrices and one-off run configs
+*.cfg
+*.base
+
+# Scratch generators
+*.ps1.base
+*.txt
+*.bak
