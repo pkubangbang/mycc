@@ -1183,17 +1183,36 @@ Answer: ${answer}
    * TRUE when a teammate's terminal report may be in flight but not yet
    * recorded.
    *
-   * The worker's terminal path writes the report to the mailbox FIRST and sends
-   * `terminal_idle` over async IPC LAST, so a mailbox wake is visible strictly
-   * before the ledger can be. Only the parent can see that IPC land, which is
-   * why the mark is set when the terminal sequence's FIRST message arrives and
-   * cleared when the outcome is recorded — no status field can serve as a proxy
-   * for it (the worker announces `idle` after the very IPC this waits for).
+   * The worker's terminal path opens the window (`terminal_begin`) BEFORE the
+   * mailbox write and sends `terminal_idle` over async IPC after it, so a
+   * mailbox wake is visible strictly before the ledger can be. Only the parent
+   * can see that IPC land, which is why the mark is set when the terminal
+   * sequence's FIRST message arrives — `closePhase` in the worker guarantees
+   * that message precedes the write — and cleared when the outcome is recorded.
+   * No status field can serve as a proxy for it (the worker announces `idle`
+   * after the very IPC this waits for).
+   *
+   * The mark is DROPPED for a teammate that is no longer `working`. A worker
+   * killed between the window and `terminal_idle` never clears it itself, and
+   * leaving it set would defer every later mailbox wake of a live wait on a
+   * report that can never arrive. The evidence that the sequence is over is the
+   * process itself: a teammate that is idle/shutdown is not mid-terminal, so it
+   * cannot still be about to record one. `enterIdleState` is entered AFTER
+   * `closePhase` returns, so a teammate whose report did land is already
+   * projected before this check runs.
    */
   private terminalInFlight(names: Iterable<string>): boolean {
     if (!this.waitRecording) return false;
-    for (const name of names) if (this.terminalReportsInFlight.has(name)) return true;
-    return false;
+    let any = false;
+    for (const name of names) {
+      if (!this.terminalReportsInFlight.has(name)) continue;
+      if (this.statuses.get(name) !== 'working') {
+        this.terminalReportsInFlight.delete(name);
+        continue;
+      }
+      any = true;
+    }
+    return any;
   }
 
   /**

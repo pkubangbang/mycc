@@ -309,10 +309,10 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
   });
 
   it('defers a mail wake while a terminal report is still in flight', async () => {
-    // The worker writes the mailbox FIRST and sends `terminal_idle` over async
-    // IPC LAST, so a mail wake is visible before the ledger can be filled.
-    // The wait must give the IPC one tick before treating the mail as the
-    // outcome, and it must do so a BOUNDED number of times.
+    // The worker opens the terminal window BEFORE the mailbox write and sends
+    // `terminal_idle` over async IPC after it, so a mail wake is visible before
+    // the ledger can be filled. The wait must give the IPC one tick before
+    // treating the mail as the outcome.
     MemoryStore.createTeammate('mailer', 'coder', 'task');
     const { ctx, handle } = makeContext();
     let mail = false;
@@ -320,25 +320,64 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     mailState.hasNewMails = () => mail;
     await handle('mailer', { type: 'status', status: 'working' });
 
-    // The worker's FIRST terminal message is what opens the in-flight window:
-    // without it the parent has no evidence a report is on the wire, and the
-    // mail wake is returned immediately (correct — an unrelated mail must not
-    // cost a tick).
-    await handle('mailer', { type: 'terminal_reason', reason: 'completed', delivery: 'delivered' });
+    // `closePhase` sends exactly this first, before writing the mailbox: without
+    // it the parent has no evidence a report is on the wire, and the mail wake
+    // is returned immediately (correct — unrelated mail must not cost a tick).
+    await handle('mailer', { type: 'terminal_begin' });
 
     ctx.team.beginWaitLedger();
     const wait = ctx.team.awaitTeammates({ timeoutMs: 4000 });
-    // Terminal sequence: mailbox first …
+    // Terminal sequence: mailbox write …
     mail = true;
-    // … IPC one tick later, exactly as the worker sends it.
+    // … then the outcome IPC one tick later.
     later(handle, 'mailer', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' }, 200);
 
     const reason = await wait;
-    // Either wake is a correct end: once the deferred IPC lands the wait
-    // resolves on `all done`, and while the teammate is still working it
-    // resolves on `mail`. What must NEVER happen is `mail` returning with an
-    // empty ledger — that is the race the deferral closes.
+    // Once the deferred IPC lands the wait resolves on `all done`; while the
+    // teammate is still working it resolves on `mail`. What must NEVER happen is
+    // `mail` returning with an empty ledger — the race the deferral closes.
     expect(['mail', 'all done']).toContain(reason);
+    if (reason === 'mail') {
+      expect(ctx.team.getWaitPhaseEnds(), 'a mail wake must not pre-empt the outcome').not.toEqual([]);
+    }
+  });
+
+  it('a report that never arrives does not defer the NEXT wait', async () => {
+    // A worker killed between `terminal_begin` and `terminal_idle` never clears
+    // its own mark. If the parent kept it, every later mailbox wake would burn
+    // a tick on a report that can no longer arrive. The evidence the sequence
+    // is over is the process: a teammate that is no longer `working` cannot be
+    // mid-terminal.
+    MemoryStore.createTeammate('doomed', 'coder', 'task');
+    MemoryStore.createTeammate('busy', 'coder', 'other task');
+    const { ctx, handle } = makeContext();
+    let mail = false;
+    const mailState = ctx.mail as unknown as { hasNewMails: () => boolean };
+    mailState.hasNewMails = () => mail;
+
+    await handle('doomed', { type: 'status', status: 'working' });
+    await handle('busy', { type: 'status', status: 'working' });
+    // The window opens and the worker dies before recording anything.
+    await handle('doomed', { type: 'terminal_begin' });
+    // The parent then sees it leave the working set (the crash path).
+    await handle('doomed', { type: 'status', status: 'idle' });
+
+    ctx.team.beginWaitLedger();
+    const wait = ctx.team.awaitTeammates({ timeoutMs: 4000 });
+    mail = true;
+    // Polling happens on each tick, so the number of calls to the mail check is
+    // the number of ticks the wait spent — a WALL-CLOCK-free witness (a tick is
+    // 1s, which makes timing assertions flaky under a loaded suite).
+    const probes = () => (mailState.hasNewMails as unknown as { mock?: { calls: unknown[] } }).mock?.calls.length;
+    mailState.hasNewMails = vi.fn(() => mail);
+    const reason = await wait;
+    const ticks = probes() ?? 0;
+
+    // A stale mark burns one extra tick before `mail` is returned (the first
+    // deferred wake), so two calls mean the deferral was paid; one means the
+    // stale entry was dropped before it could cost anything.
+    expect(reason).toBe('mail');
+    expect(ticks, 'a dead teammate must not defer the wake of a later wait').toBe(1);
   });
 
   it('two consecutive reads of the ledger see the same entries', async () => {
