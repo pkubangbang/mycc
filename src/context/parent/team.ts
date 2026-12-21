@@ -449,6 +449,12 @@ Answer: ${answer}
       const status: TeammateStatus = crashed ? 'failed' : 'shutdown';
       this.statuses.set(name, status);
       MemoryStore.updateTeammateStatus(name, status);
+      // A crash is not a finished phase, so the reason the LAST phase left on
+      // the row is no longer true: it says "completed" for a process that died
+      // inside the next one. Clearing it here keeps the wait receipt's row
+      // fallback from reviving a stale outcome — the crash itself is recorded
+      // below as a phase end.
+      if (crashed) MemoryStore.updateTeammateTerminalReason(name, undefined);
       // A crash is a PHASE END the wait must see. Without this the row says
       // `failed` while the ledger stays empty, so a wait woken by the failure
       // returns a receipt with NO terminal section at all — the lead reads
@@ -1064,18 +1070,25 @@ Answer: ${answer}
    * re-read between them; each slice must not erase the outcomes the previous
    * one observed, or the receipt would only describe the last slice. The
    * roster and the named scope are re-read (a teammate spawned mid-wait belongs
-   * to the same wait), and a SUPERSEDED token is rejected: an aborted earlier
-   * wait keeps running in the background and must not re-open the interval a
-   * later wait has since owned.
+   * to the same wait).
+   *
+   * OWNERSHIP IS MINTED BY `beginWaitLedger` ALONE. A slice is not a new wait:
+   * the token identifies the LOGICAL wait, so continuing must leave it (and
+   * `waitIntervalOwner`) untouched. Rotating it here made every
+   * `endWaitInterval(token)` stale — the tool holds the token its own `begin`
+   * returned — and the interval then stayed open after `tm_await` returned,
+   * attributing later terminal events to a wait that had already finished.
+   *
+   * A SUPERSEDED token is still rejected: an aborted wait keeps running in the
+   * background after the tool returned, and its slices must not re-open the
+   * interval a later wait has since owned.
    */
   continueWaitInterval(name?: string, token?: number): number {
     if (token !== undefined && token !== this.waitIntervalOwner) return this.waitIntervalOwner ?? token;
     this.namedWaitTarget = name;
     this.waitRoster = new Set(MemoryStore.listTeammates().map((t) => t.name));
-    this.waitTokenSeq += 1;
-    this.waitIntervalOwner = this.waitTokenSeq;
     this.waitRecording = true;
-    return this.waitIntervalOwner;
+    return this.waitIntervalOwner ?? token ?? 0;
   }
 
   /**
@@ -1108,10 +1121,20 @@ Answer: ${answer}
    */
   private recordPhaseEndDuringWait(sender: string, reason: TeammateTerminalReason, delivery: TeammateDelivery): void {
     if (this.namedWaitTarget !== undefined && this.namedWaitTarget !== sender) return;
-    // A teammate spawned at `tm_create` may have no status entry yet, so the
-    // scope check reads the roster snapshot taken when the wait began — the
-    // same race that broke every previous implementation.
-    if (this.waitRoster && !this.waitRoster.has(sender)) return;
+    // SCOPE: was this teammate part of the wait? A teammate spawned at
+    // `tm_create` may have no status entry yet, so the roster — not
+    // `statuses` — answers. The roster is re-read HERE rather than only at the
+    // interval's entry points: one `awaitTeammates` call polls for up to a
+    // whole slice, and a teammate spawned inside that window belongs to the
+    // same wait. A snapshot taken at entry would silently drop its phase end
+    // for the rest of the slice.
+    if (
+      this.waitRoster &&
+      !this.waitRoster.has(sender) &&
+      !MemoryStore.listTeammates().some((t) => t.name === sender)
+    ) {
+      return;
+    }
     // Past the end of the interval the event belongs to no wait: `endWaitInterval`
     // closed acceptance when the receipt was built.
     if (!this.waitRecording) return;

@@ -112,7 +112,12 @@ export const tmAwaitTool: ToolDefinition = {
       // accepting new events (a phase that ends after this call belongs to no
       // wait) while keeping what it already recorded.
       ctx.team.endWaitInterval(waitToken);
-      const terminal = terminalReceipt(new Map(ctx.team.listTeammates().map((t) => [t.name, t])), phaseEnds, lost);
+      const terminal = terminalReceipt(
+        new Map(ctx.team.listTeammates().map((t) => [t.name, t])),
+        phaseEnds,
+        lost,
+        name
+      );
       if (reason === 'timeout') return reasonToMessage(reason) + teammateEvidence(ctx, name) + terminal;
       return reasonToMessage(reason) + terminal;
     } catch (error: unknown) {
@@ -231,14 +236,30 @@ function teammateEvidence(ctx: AgentContext, name: string | undefined): string {
  * Only `terminalReason` separates those from a genuine completion, so the lead
  * gets the recorded reason per teammate instead of inferring it from `status`.
  *
- * A teammate reported here without a reason is spelled out rather than
- * silently omitted (an old worker row, or a terminal branch that skipped the
- * write) — silence would read as "completed".
+ * TWO sources, in a fixed priority order:
+ *
+ *   1. The INTERVAL ledger (`waitPhaseEnds`) — what this wait watched end. It
+ *      wins because the live row may already describe a LATER phase.
+ *   2. The teammate ROW's own `terminalReason` — an outcome that ENDED before
+ *      this wait began. `beginWaitLedger` clears the ledger, so a teammate
+ *      that hit its cap and went `idle(blocked)` just before `tm_await` is
+ *      otherwise invisible to the receipt, which then answers "All teammates
+ *      finished their work." for a phase that was BLOCKED. The row's reason is
+ *      a finished phase that has not restarted (a new phase clears it), so it
+ *      is the authority for "this teammate is not simply done".
+ *
+ * A teammate in NEITHER source has no outcome this receipt can speak to, and
+ * is spelled out rather than silently omitted (an old worker row, or a
+ * terminal branch that skipped the write) — silence would read as "completed".
  */
 function terminalReceipt(
-  rows: ReadonlyMap<string, { status: string }>,
+  rows: ReadonlyMap<
+    string,
+    { status: string; terminalReason?: TeammateTerminalReason; terminalDelivery?: TeammateDelivery }
+  >,
   waitPhaseEnds: WaitPhaseEnd[],
-  lostHistory: readonly string[] = []
+  lostHistory: readonly string[] = [],
+  askedFor?: string
 ): string {
   // A teammate whose ring overwrote records this side never admitted has a
   // phase the ledger CANNOT describe. Reported before (and independently of)
@@ -250,18 +271,34 @@ function terminalReceipt(
       : `\nUnobserved outcomes (state history overwritten before it reached you — the ring dropped ${lostHistory.length} teammate(s)' records):\n${lostHistory
           .map((name) => `- ${name}: UNOBSERVED — a phase may have ended without its outcome reaching you`)
           .join('\n')}\nDo not read their silence as "nothing happened"; re-run tm_await or ask them directly.`;
-  if (waitPhaseEnds.length === 0) return lost;
-  const scoped = waitPhaseEnds.map((end) => {
-    const row = rows.get(end.name);
-    // The ledger's outcome wins: the live row may already describe a LATER
-    // phase, while the ledger holds what THIS wait observed.
-    return {
-      name: end.name,
-      reason: end.reason,
-      delivery: end.delivery,
-      status: row?.status ?? 'idle'
-    };
-  });
+
+  // Per teammate: the interval ledger's entry wins; otherwise the row's own
+  // recorded outcome stands in for a phase that ended BEFORE this wait.
+  //
+  // The ledger applies the wait's SCOPE (a NAMED wait only records its target);
+  // the row fallback must apply the SAME scope, or asking after one teammate
+  // would report every bystander that happens to be sitting on a finished
+  // phase.
+  const byName = new Map<string, { reason?: TeammateTerminalReason; delivery?: TeammateDelivery }>();
+  for (const end of waitPhaseEnds) byName.set(end.name, { reason: end.reason, delivery: end.delivery });
+  for (const [name, row] of rows) {
+    if (askedFor !== undefined && name !== askedFor) continue;
+    const observed = byName.get(name);
+    // A ledger entry is a phase THIS wait watched — a row cannot improve on it.
+    if (observed) continue;
+    // No row reason = the teammate is resting between phases with nothing
+    // finished, so it is not part of the outcome block at all.
+    if (row.terminalReason === undefined) continue;
+    byName.set(name, { reason: row.terminalReason, delivery: row.terminalDelivery });
+  }
+  if (byName.size === 0) return lost;
+
+  const scoped = Array.from(byName, ([name, outcome]) => ({
+    name,
+    reason: outcome.reason,
+    delivery: outcome.delivery,
+    status: rows.get(name)?.status ?? 'idle'
+  }));
   const lines = scoped.map(
     (t) => `- ${t.name}: ${terminalReasonText(t.reason)}${deliveryText(t.delivery)} (status=${t.status})`
   );

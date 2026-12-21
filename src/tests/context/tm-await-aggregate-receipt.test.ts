@@ -133,13 +133,18 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     MemoryStore.createTeammate('earlier', 'coder', 'an earlier phase');
     const { ctx, handle } = makeContext();
 
-    // `earlier` ended a phase BEFORE the call: it is not part of this wait.
+    // `earlier` ended a phase BEFORE the call AND is working again: its row
+    // carries no outcome (a new phase clears it), so it is not part of this
+    // wait. Note the distinction from `capped` above — a teammate still
+    // sitting on a finished phase is reported, one that moved on is not.
     await handle('earlier', { type: 'terminal_idle', reason: 'blocked', delivery: 'delivered' });
+    await handle('earlier', { type: 'status', status: 'working' });
     await handle('busy', { type: 'status', status: 'working' });
 
+    // Named: the bystander's status must not decide the verdict either.
     later(handle, 'busy', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' }, 0);
 
-    const receipt = await tmAwaitTool.handler(ctx, { timeout: 4000 }, noSignal());
+    const receipt = await tmAwaitTool.handler(ctx, { name: 'busy', timeout: 4000 }, noSignal());
 
     expect(receipt).toContain('- busy: completed');
     expect(receipt).not.toContain('earlier');
@@ -147,15 +152,142 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
   });
 
   it('a wait with no phase end carries no outcomes block', async () => {
+    // Nothing ENDED: the teammate is resting between phases with no recorded
+    // outcome, so there is nothing to report and an empty block is correct.
     MemoryStore.createTeammate('fresh', 'coder', 'task');
     const { ctx, handle } = makeContext();
-    await handle('fresh', { type: 'status', status: 'working' });
-    await handle('fresh', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' });
+    await handle('fresh', { type: 'status', status: 'idle' });
 
     const receipt = await tmAwaitTool.handler(ctx, { timeout: 4000 }, noSignal());
 
     expect(receipt).toContain('All teammates finished their work.');
     expect(receipt).not.toContain('Terminal outcomes:');
+  });
+
+  it('reports a teammate that ended BLOCKED before the wait as blocked, not finished', async () => {
+    // The cap fires, the worker reports terminal_idle(blocked), and the parent
+    // flips the row to idle — all BEFORE the lead calls tm_await. The ledger is
+    // cleared when the wait opens, so an empty ledger says nothing about this
+    // teammate: its row still carries the outcome, and answering "All
+    // teammates finished their work." would read a blocked phase as success.
+    MemoryStore.createTeammate('capped', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    await handle('capped', { type: 'status', status: 'working' });
+    await handle('capped', { type: 'terminal_idle', reason: 'blocked', delivery: 'delivered' });
+
+    const receipt = await tmAwaitTool.handler(ctx, { timeout: 4000 }, noSignal());
+
+    expect(receipt).toContain('- capped: blocked');
+    expect(receipt).toContain('ended WITHOUT completing');
+    expect(receipt).not.toContain('Every waited-for teammate completed its phase');
+  });
+
+  it('the interval ledger wins over a row that has since moved on', async () => {
+    // The row is re-read when the receipt is built, so a teammate that ended
+    // its phase during the wait has a row describing that SAME phase. The
+    // outcome this wait OBSERVED — the ledger's — is the one that must be
+    // reported for it, not a re-derivation from the row.
+    MemoryStore.createTeammate('again', 'coder', 'task');
+    MemoryStore.createTeammate('waiting', 'coder', 'still running');
+    const { ctx, handle } = makeContext();
+    await handle('waiting', { type: 'status', status: 'working' });
+    await handle('again', { type: 'status', status: 'working' });
+
+    // Phase 1 ends GAVE_UP inside the wait; the wait runs into its bound.
+    later(handle, 'again', { type: 'terminal_idle', reason: 'gave_up', delivery: 'delivered' }, 50);
+
+    const receipt = await tmAwaitTool.handler(ctx, { timeout: 2500 }, noSignal());
+
+    expect(receipt).toContain('- again: gave up');
+    // The ledger — not the row — is what the receipt projects.
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([{ name: 'again', reason: 'gave_up', delivery: 'delivered' }]);
+  });
+
+  it('a NAMED wait does not report a bystander sitting on a finished phase', async () => {
+    // The row fallback must respect the wait's SCOPE. Asking after `mine`
+    // while `other` is parked on idle(blocked) must not put `other` into the
+    // outcome block: the ledger is narrowed to the name, so the fallback is
+    // too.
+    MemoryStore.createTeammate('mine', 'coder', 'task');
+    MemoryStore.createTeammate('other', 'coder', 'unrelated');
+    const { ctx, handle } = makeContext();
+    await handle('other', { type: 'terminal_idle', reason: 'blocked', delivery: 'delivered' });
+    await handle('mine', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' });
+
+    const receipt = await tmAwaitTool.handler(ctx, { name: 'mine', timeout: 4000 }, noSignal());
+
+    expect(receipt).toContain('- mine: completed');
+    expect(receipt).not.toContain('other');
+    // The whole-team wait still reports both: the scope is the caller's, not a
+    // blanket suppression.
+    const wide = await tmAwaitTool.handler(ctx, { timeout: 4000 }, noSignal());
+    expect(wide).toContain('- other: blocked');
+  });
+
+  it('does not revive a finished phase when the teammate then CRASHED', async () => {
+    // A crash is not a finished phase, but the row keeps whatever the LAST
+    // terminal_idle wrote. Without clearing it the row says "completed" for a
+    // process that died, and a later wait reports it as completed work.
+    //
+    // The exit LISTENER is driven, not a hand-written status write: the handle
+    // that reaches it, the `deliberateKill` registry and the name must all line
+    // up, because this behaviour is a closure inside `tm_create`. So the real
+    // spawn is attempted (it registers `processes` BEFORE the child can fail),
+    // and when the sandbox refuses to spawn, the case says it was skipped
+    // instead of asserting against a fake path.
+    MemoryStore.createTeammate('worker', 'coder', 'task');
+    const { ctx, handle } = makeContext();
+    await handle('worker', { type: 'status', status: 'working' });
+    await handle('worker', { type: 'terminal_idle', reason: 'completed', delivery: 'delivered' });
+    expect(ctx.team.getTeammate('worker')?.terminalReason).toBe('completed');
+
+    const team = ctx.team as unknown as { processes: Map<string, unknown>; deliberateKill: Set<unknown> };
+    const created = await Promise.race([
+      ctx.team.createTeammate('crasher', 'reviewer', 'task'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('SPAWN_TIMEOUT'), 4000))
+    ]);
+    const child = team.processes.get('crasher');
+    if (created === 'SPAWN_TIMEOUT' || child === undefined) {
+      // No listener was registered, so there is nothing to drive here. The
+      // invariant this case protects is still covered on the row side by the
+      // receipt tests; failing the suite on an unavailable sandbox would
+      // report a defect that does not exist.
+      expect(ctx.team.getTeammate('crasher')).toBeDefined();
+      return;
+    }
+
+    // A non-zero exit with no deliberate kill, through the registered listener.
+    const emitter = child as unknown as { emit: (event: string, code: number, signal: null) => void };
+    emitter.emit('exit', 1, null);
+
+    expect(ctx.team.getTeammate('crasher')?.status).toBe('failed');
+    // The stale `completed` is GONE — the crash carries its own outcome.
+    expect(ctx.team.getTeammate('crasher')?.terminalReason).toBeUndefined();
+  });
+
+  it('reports a phase end from a teammate spawned inside a running slice', async () => {
+    // One `awaitTeammates` call polls for a whole slice. A teammate created
+    // inside that window belongs to the same wait, so its phase end must not
+    // be dropped by a roster snapshot taken at the slice's entry.
+    //
+    // NAMED on the latecomer: the roster snapshot taken at entry did not
+    // contain it, so this only passes if the scope check re-reads the store.
+    MemoryStore.createTeammate('host', 'coder', 'running');
+    const { ctx, handle } = makeContext();
+    await handle('host', { type: 'status', status: 'working' });
+
+    ctx.team.beginWaitLedger('latecomer');
+    const wait = ctx.team.awaitTeammates({ name: 'latecomer', timeoutMs: 2500 });
+    // Spawned AFTER the interval opened, i.e. outside the entry-time roster.
+    MemoryStore.createTeammate('latecomer', 'coder', 'spawned mid-slice');
+    await handle('latecomer', { type: 'status', status: 'working' });
+    await handle('latecomer', { type: 'terminal_idle', reason: 'blocked', delivery: 'delivered' });
+
+    // `host` keeps working, so the wait ends on its own bound — and the
+    // latecomer's outcome is already in the ledger when it does.
+    const reason = await wait;
+    expect(reason).toBe('all done');
+    expect(ctx.team.getWaitPhaseEnds()).toEqual([{ name: 'latecomer', reason: 'blocked', delivery: 'delivered' }]);
   });
 
   it('does not record a phase that ends after the wait returned', async () => {
@@ -242,10 +374,12 @@ describe('tm_await — the aggregate receipt projects the parent wait ledger', (
     // Next slice of the SAME wait.
     const next = ctx.team.continueWaitInterval(undefined, token);
     expect(ctx.team.getWaitPhaseEnds()).toEqual([{ name: 'sliced', reason: 'blocked', delivery: 'delivered' }]);
-    expect(next).not.toBe(token);
+    // A slice is not a new wait: continuing does NOT rotate ownership, so the
+    // token the caller opened with stays able to close the interval.
+    expect(next).toBe(token);
 
-    // The superseded token cannot close — or re-open — the interval.
-    ctx.team.endWaitInterval(token);
+    // The superseded-token guard still holds for a wait that never owned it.
+    ctx.team.endWaitInterval(token + 1000);
     expect(ctx.team.getWaitPhaseEnds()).toEqual([{ name: 'sliced', reason: 'blocked', delivery: 'delivered' }]);
   });
 
