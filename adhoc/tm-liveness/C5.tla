@@ -40,10 +40,10 @@ RECD == {"nothing", "working", "idle", "done", "dead"}
 Keys == Names \cup {<<n, k>> : n \in Names, k \in 1..2}
 
 VARIABLES logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-          syncQ, inInterval, asserted, ret, step
+          syncQ, hint, inInterval, asserted, ret, step
 
 vars == <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-          syncQ, inInterval, asserted, ret, step>>
+          syncQ, hint, inInterval, asserted, ret, step>>
 
 Zeroes == [n \in Names |-> 0]
 Falses == [n \in Names |-> FALSE]
@@ -67,6 +67,7 @@ Init ==
   /\ wire = Nothings
   /\ wDone = Falses
   /\ syncQ = <<>>
+  /\ hint = <<>>
   /\ inInterval = Falses
   /\ asserted = Nothings
   /\ ret = FALSE
@@ -74,6 +75,37 @@ Init ==
 
 FeedQ(n, i) ==
   IF SOURCE = "log" \/ Len(syncQ) >= 1 THEN syncQ ELSE Append(syncQ, <<n, i>>)
+
+(***************************************************************************)
+(* THE WAKE HINT — a channel of its OWN, independent of SOURCE.             *)
+(*                                                                          *)
+(* `FeedQ` welds the wake to SOURCE (it is a no-op under SOURCE="log"), so  *)
+(* "does a hint move the cursor" could never be separated from "which       *)
+(* channel is the authority" — the HINT knob was dead. The hint below has   *)
+(* its own delivery rules: `LoseHint` drops it (a lost wake costs latency,  *)
+(* not state — N2), `ConsumeHint` only moves `seen`, never `cur`, so        *)
+(* `ApplyNext` remains the sole cursor mover under HINT="hintonly" (N7).    *)
+(***************************************************************************)
+RaiseHint(n, i) ==
+  /\ Len(hint) < MaxLen
+  /\ hint' = Append(hint, <<n, i>>)
+  /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
+                 syncQ, inInterval, asserted, ret, step>>
+
+LoseHint ==
+  /\ hint # <<>>
+  /\ hint' = <<>>
+  /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
+                 syncQ, inInterval, asserted, ret, step>>
+
+ConsumeHint ==
+  /\ hint # <<>>
+  /\ LET ev == Head(hint)
+         m == ev[1]
+     IN /\ hint' = Tail(hint)
+        /\ seen' = [seen EXCEPT ![m] = IF seen[m] > ev[2] THEN seen[m] ELSE ev[2]]
+        /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, wire, wDone,
+                       syncQ, inInterval, asserted, ret, step, hint>>
 
 (***************************************************************************)
 (* WRITER                                                                    *)
@@ -87,7 +119,7 @@ Write(n, k) ==
         /\ syncQ' = FeedQ(n, i)
         /\ inInterval' = [inInterval EXCEPT ![n] =
              IF INTERVAL = "atomic" /\ k = "done" /\ ~ret THEN TRUE ELSE inInterval[n]]
-        /\ UNCHANGED <<alive, inc, cur, ledger, seen, wire, wDone, asserted, ret, step>>
+        /\ UNCHANGED <<alive, inc, cur, ledger, seen, wire, wDone, asserted, ret, step, hint>>
 
 OpenInterval(n) ==
   /\ INTERVAL = "split"
@@ -95,7 +127,7 @@ OpenInterval(n) ==
   /\ logK[n][len[n]] = "done"
   /\ inInterval' = [inInterval EXCEPT ![n] = TRUE]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, asserted, ret, step>>
+                 syncQ, asserted, ret, step, hint>>
 
 DieRecorded(n) ==
   /\ DEATH = "recorded"
@@ -108,7 +140,7 @@ DieRecorded(n) ==
         /\ syncQ' = FeedQ(n, i)
         /\ alive' = [alive EXCEPT ![n] = FALSE]
         /\ UNCHANGED <<inc, cur, ledger, seen, wire, wDone, inInterval,
-                       asserted, ret, step>>
+                       asserted, ret, step, hint>>
 
 (* The silent death the new protocol must rule out: no record, only a status
    flip the replay can never see. *)
@@ -117,7 +149,7 @@ DieSilent(n) ==
   /\ alive[n]
   /\ alive' = [alive EXCEPT ![n] = FALSE]
   /\ UNCHANGED <<logK, logI, len, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, inInterval, asserted, ret, step>>
+                 syncQ, inInterval, asserted, ret, step, hint>>
 
 Respawn(n) ==
   /\ ~alive[n]
@@ -125,7 +157,7 @@ Respawn(n) ==
   /\ inc' = [inc EXCEPT ![n] = 2]
   /\ alive' = [alive EXCEPT ![n] = TRUE]
   /\ inInterval' = [inInterval EXCEPT ![n] = FALSE]
-  /\ UNCHANGED <<logK, logI, len, cur, ledger, seen, wire, wDone, syncQ,
+  /\ UNCHANGED <<logK, logI, len, cur, ledger, seen, wire, wDone, syncQ, hint,
                  asserted, ret, step>>
 
 (***************************************************************************)
@@ -136,13 +168,13 @@ SendWire(n) ==
   /\ wire' = [wire EXCEPT ![n] = IF len[n] = 0 THEN "idle" ELSE logK[n][len[n]]]
   /\ wDone' = [wDone EXCEPT ![n] = wDone[n] \/ (len[n] > 0 /\ logK[n][len[n]] = "done")]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, syncQ,
-                 inInterval, asserted, ret, step>>
+                 inInterval, asserted, ret, step, hint>>
 
 LoseWire(n) ==
   /\ alive[n]
   /\ wDone' = [wDone EXCEPT ![n] = FALSE]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, syncQ,
-                 inInterval, asserted, ret, step>>
+                 inInterval, asserted, ret, step, hint>>
 
 (***************************************************************************)
 (* READER — reading and applying are separate actions.                       *)
@@ -151,14 +183,14 @@ ReadNext(n) ==
   /\ seen[n] < ReadableLen(n)
   /\ seen' = [seen EXCEPT ![n] = seen[n] + 1]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, wire, wDone, syncQ,
-                 inInterval, asserted, ret, step>>
+                 inInterval, asserted, ret, step, hint>>
 
 ApplyNext(n) ==
   /\ seen[n] > cur[K(n)] /\ seen[n] <= ReadableLen(n)
   /\ ledger' = [ledger EXCEPT ![n] = logK[n][seen[n]]]
   /\ cur' = [cur EXCEPT ![K(n)] = seen[n]]
   /\ UNCHANGED <<logK, logI, len, alive, inc, seen, wire, wDone, syncQ,
-                 inInterval, asserted, ret, step>>
+                 inInterval, asserted, ret, step, hint>>
 
 DrainQ ==
   /\ HINT = "cursor"
@@ -168,26 +200,26 @@ DrainQ ==
      IN /\ syncQ' = Tail(syncQ)
         /\ cur' = [cur EXCEPT ![K(n)] = ev[2]]
         /\ UNCHANGED <<logK, logI, len, alive, inc, ledger, seen, wire, wDone,
-                       inInterval, asserted, ret, step>>
+                       inInterval, asserted, ret, step, hint>>
 
 DropQ ==
   /\ Len(syncQ) > 0
   /\ syncQ' = Tail(syncQ)
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 inInterval, asserted, ret, step>>
+                 inInterval, asserted, ret, step, hint>>
 
 ApplyWire(n) ==
   /\ SOURCE = "wire"
   /\ ledger' = [ledger EXCEPT ![n] = wire[n]]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, seen, wire, wDone, syncQ,
-                 inInterval, asserted, ret, step>>
+                 inInterval, asserted, ret, step, hint>>
 
 ObserveWireEnd(n) ==
   /\ VISIBLE = "wire"
   /\ wDone[n]
   /\ inInterval' = [inInterval EXCEPT ![n] = TRUE]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, asserted, ret, step>>
+                 syncQ, asserted, ret, step, hint>>
 
 (***************************************************************************)
 (* RECEIPT                                                                   *)
@@ -198,7 +230,7 @@ AssertAll ==
         ELSE IF (IF VISIBLE = "wire" THEN wDone[n] ELSE ledger[n] = "done")
              THEN "ended" ELSE "unobserved"]
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, inInterval, ret, step>>
+                 syncQ, inInterval, ret, step, hint>>
 
 StartInterval ==
   /\ ret = TRUE
@@ -206,19 +238,19 @@ StartInterval ==
   /\ asserted' = Nothings
   /\ ret' = FALSE
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, step>>
+                 syncQ, step, hint>>
 
 ReturnWait ==
   /\ ret = FALSE
   /\ ret' = TRUE
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, inInterval, asserted, step>>
+                 syncQ, inInterval, asserted, step, hint>>
 
 Tick ==
   /\ step < MaxStep
   /\ step' = step + 1
   /\ UNCHANGED <<logK, logI, len, alive, inc, cur, ledger, seen, wire, wDone,
-                 syncQ, inInterval, asserted, ret>>
+                 syncQ, inInterval, asserted, ret, hint>>
 
 Next ==
   \/ \E n \in Names, k \in {"working", "idle"} : Write(n, k)
@@ -232,6 +264,8 @@ Next ==
   \/ \E n \in Names : ReadNext(n)
   \/ \E n \in Names : ApplyNext(n)
   \/ DrainQ \/ DropQ
+  \/ (HINT = "hintonly" /\ (ConsumeHint \/ LoseHint))
+  \/ (HINT = "hintonly" /\ \E n \in Names : RaiseHint(n, len[n]))
   \/ \E n \in Names : ApplyWire(n)
   \/ \E n \in Names : ObserveWireEnd(n)
   \/ StartInterval \/ AssertAll \/ ReturnWait \/ Tick
@@ -288,9 +322,26 @@ N6_RespawnGetsOwnCursor ==
   \A n \in Names : inc[n] = 1 \/ cur[K(n)] <= len[n]
 
 (* N7 收敛: a lost wake is repaired by replay alone, so the applied prefix    *)
-(* never contains a hole. REFUTED BY HINT="cursor" (the cursor can be moved  *)
-(* past an unwritten position, leaving an empty slot at or below it).         *)
-(* HOLDS under "hintonly" because only ApplyNext advances the cursor.         *)
+(* never contains a hole.                                                     *)
+(*                                                                          *)
+(* MECHANISM (real, and what the cursor knob is about): under HINT="cursor"  *)
+(* `DrainQ` writes `cur' = ev[2]` — the position the WAKE announced — without *)
+(* applying the record at it. So the wake CAN move the cursor past a position *)
+(* the reader never read, leaving an empty slot at or below `cur`. That is   *)
+(* exactly what a hint must not be allowed to do.                            *)
+(*                                                                          *)
+(* MEASURED, and NOT what the mechanism predicts: under this round's BOUNDED *)
+(* parameters (MaxLen = 3, MaxStep = 8) the "cursor" configuration HOLDS      *)
+(* (259,164 distinct states) — no violation is reproduced. The reason is the *)
+(* bound, not the absence of the mechanism: every `ev[2]` this `FeedQ`       *)
+(* enqueues happens to name a slot that was already written. The mechanism   *)
+(* is therefore DEMONSTRATED BY CONSTRUCTION and NOT REFUTED by this round's *)
+(* search; a non-vacuous refutation needs a larger MaxLen or a dedicated      *)
+(* counterexample config. The model is not bent to manufacture one.          *)
+(*                                                                          *)
+(* HOLDS under "hintonly" because only `ApplyNext` advances the cursor there. *)
+(*                                                                          *)
+(* This is a COVERAGE limitation of a bounded check, recorded as such.       *)
 N7_AppliedPrefixHasNoHole ==
   \A n \in Names : \A i \in 1..cur[K(n)] : logK[n][i] # "empty"
 

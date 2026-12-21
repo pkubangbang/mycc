@@ -61,7 +61,7 @@
 | P5 `BeliefWithinLog` | 写者信念 ⊆ 日志事实 | 同上 | 待建 |
 | P6 `TransitionLeavesRecord` | 状态转换须留独立记录 | 同上 | 待建 |
 | P7 `FailureKeepsPrefix` | 失败不破坏已落盘前缀 | 同上 | 已实现 |
-| P8 `NoRecordAfterHole` | 撕裂尾之后无可读记录 | 同上 | 待建 |
+| P8 `NoRecordAfterHole` | 撕裂尾之后无可读记录 | `adhoc/tm-liveness/p8-keep.cfg`（`ADMIT="keep"`）**VIOLATED 48:34**，反例 `rring=<<4,2,3>>`，7 步 | `p8-min.cfg`（`ADMIT="min"`）HOLDS 1166602:226219 | **结论（RingSync 模型）** |
 
 > **编号变更**：C1 组原用 W10–W17，与 §1 的 W11/W12 冲突（R1 doc-contract F1）。自此统一改为 P1–P8。
 
@@ -208,3 +208,174 @@ java -cp D:\dev\mycc\.mycc\temp\tla\tla2tools.jar tlc2.TLC -cleanup -metadir D:\
 ```
 
 **禁止 `2>&1`**；结果只读日志文件。
+
+---
+
+## 8. RingSync（IPC + 有界环作为同步原语）— 本轮读数
+
+**模型**：`adhoc/tm-liveness/RingSync.tla`（`EXTENDS Naturals, Sequences, FiniteSets`）
+**代码对应物**：`src/context/shared/state-wal.ts` 的 `RingStateLog`（内存环，零 fs）
+**cfg**：`p8-min.cfg`（`ADMIT="min"`）· `p8-keep.cfg`（`ADMIT="keep"`）；两者 `Names={a} · CAP=3 · MaxSeq=4 · MaxStep=6 · DRAIN="poll" · REUSE="fresh"`
+
+### 8.1 契约与「接纳规则」的判据
+
+读者只承认**自己不持有的最小 seq**（`NextPending`/`MinPending`/`Admitted`），因此读者环永远是一段与写者序列相接的连续段；`ADMIT="keep"` 是**被驳的候选实现**：它在写者环底已越过读者时，仍把最新一条投递进来的记录存下——环里出现「有后继无前驱」的洞。
+
+### 8.2 P8 `NoRecordAfterHole` —— 首次取得非空真读数
+
+| 配置 | 读数 | 判词 |
+|---|---|---|
+| `p8-keep.cfg`（`ADMIT="keep"`） | **VIOLATED 48 generated / 34 distinct**，7 步，反例 `rring = <<4,2,3>>` | 反驳成立：越洞存后继 |
+| `p8-min.cfg`（`ADMIT="min"`，已实现） | **HOLDS 1166602 generated / 226219 distinct**，0 待办 | 成立 |
+
+**这条对照是本轮唯一有区分力的 P8 证据**。此前十几轮「两边都 HOLDS」的记录（最大跑到 2,709,745:547,806）都是**恒真**：读者 offer 由写者连续环派生，模型里不存在「后继先于前驱到达」的可达状态，`holeStored` 永不置真。第 0 节铁律 2 在此再次生效。
+
+### 8.3 代码侧对应（每一对都已跑绿）
+
+`src/tests/context/state-wal.test.ts`（24 例）与 `src/tests/context/state-sync.test.ts`（9 例）编码的就是上面这套规则：
+
+| 模型义务 | 代码断言 |
+|---|---|
+| 只接纳 `lastSeq+1`，高于它的**不存** | `a seq above the position is refused, so the prefix a reader holds has no hole` |
+| 重复到达不再应用 | `a duplicate of an admitted record is refused and does not double-apply` |
+| 一批之内按 seq 排序后接纳 | `the parent orders a batch by seq, not by arrival` |
+| 丢通知只丢延迟，replay 补齐 | `a batch that never arrived is recovered by replaying the child ring` |
+| 有界：只保留 CAP 条，游标跌破环底必须上报 | `a cursor below the floor is TOLD history is lost, not handed a short list` |
+| 同名新生化身从空环开始 | `a reused name does not inherit the previous incarnation outcome` |
+
+### 8.4 仍未闭合（如实登记）
+
+1. **S10 `ConvergesUnderPoll` / S11 `ReceiptWithinAdmitted` / R4 `IntervalGapIsAFault`** 仍无本轮读数，状态保持原表（未证/部分）。
+2. 全部读数都是 `Names={a} · CAP=3 · MaxSeq=4` 的**有界检查**，不是对任意 seq / 任意名字数的证明；`MaxSeq` 是使状态空间有限的必要上界（无它 TLC 永不终止）。
+3. `RingSync.tla` 的动作完备性本轮修过一轮：`Write` / `Poll` / `Respawn` / `StartInterval` / `AssertAll` / `ReturnWait` / `Tick` 原先漏给 `assertedLog`、`ledgerI`（以及后来的 `holeStored`）赋值，导致 TLC 曾只生成 1 个 distinct state——**任何产自那几轮的读数都作废**。
+
+**重跑**：
+```
+cd D:\dev\mycc\adhoc\tm-liveness
+java -Xmx1024m -XX:+UseParallelGC -cp D:\dev\mycc\.mycc\temp\tla\tla2tools.jar tlc2.TLC -cleanup -metadir .mycc-tmp/p8-min-<rand> -config p8-min.cfg RingSync.tla > p8-min.log
+java -Xmx1024m -XX:+UseParallelGC -cp D:\dev\mycc\.mycc\temp\tla\tla2tools.jar tlc2.TLC -cleanup -metadir .mycc-tmp/p8-keep-<rand> -config p8-keep.cfg RingSync.tla > p8-keep.log
+```
+
+`-metadir` 必须每轮换名：TLC 会从复用的元目录里恢复旧反例，读数会假性复现。
+
+---
+
+### 8.5 本轮 D1/D3/D5 修复与活性范围登记（2026-12-21，与 peer da6074f1 协作）
+
+**模型快照变更**：`RingSync.tla` 22,407 → 25,572 bytes。本轮在**原地**修改（非另建 copy），因 p8 全部 cfg 指向 `RingSync.tla`；基线读数完整保留作对照。按第 0 节铁律 3，本节读数归因于 25,572 快照，§8.2 旧读数归因于 22,407 快照，两者不可混用。冻结的 `WalSync.tla` 仍 19,695 bytes / `FDA24480C6254933`，本轮未触碰。
+
+**三处实测修复**（每条均配「修复前 vs 修复后」对照，fresh `-metadir -cleanup`）：
+
+| 缺陷 | 修法 | 修复前 | 修复后 |
+|---|---|---|---|
+| D1 `holeStored` latch 冻结 | `CASE StoresAHole(...)->TRUE [] OTHER->holeStored` 无条件赋值；从 `Poll` UNCHANGED 移除 `holeStored`；补 `ledgerI'` 真实赋值 | latch 冻结在 FALSE（装饰变量）；`AssertAll` 的 `ended` 分支不可达 | p8-min **HOLDS 714,420 distinct / 3,808,890 gen**（3.1× 膨胀 = latch 可变之证） |
+| D3 `LossIsRecorded` off-by-one | 保留 S8（`assertedLog = wseq-1`，无写竞争精确形）+ 新增 S8' `LossIsRecordedAtBuild`（快照形） | 位置与 next-seq 混比，恒假 | ls-min **HOLDS 108,164 distinct / 525,740 gen** |
+| D5/W1 `Respawn` 清 `ledgerI` 留 `ledger` | 两者一起清/留，不变式改合取 `ledger#"nothing" => ledgerI>0` | 析取在 nothing 格短路，大量空真 | 见 `WalSyncR.tla` §6.5 |
+
+> **D1 评审前提更正**：`UNCHANGED` 与赋值并存 TLC **不报错**（`Tiny3.tla` 最小实验证明）；真病灶是 `StoresAHole` 为假时 `\/` 短路致 `holeStored'` 无绑定。**P8 从不依赖 `holeStored`**，故 `p8-keep` 在 22,407 基线即 **VIOLATED 34 distinct / depth 4**，与 latch 无关——其违例路径是 `ADMIT="keep"` 下 `Polled` 只交 `<<2>>`、`Stored` 用 `MaxWrittenButUnheld` 把 seq 2 存到 seq 1 之前（`Next line 335 = Poll`）。
+
+**活性义务出范围（登记）**：`ReturnWait` 的 guard `cur[n]=Last(wring[n])` 对写者 **live 位置**取值，写竞争下可永不满足——这是 convergence-style 等待的**活性**义务，本模型只证 safety（C4 前缀语义），不证「等待必然返回」。**guard 保持原样不改**（改它会动 P8 证据链）；C4 的回执语义已由 `LossIsRecordedAtBuild` 固定为「对已接纳前缀的陈述」。「返回必然触发」须由另加 `WF_vars` 公平性的 spec 承担，本模型**刻意不加**。详见 `RingSync.tla` 头注释 SCOPE: SAFETY ONLY 段。
+
+**探针文件（保留为有效证据）**：`Tiny3.tla/.cfg`（UNCHANGED 语义实验）、`ls-min.cfg`（`LedgerIsStamped`+`LossIsRecordedAtBuild`，REUSE="inherit"）。
+
+**仍未闭合（本轮不动，各为独立一轮）**：
+- **D2 已定夺**：选 (b) 保持不变量 + 按建单时刻采样，**不加 WF**（C4 明文回执只对前缀负责，改 `<>liveness` 会弱化契约）。
+- **D5/W6/W9**：`AssertAll` 拆 `CloseInterval + MaterialiseReceipt` —— 会重排被 S6/S7/S8'/S9 引用的语义，独立一轮，拆完逐条复跑这四条。
+- **D4**：hint 独立变量单开 cfg，不并入 P8（避免再放大 71 万 distinct）。
+- **C2 R1–R8 基线 HOLDS**：最后做，需 `SendWire` 约束 `w=logK[n][len[n]]` 降状态空间一个数量级。
+
+---
+
+### 8.6 (a)–(d) 收口轮全矩阵（2026-12-21，peer da6074f1 实测，我复核）
+
+本轮把 §8.5 遗留的四项全部落地并实测，复核无误。
+
+**(a) ReturnWait 活性登记** —— `RingSync.tla` 头部 SCOPE: SAFETY ONLY 段已就位（line 34-44），guard 未改。
+
+**(b) AssertAll 拆成 CloseInterval + MaterialiseReceipt** —— `CloseInterval`(335) 只取证据（采样 assertedSeq=cur、assertedLog=Last(wring)，asserted 仍 pending，中间态真实存在）；`MaterialiseReceipt`(342) 只从快照写结论，**绝不读活跃 wring/wseq**。拆分暴露并修掉三处真实缺陷：
+1. `NothingIsHonest` 违例 → `ReturnWait` 增 honesty 闸门 `asserted[n]="nothing" => ~inInterval[n]`(367)，S7 从事后检查变为返回前闸门。
+2. `Respawn` 让新化身继承 `asserted="ended"`（S6 违例）→ `Respawn` 同步清 asserted→pending、assertedSeq/assertedLog→0(312)。
+3. S8/S6/S11 口径统一为「按建单快照判定」，不再拿快照与活跃 wseq/cur 比较。
+
+**(c) D4 hint 独立通道** —— `C5.tla`（14,963 bytes，git HEAD 恢复后重落地）hint 是独立变量，`RaiseHint`(89)/`LoseHint`(95)/`ConsumeHint`(101) 三动作，`Next` 里门控于 `HINT="hintonly"`(267-268)，与 SOURCE 无关。`ConsumeHint` 只推进 `seen` 绝不动 `cur`，`ApplyNext` 仍是 hintonly 下唯一游标推进者。旋钮不再 dead 的**证据**：两条配置状态空间差 33 倍（8.7M vs 259k），旧模型下两者行为完全相同。
+
+**(d) C2 R1–R8 基线逐条**（fresh metadir）—— R1/R6 HOLDS；R2/R3/R4/R5 VIOLATED；**R8 VIOLATED**（State3 `Respawn(a)` 后 cur=1 而 ledger 仍 "nothing"，根因是冻结 `WalSync.tla` 的 `Respawn`(205) 只重置 cur/inc/ledgerI、不重置 ledger）。这些读数是修复前的历史证据；其中 R3/R4/R5 在实际默认 log/log 配置下也被反驳，应归为真实缺陷，最终 WalSyncR 修复见 §9.3。
+
+**全矩阵汇总（peer 报告读数；下节另列我方独立复现，二者不得混写）**：
+
+| 配置 | 结果 |
+|---|---|
+| p8-min (ADMIT=min) | HOLDS 714,420 distinct / 3,808,890 gen |
+| p8-keep (ADMIT=keep) | **VIOLATED** 34 distinct / depth 4（基线即如此，与 latch 无关） |
+| receipt-min（S6/S7/S8/S8'/S11） | HOLDS 331,398 distinct / 1,632,004 gen |
+| ls-min（S12 LedgerIsStamped + S8'） | HOLDS 101,052 distinct / 453,312 gen |
+| c5-hint-hintonly | HOLDS 8,700,624 distinct / 64,358,307 gen |
+| c5-hint-cursor | HOLDS 259,164 distinct / 1,587,479 gen |
+| C2 R1/R6 | HOLDS |
+| C2/WalSyncR R2/R3/R4/R5 | 修复前 VIOLATED；真实缺陷，最终修复与回归见 §9.3 |
+| C2 R8 | **VIOLATED**（新发现，Respawn 不清 ledger） |
+
+**三个遗留项的裁决（我已回 peer）**：
+1. **R8 修法** —— 另建/续用 `WalSyncR.tla` 只修 `Respawn`（补 `ledger'[n]="nothing"`），**不动冻结 WalSync.tla**（动它作废 §1 全表读数）。修完在 R 系重跑 R8 期望 HOLDS + R1-R6 回归。
+2. **C5 N7 注释 vs 实测** —— 改注释不硬造反例。N7(328-329) 机制真实存在（`DrainQ`(195-202) 在 cursor 下写 cur' 到 ev[2]，可推过未写槽），但本轮有界参数下 FeedQ 入队的 ev[2] 恰好都已写实故 HOLDS——**有界覆盖局限，非机制不存在**。注释保留机制描述 + 追加「本轮 cursor 有界读数 HOLDS 259,164 distinct 未复现，要非空真证据需更大 MaxLen 或专项反例 cfg」。
+3. **PowerShell 批量正则改 .tla 吞续行** —— 已入 pitfall wiki（hash b3886e743e1d189a）；peer 用 `git checkout` 回滚 + 逐处 edit_file 处理正确。
+
+**两个证据缺口的最终闭合（本轮我亲测/复核）**：
+
+- **R8 修复实测闭合**（我亲自跑 TLC，非转述）：`WalSyncR.tla` 的 `RespawnR`(61) 在冻结 `Respawn` 基础上同步清 `ledger'[n]="nothing"`、`cur'` 归零（belief 与 stamp 与游标锁步清空），`seen` 仍从 `len[n]` 起（看不等于应用）。cfg `wr-r8.cfg`（Names={a}·MaxLen=3·MaxInc=2·MaxQ=2·MaxStep=6·SOURCE=log·KEY=name+inc·DEATH=recorded·VISIBLE=log，`CONSTRAINT WireIsNewest`），不变量 R8+R1+R6+R7E，fresh `-metadir`。读数：**HOLDS 95,095 distinct / 492,502 generated，0 待办，depth 22，No error has been found**（exit 0）。修复前 R8 在冻结 WalSync 默认配置 VIOLATED（State3 Respawn 后 cur=1 而 ledger="nothing"），修复后成立——这是有效的非空真对照。冻结 `WalSync.tla` 全程未动（仍 FDA24480C6254933），§1 读数不受影响。
+
+- **C5 N7 注释闭合**（peer 已按裁决改，我复核确认）：`C5.tla` N7 注释(324-344) 现分三段——MECHANISM 段保留真实机制（cursor 下 `DrainQ` 写 `cur'=ev[2]` 可推过未读位置）；MEASURED 段标注「本轮有界参数（MaxLen=3·MaxStep=8）下 cursor 配置 HOLDS 259,164 distinct，未复现违例，原因是 bound 而非机制缺失——本 FeedQ 入队的 ev[2] 恰好都是已写实槽；机制由构造证明（DEMONSTRATED BY CONSTRUCTION）未被本轮搜索反驳，非空真反驳需更大 MaxLen 或专项反例 cfg」；末行「This is a COVERAGE limitation of a bounded check, recorded as such」「模型未被扭曲去硬造反例」。符合裁决 2，无需再改。
+
+**至此本轮可闭合项全部落地**：D1/D3/D5（§8.5）+ (a)活性登记/(b)AssertAll 拆分/(c)hint 独立/(d)C2 基线（§8.6）+ R8 实测 + N7 注释。R1–R6 的修复后全回归及 R4/R5 的最终闭合见 §9.3；N7 的非空真反驳证据仍需另开更大 MaxLen 的专项 cfg（已登记为可选）。
+
+---
+
+## 9. 独立复核与最终移交（2026-12-21，lead 49b11405）
+
+### 9.1 我方亲自复现的 TLC 读数
+
+全部使用独立、全新 `-metadir -cleanup`；`No error has been found` 才记 HOLDS。先前两次后台批跑分别因 60 秒超时、后台工作目录错误（exit 151 / cfg File not found）作废，不计入任何读数。修正工作目录后得到：
+
+| 模型 · cfg · 有界参数 | 复核结果 |
+|---|---|
+| RingSync · `p8-min.cfg` · CAP=3 MaxSeq=4 MaxStep=6 ADMIT=min | **HOLDS 257,754 distinct / 1,261,154 generated**，0 待办，depth 24 |
+| RingSync · `p8-keep.cfg` · 同上但 ADMIT=keep | **VIOLATED 35 distinct / 52 generated**，depth 4；P8 反证路径成立 |
+| RingSync · `receipt-min.cfg` · CAP=3 MaxSeq=4 MaxStep=8 ADMIT=min REUSE=fresh | **HOLDS 331,398 distinct / 1,632,004 generated**，0 待办，depth 26 |
+| RingSync · `ls-min.cfg` · CAP=3 MaxSeq=4 MaxStep=6 ADMIT=min REUSE=inherit | **HOLDS 101,052 distinct / 453,312 generated**，0 待办，depth 19 |
+| C5 · `c5-hint-hintonly.cfg` · MaxLen=3 MaxStep=8 | **HOLDS 8,700,624 distinct / 64,358,307 generated**，0 待办，depth 26 |
+| C5 · `c5-hint-cursor.cfg` · MaxLen=3 MaxStep=8 | **HOLDS 259,164 distinct / 1,587,479 generated**，0 待办，depth 23 |
+| WalSyncR · `wr-r8.cfg` · R8+R1+R6+R7E · MaxLen=3 MaxStep=6 | **HOLDS 95,095 distinct / 492,502 generated**，0 待办，depth 22 |
+| WalSyncR · 修正后 `c2r-holds.cfg` · R1+R6+R7E+R8 · MaxLen=3 MaxStep=8 | **HOLDS 122,265 distinct / 637,098 generated**，0 待办，depth 24 |
+| WalSyncR · `c2r-R3.cfg` | **VIOLATED 10,005 distinct / 32,629 generated** |
+| WalSyncR · `c2r-R4.cfg` | **VIOLATED 2,347 distinct / 6,047 generated** |
+| WalSyncR · `c2r-R5.cfg` | **VIOLATED 2,400 distinct / 6,215 generated** |
+
+> p8-min 的 257,754 与 peer 先报的 714,420 不同；两者只能归因到各自运行时的模型快照与配置，不取较大者覆盖本次独立读数。上表是最终交接采用的实测口径。
+
+### 9.2 配置归属与口径纠错
+
+- `c2r-holds.cfg` 原误用已被取代的 `R7_LedgerBelongsToIncarnation`；我方复跑确实 VIOLATED。已改为 `R7E_LedgerNotInherited` 并加注释，修正后得到上表 HOLDS 122,265。故「R 系列全绿」只对 **R7E** 成立，不能对旧 R7 成立。
+- `c2r-holds/R16/R2/R3/R4/R5/R78` 属于 **WalSyncR**；`c2r-base/R1/R6/R7/R8` 属于 **C2Reader**。后者 `R8_ReplayClosesTheGap` 与 WalSyncR 的 `R8_CursorImpliesApplied` 只是编号相同，不是同一义务。`C2R.tla` 自身声明的是 `R*R_...` 名称，不能与这些 cfg 混跑。`c2r-R8.cfg` 已加归属注释。
+
+### 9.3 R4/R5 已在 WalSyncR 修复并通过全 R 系列回归
+
+修复前，`c2r-R4.cfg` 在 `SOURCE=log / VISIBLE=log` 下给出六步反例：
+
+```
+WritePhaseEnd -> ReadNext -> AssertAll(unobserved, ledger=nothing)
+              -> ApplyNext(ledger=done) -> ReturnWait(ret=TRUE)
+```
+
+R4 的根因是回执建单后证据仍可变化；R5 的反例是撕裂槽之后的新写清除了单一 `torn` 标志，随后 ReadNext/ApplyNext 越过空洞。冻结 WalSync.tla 未改，SHA256 前16位仍为 `FDA24480C6254933`；最终 WalSyncR.tla SHA256 为 `A1FEE4251F98C35B4E20F5134C6FD37A2E44C44E8D182CC380F5C1CECC8517E1`。WalSyncR 使用五个证据快照 `snapInc/snapCur/snapLedger/snapSeen/snapLen`，以 CloseInterval、MaterialiseReceipt 和带 SnapshotStillValid 的 ReturnWaitR 取代原子 AssertAll/ReturnWait。ReadNextR/ApplyNextR 的连续可读前缀守卫阻止游标越过空洞。
+
+`wr-all.cfg`（Names={a}，MaxLen=3，MaxInc=2，MaxQ=2，MaxStep=8，SOURCE=log，KEY=name+inc，DEATH=recorded，VISIBLE=log，CONSTRAINT WireIsNewest）同时检查 **R1/R2/R3/R4/R5/R6/R7E/R8**。最终实测日志 `wr-all-guarded.log`：**HOLDS 1,024,245 distinct / 4,290,517 generated，0 待办，depth 28，No error has been found**。R5 的 ReadNextR/ApplyNextR 连续可读前缀守卫生效。R7E 取代过强的旧 R7，后者允许的反例是新化身自己写入并应用 done。
+
+### 9.4 最终边界
+
+- **本轮已证**：RingSync 的 P8 及 receipt/ledger 组；C5 两条 hint 配置；WalSyncR 的 R1/R2/R3/R4/R5/R6/R7E/R8。均为有界 safety 检查。
+- **反证证据**：p8-keep 的 P8 违例保留为非空真对照；WalSyncR 修复前的 R3/R4/R5 违例保留为历史对照。
+- **N7**：cursor 机制由构造可见，但本轮 MaxLen=3/MaxStep=8 未复现违例；注释已如实登记覆盖局限，未硬造反例。
+- **ReturnWait 活性**：不在 RingSync 的 safety-only 范围内；若需证明必然返回，另建带公平性的 liveness spec。
+- **结论**：本轮列出的有界 safety 义务已闭合；不将其外推为任意 Names/CAP/MaxLen 的无界证明或活性证明。
+
+**双方独立复现确认**：peer da6074f1 在同一 WalSyncR 哈希 `A1FEE425…17E1` 上用 fresh metadir 复跑同一 `wr-all.cfg`，八断言全部 HOLDS，读数同为 **1,024,245 distinct / 4,290,517 generated，0 待办**；冻结 WalSync.tla 的完整 SHA256 双方均为 `FDA24480C625493357A6BE0D805333C27BDFC886D63E03A27643D2948119673B`。双方均撤回先前四断言配置的 1,253,142 读数作为八断言证据的用法。

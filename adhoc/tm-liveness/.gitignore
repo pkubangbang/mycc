@@ -7,3 +7,8 @@ states/
 # run scripts belong in the repo.
 *.st
 *.fp
+
+# TLC per-run metadirs: the spec, the cfg matrix and the run scripts belong
+# in the repo; the outputs of a run are regenerable and stay local.
+*-*[0-9][0-9][0-9][0-9][0-9][0-9]/
+*.err
