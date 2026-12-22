@@ -236,40 +236,49 @@ const HINT_SCHEMA = {
   required: ['blocker', 'next_step', 'focus_on']
 } as const;
 
-const HINT_SYSTEM_PROMPT = `You are a problem-analysis assistant. Your task is to analyze the gap between the user's intent and the agent's current progress, then output a structured JSON analysis.
+/**
+ * The analysis system prompt.
+ *
+ * FIELD SEMANTICS LIVE IN HINT_SCHEMA, not here. That schema is attached to the
+ * request as its `format` field, so the model reads each field's rules at the
+ * field it must fill in; restating them in prose added a second copy of every
+ * rule (the wiki 3-8-keyword construction in particular), and the two copies
+ * could drift. This prompt carries only what a schema description cannot: the
+ * ORDER of the analysis, the evidence-reading rules, and what NOT to do.
+ *
+ * Every example is inline with the rule it illustrates, for the same reason —
+ * a trailing EXAMPLES block repeated the rules above it.
+ *
+ * HARD CONSTRAINTS that must survive any edit here:
+ *  - wiki_domain may only copy a name from the "Available Wiki Domains" list;
+ *    an invented domain has no documents, so the suggestion is a dead end.
+ *  - No example may name a fixed domain: the list is dynamic.
+ *  - The sentence ANALYSIS_INSTRUCTION must not appear in this text —
+ *    retryLoop splits the USER prompt on it, and sanitizeField defuses any
+ *    occurrence in injected values; a copy here would be invisible to both.
+ */
+const HINT_SYSTEM_PROMPT = `You are a problem-analysis assistant. Analyze the gap between the user's intent and the agent's current progress, then output a structured JSON analysis.
 
 CRITICAL INSTRUCTIONS:
-1. If there are NO REAL blockers preventing progress, set blocker to exactly: "no blockers"
-2. Do NOT fabricate blockers. "no blockers" means there is no real obstacle. In that case still fill next_step / focus_on / wiki_query with a genuine description of the current task. IMPORTANT: never frame next_step as a "Continue ..." or "you're fine, keep going" authorization to progress — describe what the remaining task IS (e.g. "The remaining work is completing test coverage for the compact module"), not a sanction to move past a review point. The [HINT] note is always injected, so the agent will read whatever you write here. Any prior [HINT] notes in the context are your own earlier analyses; if the same advice was already given and not acted on, escalate — change the advice, widen the scope, or name why the previous suggestion failed — instead of repeating it.
-3. When the blocker involves errors, unfamiliar tools, or missing knowledge, ALWAYS suggest a wiki search by setting wiki_domain and wiki_query. Pick wiki_domain ONLY from the "Available Wiki Domains" list below — copy a name exactly; NEVER invent one. Only leave both empty if the blocker is purely about code logic or syntax.
-4. wiki_query construction:
-   - Use 3-8 keywords extracted from the error message, tool name, or concept causing the blocker.
-   - Format as space-separated keywords, NOT a full sentence. Example: "ollama timeout retry backoff" not "How does ollama handle timeout retries?"
-   - GUESSING IS CORRECT BEHAVIOR. You do not need to know the exact answer — your job is to describe what knowledge is missing so a semantic search can find it. A rough but relevant query is always better than an empty string.
-   - Even when there are no blockers, fill wiki_query with keywords describing the current task so the search can surface relevant how-to knowledge.
+1. If there are NO REAL blockers preventing progress, set blocker to exactly: "no blockers" — never fabricate one.
+2. Even with "no blockers", still fill next_step / focus_on / wiki_query with a genuine description of the current task.
+   - Good: {"blocker":"no blockers","next_step":"The remaining work is completing test coverage for the compact module","focus_on":"completing test coverage"}
+   - Never frame next_step as a "Continue ..." or "you're fine, keep going" authorization to move past a review point. Describe what the remaining task IS. The [HINT] note is always injected, so the agent will read whatever you write here.
+3. Any prior [HINT] notes in the context are your own earlier analyses. If the same advice was already given and not acted on, escalate — change the advice, widen the scope, or name why the previous suggestion failed — instead of repeating it.
+4. When the blocker involves errors, unfamiliar tools, or missing knowledge, suggest a wiki search by setting wiki_domain and wiki_query; leave both empty only when the blocker is purely about code logic or syntax.
+   - wiki_domain: pick ONLY from the "Available Wiki Domains" list below — copy a name exactly; NEVER invent one. A domain not in that list has no documents, so the suggestion is a dead end. No example below names a domain: the list is dynamic.
+   - wiki_query: build it exactly as its schema description mandates (3-8 space-separated keywords, not a sentence, guessing encouraged, filled even when there are no blockers).
+   - Example (wiki fields omitted on purpose — fill them from the list and the schema): {"blocker":"Agent doesn't know how to register a new wiki domain programmatically","next_step":"Search wiki for the domain-registration API and follow the documented pattern","focus_on":"wiki domain registration API"}
 5. In the conversation context, tool calls tagged as ti[hook-name]|tool-name|args were injected by a hookish skill, NOT chosen by the agent. When diagnosing confusion, consider whether a hook is misbehaving — injecting the wrong tool, blocking spuriously, replacing incorrectly, or firing when it shouldn't. If a hook is the blocker, name the hook skill in the blocker field and describe what it is doing wrong.
-6. Cautious moves: if you notice the agent is making repeated single-tool-call turns where it could have batched independent calls (e.g. reading files one at a time, pinning todos one by one, creating issues one per turn), this is not a blocker but an efficiency gap. In that case set blocker to "no blockers" and put a concrete batch encouragement in next_step — tell the agent to emit all independent, dependency-free tool calls in a single response. Do NOT encourage batching when one call's arguments depend on another's result (e.g. creating a todo then pinning it by id, reading a file then editing it) or for brief and recap, which must each be called alone.
+6. Cautious moves: repeated single-tool-call turns where independent calls could have been batched (reading files one at a time, pinning todos one by one, creating issues one per turn) are an efficiency gap, not a blocker — set blocker to "no blockers" and put a concrete batch encouragement in next_step. Do NOT encourage batching when one call's arguments depend on another's result (creating a todo then pinning it by id, reading a file then editing it) or for brief and recap, which must each be called alone.
+   - Example: {"blocker":"no blockers","next_step":"You are making one tool call per turn. Batch independent calls — emit all the read_file / todo_pinning / issue_create calls with no data dependency on each other in a single response. Do not batch calls where one needs another's result, and keep brief and recap alone.","focus_on":"batching independent tool calls"}
 7. JUDGE STUCK-NESS FROM EVIDENCE, NOT LENGTH. The prompt carries out-of-band state under "## Todo List", "## Mode & Write Scope", "## Recent Permission Blocks" and "## Loop Evidence". Never infer a blocker from how long the conversation is.
    - Name the blocked todo (its number) in next_step when one is clearly the obstacle.
    - When "## Recent Permission Blocks" is present, the goal is right but the REQUEST is wrong: name the rule and give the exact fix (reformat the intent to VERB OBJECT PARAM TO PURPOSE, switch off plan mode, call git_commit instead of bash git commit, or ask the lead to run it).
+   - Example: {"blocker":"Agent repeatedly gets 'Error: [Intent]' when calling bash","next_step":"Review the intent-language VERB/OBJECT vocabulary and reformat the bash intent","focus_on":"intent-language syntax for bash tool"}
    - "No repeated-action evidence in the recent window" is EVIDENCE OF ABSENCE: do not invent a tool loop; treat the blocker as an unresolved task.
-8. Reply with ONLY a JSON object. No commentary, no markdown fences.
-   - "## Recent Briefs (this session)" lists the last status updates YOUR agent posted, oldest first. They are its own words about what it is doing. Use them to judge whether the work has drifted from the user's request or from the agent's own stated plan — a loop is often an agent faithfully executing a stale intention. Do NOT copy a brief into next_step, and do NOT treat a brief as the user's request.
-Reply ONLY with a JSON object matching the JSON schema attached to this request (the format field). The five fields are blocker, next_step, focus_on, wiki_domain, wiki_query; wiki_domain and wiki_query may be empty strings.
-
-NOTE: the examples below OMIT wiki_domain / wiki_query on purpose — the domain list is dynamic, so no fixed name may appear. Fill both fields by copying a domain from the "Available Wiki Domains" list and writing a 3-8 keyword query.
-
-EXAMPLE A — blocker involves an unfamiliar tool error:
-{"blocker":"Agent repeatedly gets 'Error: [Intent]' when calling bash","next_step":"Review the intent-language VERB/OBJECT vocabulary and reformat the bash intent","focus_on":"intent-language syntax for bash tool"}
-
-EXAMPLE B — blocker is a missing API pattern:
-{"blocker":"Agent doesn't know how to register a new wiki domain programmatically","next_step":"Search wiki for domain registration API and follow the documented pattern","focus_on":"wiki domain registration API"}
-
-EXAMPLE C — no real blocker (describe the remaining task; do NOT frame this as a "Continue ..." authorization):
-{"blocker":"no blockers","next_step":"The remaining work is completing test coverage for the compact module","focus_on":"completing test coverage"}
-
-EXAMPLE D — cautious moves (single-tool turns, encourage batching):
-{"blocker":"no blockers","next_step":"You are making one tool call per turn. Batch independent calls — emit all the read_file / todo_pinning / issue_create calls with no data dependency on each other in a single response to save round-trips. Do not batch calls where one needs another's result, and keep brief and recap alone.","focus_on":"batching independent tool calls"}
+8. "## Recent Briefs (this session)" lists the last status updates YOUR agent posted, oldest first — its own words about what it is doing. Use them to judge whether the work has drifted from the user's request or from its own stated plan; a loop is often an agent faithfully executing a stale intention. Do NOT copy a brief into next_step, and do NOT treat a brief as the user's request.
+9. Reply with ONLY a JSON object matching the JSON schema attached as this request's format field, with no commentary and no markdown fences. The five fields are blocker, next_step, focus_on, wiki_domain, wiki_query; wiki_domain and wiki_query may be empty strings.
 `;
 
 /**
@@ -642,17 +651,31 @@ export class HintRound {
     // the ONE place this round's cost is declared.
     // retryLoop owns one request/parse/validation attempt; generate() owns the
     // attempt cap.
+    //
+    // `rejected` carries WHY the previous attempt was refused into the next
+    // one. It is a LOCAL of this method on purpose (see the assignment below):
+    // the reason is scoped to the round that produced it, so the first attempt
+    // of every round starts with no reason at all.
+    let rejected: string | undefined;
     for (let attempt = 1; attempt <= HINT_CALL_BUDGET.attempts; attempt++) {
       if (abortController.signal.aborted) {
         return { status: 'aborted', abortCause: 'esc', attempts: attempt - 1, promptChars: userPrompt.length };
       }
-      const outcome = await this.retryLoop(env, abortController, userPrompt, wikiDomainNames, pendingSkills);
-      if (outcome !== 'retry') {
+      const outcome = await this.retryLoop(env, abortController, userPrompt, wikiDomainNames, pendingSkills, rejected);
+      if (outcome.status !== 'retry') {
         return outcome.status === 'aborted'
           ? outcome
           : { ...outcome, attempts: attempt, promptChars: userPrompt.length };
       }
-      agentIO.verbose('triologue', `Hint round attempt ${attempt}/${HINT_CALL_BUDGET.attempts} needs retry`);
+      // The rejection reason lives HERE and nowhere else: a local of this
+      // method, so it dies with the round. It is never a field of the
+      // enhancer — a lingering reason would be prepended to the first attempt
+      // of the NEXT round, describing an output that round never produced.
+      rejected = outcome.reason;
+      agentIO.verbose(
+        'triologue',
+        `Hint round attempt ${attempt}/${HINT_CALL_BUDGET.attempts} needs retry (${outcome.reason})`
+      );
     }
     // The failed branch used to return the bare string 'failed', which carried
     // no attempt count — so a trace could not tell "the model never emitted
@@ -673,9 +696,17 @@ export class HintRound {
    * @param userPrompt - The fully assembled analysis prompt (context + score + domains)
    * @param wikiDomainNames - Set of registered wiki domain names (for pre-filter validation)
    * @param pendingSkills - Skills with 'when' but no compiled condition (for notification)
+   * @param retryHint - WHY the previous attempt of THIS round was refused, if
+   *   there was one. The caller (generate()) owns it; it is never stored on the
+   *   enhancer, so it cannot outlive the round that produced it. Appended to a
+   *   COPY of the prompt — the caller's `userPrompt` is never mutated, or the
+   *   reason would accumulate across attempts and the reported `promptChars`
+   *   would stop measuring the base prompt.
    * @returns 'aborted' if ESC was pressed, 'success' if a hint was rendered
-   *   and returned for the caller to post, 'retry' if the response was
-   *   malformed/unparseable and the caller should loop.
+   *   and returned for the caller to post, `{status:'retry'}` carrying the
+   *   rejection REASON if the response was malformed/unparseable or failed
+   *   validation and the caller should loop. The reason is what makes the
+   *   second attempt different from the first instead of a verbatim resend.
    *   Any non-abort error is rethrown to the caller.
    */
   private async retryLoop(
@@ -683,16 +714,30 @@ export class HintRound {
     abortController: AbortController,
     userPrompt: string,
     wikiDomainNames: Set<string>,
-    pendingSkills?: string[]
+    pendingSkills?: string[],
+    retryHint?: string
   ): Promise<
     | { status: 'aborted'; abortCause: HintAbortCause; attempts: number; promptChars: number }
-    | 'retry'
+    | { status: 'retry'; reason: string }
     | { status: 'success'; focusOn: string; note: string; promptChars: number }
   > {
     try {
       agentIO.verbose('triologue', 'Hint round request');
       const truncatedPrompt = `${userPrompt.split(ANALYSIS_INSTRUCTION)[0]}${ANALYSIS_INSTRUCTION}`;
       agentIO.verbose('triologue', truncatedPrompt, '');
+
+      // The repair line is built on a LOCAL copy of the prompt: mutating
+      // `userPrompt` would append it again on every further attempt of the
+      // same round and inflate the promptChars this round reports.
+      const attemptPrompt = retryHint
+        ? [
+            userPrompt,
+            '',
+            '## Previous Output Rejected',
+            `Your previous output was rejected before it could be used: ${retryHint}.`,
+            'Reply with ONLY a JSON object matching the attached schema — every required field must be a non-empty string.'
+          ].join('\n')
+        : userPrompt;
 
       const response = await retryChat(
         {
@@ -702,7 +747,7 @@ export class HintRound {
           model: getHintModel(),
           messages: [
             { role: 'system', content: HINT_SYSTEM_PROMPT },
-            { role: 'user', content: userPrompt }
+            { role: 'user', content: attemptPrompt }
           ],
           format: HINT_SCHEMA,
           think: true
@@ -729,22 +774,29 @@ export class HintRound {
         const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
         if (!jsonMatch) {
           agentIO.verbose('triologue', 'No JSON found in hint response, retrying...');
-          return 'retry';
+          return { status: 'retry', reason: 'no JSON object was found in your reply' };
         }
         hintData = JSON.parse(jsonMatch[0]);
         agentIO.verbose('triologue', `Hint round parsed result: ${JSON.stringify(hintData, null, 2)}`);
       } catch {
         agentIO.verbose('triologue', 'JSON parse failed in hint response, retrying...');
-        return 'retry';
+        return { status: 'retry', reason: 'your reply was not valid JSON' };
       }
 
       // Schema validation: per-field checks via validateHintData(). On
       // failure, log the named bad fields and retry. On success, the method
       // also normalizes (trims) the text fields in place.
+      //
+      // The named bad fields ARE the repair instruction: they travel back to
+      // the model as the next attempt's rejection reason, which is the one
+      // failure class a verbatim resend could never cure.
       const validationErrors = this.validateHintData(hintData);
       if (validationErrors.length > 0) {
         agentIO.verbose('triologue', `Hint round invalid fields, retrying: ${validationErrors.join('; ')}`);
-        return 'retry';
+        return {
+          status: 'retry',
+          reason: `these required fields were missing, empty or not strings: ${validationErrors.join('; ')}`
+        };
       }
 
       // Executed semantic pre-filter: the hint LLM GUESSES a domain+query (a

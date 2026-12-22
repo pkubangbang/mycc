@@ -961,6 +961,104 @@ describe('Hint Round JSON Output', () => {
     expect(retryChat).toHaveBeenCalledTimes(2);
   });
 
+  // ---------------------------------------------------------------------------
+  // the retry REASON: what makes attempt 2 differ from attempt 1, and the
+  // scoping that keeps it from outliving the round that produced it
+  // ---------------------------------------------------------------------------
+
+  /** The user prompt (messages[1]) of the Nth retryChat call. */
+  function promptOfCall(n: number): string {
+    const call = vi.mocked(retryChat).mock.calls[n];
+    const messages = (call[0] as { messages: Array<{ role: string; content: string }> }).messages;
+    return messages[1].content;
+  }
+
+  it('tells the second attempt WHICH required fields were rejected', async () => {
+    // The one failure class a verbatim resend cannot cure: valid JSON whose
+    // guidance fields are empty. The named fields from validateHintData are the
+    // repair instruction, so they must reach the model.
+    vi.mocked(retryChat)
+      .mockResolvedValueOnce({
+        message: { content: JSON.stringify({ blocker: 'x', next_step: '', focus_on: 'y' }) }
+      } as never)
+      .mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env } = makeHarness({
+      wiki: makeWiki({ get: vi.fn(async () => [wikiHit('architecture')]) })
+    });
+
+    const outcome = await runRound(round, env, createTurnVars());
+
+    expect(retryChat).toHaveBeenCalledTimes(2);
+    expect(outcome.kind).toBe('inject');
+    // Attempt 1 carries no rejection: there was nothing before it.
+    expect(promptOfCall(0)).not.toContain('## Previous Output Rejected');
+    // Attempt 2 names the offending field.
+    expect(promptOfCall(1)).toContain('## Previous Output Rejected');
+    expect(promptOfCall(1)).toContain('next_step');
+  });
+
+  it('tells the second attempt when the reply was not valid JSON', async () => {
+    // A brace-delimited but malformed object reaches JSON.parse and fails —
+    // distinct from a reply with no object at all (covered above).
+    vi.mocked(retryChat)
+      .mockResolvedValueOnce({ message: { content: '{"blocker": "x",}' } } as never)
+      .mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env } = makeHarness({
+      wiki: makeWiki({ get: vi.fn(async () => [wikiHit('architecture')]) })
+    });
+
+    await runRound(round, env, createTurnVars());
+
+    expect(promptOfCall(1)).toContain('## Previous Output Rejected');
+    expect(promptOfCall(1)).toContain('not valid JSON');
+  });
+
+  it('does not accumulate the rejection across attempts or mutate the base prompt', async () => {
+    // Both attempts are rejected, so the round runs to its budget. The reason
+    // line must appear at most ONCE per prompt: appending it in place would
+    // stack a second copy on attempt 2 and would also inflate the promptChars
+    // the round reports (that field measures the BASE prompt).
+    vi.mocked(retryChat)
+      .mockResolvedValueOnce({ message: { content: 'not json' } } as never)
+      .mockResolvedValueOnce({
+        message: { content: JSON.stringify({ blocker: '', next_step: 'x', focus_on: 'y' }) }
+      } as never);
+    const { round, env } = makeHarness({ wiki: makeWiki() });
+
+    const outcome = await runRound(round, env, createTurnVars());
+
+    expect(retryChat).toHaveBeenCalledTimes(2);
+    expect(outcome.kind).toBe('continue');
+    const second = promptOfCall(1);
+    expect(second.split('## Previous Output Rejected')).toHaveLength(2);
+  });
+
+  it('clears the rejection when a NEW round starts (it never outlives its round)', async () => {
+    // The defect this guards: a rejection kept anywhere but a local of the
+    // generating method would be prepended to the FIRST attempt of the next
+    // round, describing an output that round never produced. Same HintRound
+    // INSTANCE, two rounds — a per-test instance would hide the leak.
+    vi.mocked(retryChat)
+      .mockResolvedValueOnce({ message: { content: 'not json' } } as never)
+      .mockResolvedValueOnce({ message: { content: 'still not json' } } as never)
+      .mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env } = makeHarness({
+      wiki: makeWiki({ get: vi.fn(async () => [wikiHit('architecture')]) })
+    });
+
+    // Round 1 exhausts its budget and fails.
+    const first = await runRound(round, env, createTurnVars());
+    expect(first.kind).toBe('continue');
+    expect(promptOfCall(0)).not.toContain('## Previous Output Rejected');
+    expect(promptOfCall(1)).toContain('## Previous Output Rejected');
+
+    // Round 2, same enhancer instance, same message stream.
+    const second = await runRound(round, env, createTurnVars());
+    expect(second.kind).toBe('inject');
+    expect(retryChat).toHaveBeenCalledTimes(3);
+    expect(promptOfCall(2)).not.toContain('## Previous Output Rejected');
+  });
+
   it('stops after the bounded retry budget and SPENDS part of the confusion signal', async () => {
     vi.mocked(retryChat).mockImplementation(
       async () =>
