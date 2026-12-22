@@ -63,6 +63,8 @@ function payload(overrides: Partial<HintRoundPayload> = {}): HintRoundPayload {
     attempts: 1,
     focusOn: '',
     promptChars: 0,
+    durationMs: 12,
+    model: 'test-model',
     ...overrides
   };
 }
@@ -88,7 +90,15 @@ describe('hint_round → operator forwarder', () => {
       expect(line).toContain('messages=2');
       expect(line).toContain('outcome=failed');
       expect(line).toContain('attempts=3');
+      expect(line).toContain('durationMs=12');
+      expect(line).toContain('model=test-model');
       expect(line).toContain('focus="x"');
+    });
+
+    it('projects an absent model as "-" and still never prints undefined', () => {
+      const line = formatHintVerdict(payload({ model: '', durationMs: 0 }));
+      expect(line).toContain('model=-');
+      expect(line).not.toContain('undefined');
     });
 
     it('omits an absent abortCause / focusOn instead of printing undefined', () => {
@@ -105,8 +115,8 @@ describe('hint_round → operator forwarder', () => {
     });
 
     it('keeps the operator-readable prefix stable', () => {
-      expect(formatHintVerdict(payload({ gateOpen: false, outcome: 'skipped', attempts: 0 }))).toBe(
-        'hint_round gateOpen=false confusion=12 messages=8 outcome=skipped attempts=0 promptChars=0'
+      expect(formatHintVerdict(payload({ gateOpen: false, outcome: 'skipped', attempts: 0, durationMs: 0, model: '' }))).toBe(
+        'hint_round gateOpen=false confusion=12 messages=8 outcome=skipped attempts=0 promptChars=0 durationMs=0 model=-'
       );
     });
   });
@@ -136,7 +146,7 @@ describe('hint_round → operator forwarder', () => {
       );
 
       expect(hintVerboseCalls()).toEqual([
-        'hint_round gateOpen=false confusion=9 messages=8 outcome=skipped attempts=0 promptChars=0'
+        'hint_round gateOpen=false confusion=9 messages=8 outcome=skipped attempts=0 promptChars=0 durationMs=12 model=test-model'
       ]);
     });
 
@@ -144,7 +154,7 @@ describe('hint_round → operator forwarder', () => {
       loopEvents.emit('hint_round', payload({ focusOn: 'intent-language syntax' }));
 
       expect(hintVerboseCalls()).toEqual([
-        'hint_round gateOpen=true confusion=12 messages=8 outcome=injected attempts=1 promptChars=0 focus="intent-language syntax"'
+        'hint_round gateOpen=true confusion=12 messages=8 outcome=injected attempts=1 promptChars=0 durationMs=12 model=test-model focus="intent-language syntax"'
       ]);
     });
 
@@ -152,7 +162,7 @@ describe('hint_round → operator forwarder', () => {
       loopEvents.emit('hint_round', payload({ outcome: 'failed', attempts: 3 }));
 
       expect(hintVerboseCalls()).toEqual([
-        'hint_round gateOpen=true confusion=12 messages=8 outcome=failed attempts=3 promptChars=0'
+        'hint_round gateOpen=true confusion=12 messages=8 outcome=failed attempts=3 promptChars=0 durationMs=12 model=test-model'
       ]);
     });
 
@@ -160,7 +170,7 @@ describe('hint_round → operator forwarder', () => {
       loopEvents.emit('hint_round', payload({ outcome: 'aborted', attempts: 2, abortCause: 'esc' }));
 
       expect(hintVerboseCalls()).toEqual([
-        'hint_round gateOpen=true confusion=12 messages=8 outcome=aborted attempts=2 promptChars=0 abortCause=esc'
+        'hint_round gateOpen=true confusion=12 messages=8 outcome=aborted attempts=2 promptChars=0 durationMs=12 model=test-model abortCause=esc'
       ]);
     });
 

@@ -170,6 +170,25 @@ export interface HintRoundPayload {
   focusOn: string;
   /** Chars in the analysis user prompt (0 when the gate never opened). Lets a trace see the hint round's context size actually shrink. */
   promptChars: number;
+  /**
+   * Wall-clock milliseconds `run()` held its caller, from entry to verdict.
+   *
+   * This is the field that answers "is the hint round the bottleneck?" from a
+   * trace instead of from inference: set against the turn it delayed, it shows
+   * the round's real cost, and a regression (a slower hint model, a wedged wiki
+   * pre-filter) becomes visible in the very next `-v` run. It is a TOTAL, so
+   * `durationMs / attempts` is the per-attempt mean; do not read it as a
+   * per-attempt cost. 0 when the gate closed before any work.
+   */
+  durationMs: number;
+  /**
+   * The model the analysis ran on (`getHintModel()`).
+   *
+   * NOT "empty when no call was made": the model is resolved once at the start
+   * of `run()` and carried on every exit, so a gate-closed or ESC-aborted round
+   * still names it. Only an env without a resolvable hint model yields ''.
+   */
+  model: string;
   /** Present only on `aborted`: which of the three stops fired. */
   abortCause?: HintAbortCause;
 }

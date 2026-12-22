@@ -682,6 +682,18 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
         // "focus cleared", and it is indistinguishable again downstream.
         if (hint.focusOn) turn.lastHintFocus = hint.focusOn;
         env.ctx.core.resetConfusionIndex();
+      } else if (hint.confusionSpend) {
+        // The round SPENT part of the signal without producing guidance (a
+        // malformed analysis). Debiting it here — not clearing it — is what
+        // stops a free failure from re-entering this exact step on the next
+        // COLLECT: the signal must now be re-earned by fresh confusion, so the
+        // same failure twice falls below the gate. `increaseConfusionIndex`
+        // clamps at 0, so an over-spend is safe.
+        env.ctx.core.increaseConfusionIndex(-hint.confusionSpend);
+        ctx.core.verbose(
+          'hint',
+          `hint round spent ${hint.confusionSpend} of the confusion signal without injecting guidance`
+        );
       }
     }
 

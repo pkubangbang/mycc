@@ -45,16 +45,26 @@
  *
  * OUTCOME CONTRACT
  * ----------------
- *  - `{ kind: 'continue' }` — hint skipped, or analysis FAILED (the confusion
- *                    signal is preserved so a later round retries).
+ *  - `{ kind: 'continue' }` — the hint was skipped (the gate closed), so the
+ *                    confusion signal is untouched.
+ *  - `{ kind: 'continue', confusionSpend }` — the analysis FAILED after its
+ *                    bounded attempts. No guidance was produced, so the
+ *                    signal is NOT cleared — but it is not preserved whole
+ *                    either: the caller DEBITS `confusionSpend` so the same
+ *                    failure cannot re-enter the round for free. A signal is a
+ *                    one-shot token that buys AT MOST ONE advisory ROUND
+ *                    (`A_SIGNAL_BUYS_ONE_ADVISORY_ROUND`); a partial spend is
+ *                    how a bought-but-useless round is accounted for.
  *  - `{ kind: 'inject', note, focusOn }` — a hint was produced; the caller
  *                    posts `note` as a [HINT] triologue note, then records
  *                    `focusOn` as `turn.lastHintFocus` and clears the
  *                    confusion signal.
- *  - `{ kind: 'stop' }` — ESC during generation; the caller returns STOP for
- *                    centralized wrap-up.
- * `resetConfusionIndex()` is the CALLER's act, after the note lands — the
- * enhancer never touches it.
+ *  - `{ kind: 'stop' }` — the round was interrupted: ESC during generation, a
+ *                    standing neglected mode, or a fault that raced an ESC.
+ *                    The caller returns STOP for centralized wrap-up.
+ * Every conversation mutation stays with the CALLER: `resetConfusionIndex()`
+ * and the failure debit are both its acts, after (or instead of) the note
+ * landing — the enhancer never touches the signal.
  */
 
 import type { MachineEnv } from './state-machine.js';
@@ -70,7 +80,27 @@ import { isCancellationError } from '../engine/chat-helpers.js';
 import { formatLocalDateTime } from '../utils/time.js';
 
 /** What a hint round produced and who is responsible for landing it. */
-export type HintOutcome = { kind: 'continue' } | { kind: 'inject'; note: string; focusOn: string } | { kind: 'stop' };
+export type HintOutcome =
+  | {
+      kind: 'continue';
+      /**
+       * How much of the CONFUSION SIGNAL this round consumed, when it spent
+       * some without producing guidance (`> 0` ⇒ decrement by this).
+       *
+       * A failed analysis cannot leave the signal untouched: the signal is a
+       * one-shot token, and "free failure" means the next COLLECT — whose
+       * `MIN_MESSAGES_FOR_HINT` gate is already satisfied — launches the whole
+       * burst again with no new evidence. Reporting a PARTIAL spend makes the
+       * token decay instead of repeating: the next round needs fresh evidence.
+       *
+       * The AMOUNT is policy and stays here; the DEBIT is the caller's act
+       * (`ctx.core.increaseConfusionIndex(-spend)`), so the enhancer still
+       * writes nothing and holds no cross-round state.
+       */
+      confusionSpend?: number;
+    }
+  | { kind: 'inject'; note: string; focusOn: string }
+  | { kind: 'stop' };
 
 // Confusion threshold for hint generation
 const CONFUSION_THRESHOLD = 10;
@@ -78,7 +108,60 @@ const CONFUSION_THRESHOLD = 10;
 const MIN_MESSAGES_FOR_HINT = 6;
 
 const ANALYSIS_INSTRUCTION = "Analyze the gap between the user's intent and current progress.";
-const MAX_HINT_ATTEMPTS = 3;
+
+/**
+ * THE budget of one hint round: how many LLM attempts it may spend.
+ *
+ * The number is a projection of ONE invariant (`A_SIGNAL_BUYS_ONE_ADVISORY_ROUND`):
+ * a confusion signal buys at most one advisory round — that budget, not one
+ * HTTP call — so the round is a BOUNDED producer, not an unbounded retry burst. Two nested retry layers used
+ * to multiply — this outer loop times `retryChat`'s own `DEFAULT_RETRY_CONFIG`
+ * (`src/engine/chat-helpers.ts`) — so a single round could hold COLLECT's step 3
+ * for minutes. Declaring the attempt cap here and forwarding `maxRetries: 0` to
+ * `retryChat` makes this loop the ONLY multiplier.
+ *
+ * `attempts: 2` keeps ONE retry for the failure it can actually cure — a
+ * malformed / unparseable response; a third attempt on the same prompt
+ * statistically buys nothing and costs the whole budget again.
+ *
+ * The per-attempt DEADLINE is deliberately NOT set here: the hint round keeps
+ * the chat model's own first-token / liveness windows, so a slow reasoning
+ * model gets exactly the patience the main call gets. Only the RETRY LADDER is
+ * removed — the round must not re-send four times, but it may take as long as
+ * any one chat request would.
+ */
+const HINT_CALL_BUDGET = { attempts: 2 } as const;
+
+/**
+ * How much of the confusion signal a FAILED hint analysis consumes.
+ *
+ * A fixed absolute debit, NOT a fraction of whatever signal opened the round:
+ * every failed analysis subtracts the same amount, so the decay shrinks with
+ * the size of the signal instead of halving it. A signal that was already
+ * marginal (index just past the gate) is pushed under the gate at once — one
+ * useless round and it can no longer buy another. A large one (confusion
+ * accumulates with no upper bound) survives several failures, losing the same
+ * fixed step each time: from a start of 25 against a gate of 10 it re-enters
+ * three more times and the gate closes on the fourth.
+ *
+ * The invariant it serves is monotonic decay, not a ratio: the signal SHRINKS
+ * on every useless round, so retries must be re-earned by fresh confusion from
+ * the loop rather than granted for free by the same stale evidence.
+ *
+ * Expressed as a fraction of the gate only so the two numbers cannot drift:
+ * raising CONFUSION_THRESHOLD raises the per-failure debit with it.
+ */
+const HINT_FAILED_CONFUSION_SPEND = CONFUSION_THRESHOLD / 2;
+
+/**
+ * Deadline for ONE wiki pre-filter search inside the hint round.
+ *
+ * The pre-filter is the round's only unbounded await: its embedding call has no
+ * timeout of its own, and ESC does not cover the non-ESC case. Five seconds is
+ * generous for a warm local embedding model and short enough that a wedged one
+ * cannot dominate the round.
+ */
+const HINT_PRE_FILTER_DEADLINE_MS = 5_000;
 
 /**
  * Emit one `hint_round` verdict. Called on EVERY exit of `run()` — the gate's
@@ -142,7 +225,15 @@ const HINT_SCHEMA = {
         'Search query for the wiki knowledge base. Use 3-8 keywords describing the specific knowledge gap, NOT a full sentence. Base the query on the actual error messages, tool names, or concepts visible in the conversation. Examples: "intent language verb object table", "ollama retry timeout configuration", "worktree branch switching git". Guessing is encouraged — a rough keyword query is far better than leaving this empty. Leave empty only when the blocker is purely about code logic or syntax.'
     }
   },
-  required: ['blocker', 'next_step', 'focus_on', 'wiki_domain', 'wiki_query']
+  // The three GUIDANCE fields, and only those, are required. wiki_domain /
+  // wiki_query stay in the schema so the model still aims at a search, but a
+  // missing one must not void the analysis: an OpenAI-compatible endpoint takes
+  // `format` as plain `response_format:{type:'json_object'}` (src/engine/
+  // deepseek.ts), which guarantees VALID JSON and not schema conformance — so
+  // requiring them turned the most common response into a retry, and the wiki
+  // line is already muted wholesale when the pre-filter finds no hit. A missing
+  // suggestion costs nothing downstream; a voided analysis costs a whole call.
+  required: ['blocker', 'next_step', 'focus_on']
 } as const;
 
 const HINT_SYSTEM_PROMPT = `You are a problem-analysis assistant. Your task is to analyze the gap between the user's intent and the agent's current progress, then output a structured JSON analysis.
@@ -317,10 +408,17 @@ export class HintRound {
    *          The caller owns all three acts, so neither the focus nor the reset
    *          can describe a hint that failed to land; `{ kind: 'continue' }`
    *          for a skipped round or a FAILED analysis (no hint injected — the
-   *          confusion signal is deliberately preserved rather than cleared).
+   *          confusion signal is deliberately NOT cleared, but the failure
+   *          path additionally reports a partial `confusionSpend`, so the
+   *          signal decays rather than repeating whole).
    */
   async run(env: MachineEnv): Promise<HintOutcome> {
     const { triologue, ctx } = env;
+    // One clock for the whole round: every verdict exit reports how long the
+    // caller was held, and the model it was held for.
+    const startedAt = Date.now();
+    const duration = (): number => Date.now() - startedAt;
+    const hintModel = getHintModel();
     const confusionIndex = ctx.core.getConfusionIndex();
     const messageCount = triologue.getMessagesRaw().length;
 
@@ -336,7 +434,9 @@ export class HintRound {
         outcome: 'skipped',
         attempts: 0,
         focusOn: '',
-        promptChars: 0
+        promptChars: 0,
+        durationMs: duration(),
+        model: hintModel
       });
       return { kind: 'continue' };
     }
@@ -376,6 +476,8 @@ export class HintRound {
         attempts: result.attempts,
         focusOn: '',
         promptChars: result.promptChars,
+        durationMs: duration(),
+        model: hintModel,
         abortCause: result.abortCause
       });
       return { kind: 'stop' };
@@ -387,16 +489,17 @@ export class HintRound {
     const success = result.status === 'success' ? result : null;
     const focusOn = success ? success.focusOn : '';
     // If the hint analysis FAILED (malformed output exhausted the bounded
-    // 3-attempt budget), NO hint was injected — so this must NOT be treated
-    // as a successful intervention. Returning 'continue' here keeps the
-    // confusion signal that triggered the round intact; clearing it would hide
-    // the fact that no guidance was delivered and force confusion to
-    // re-accumulate from scratch before the loop retries. Mirror the 'aborted'
-    // branch: return without any bookkeeping, so the preserved signal lets a
-    // later COLLECT regenerate the hint once the LLM produces well-formed
-    // output. The per-call burst is already bounded by MAX_HINT_ATTEMPTS in
-    // generate(), so preserving the signal cannot spin an unbounded
-    // malformed-output loop.
+    // attempt budget), NO hint was injected — so this must NOT be treated as a
+    // successful intervention. The confusion signal is NOT cleared: clearing it
+    // would hide the fact that no guidance was delivered and force confusion to
+    // re-accumulate from scratch before the loop retries.
+    //
+    // It is not PRESERVED untouched either. A free failure re-enters the round
+    // on the very next COLLECT (MIN_MESSAGES_FOR_HINT is long satisfied), so the
+    // round would repeat forever on evidence that produced nothing. Returning a
+    // PARTIAL spend makes the signal DECAY: the same failure twice costs the
+    // whole threshold, and a retry then needs fresh confusion. The debit is the
+    // caller's act (collect.ts step 3) — the amount is policy and stays here.
     if (result.status === 'failed') {
       emitHintRound({
         gateOpen: true,
@@ -405,14 +508,16 @@ export class HintRound {
         outcome: 'failed',
         attempts: result.attempts,
         focusOn: '',
-        promptChars: result.promptChars
+        promptChars: result.promptChars,
+        durationMs: duration(),
+        model: hintModel
       });
       ctx.core.brief(
         'warn',
         'loop',
-        'Hint analysis failed (malformed output); preserving confusion signal to retry later.'
+        'Hint analysis failed (malformed output); spending part of the confusion signal so the round re-arms only on fresh evidence.'
       );
-      return { kind: 'continue' };
+      return { kind: 'continue', confusionSpend: HINT_FAILED_CONFUSION_SPEND };
     }
     // 'aborted' and 'failed' returned above. The reset belongs to the CALLER,
     // which performs it after landing the note: clearing the signal is the
@@ -424,7 +529,9 @@ export class HintRound {
       outcome: 'injected',
       attempts: result.attempts,
       focusOn,
-      promptChars: result.promptChars
+      promptChars: result.promptChars,
+      durationMs: duration(),
+      model: hintModel
     });
     return { kind: 'inject', note: result.note, focusOn };
   }
@@ -531,9 +638,11 @@ export class HintRound {
       ANALYSIS_INSTRUCTION
     ].join('\n');
 
-    // Malformed output is retryable but must be bounded. retryLoop owns one
-    // request/parse/validation attempt; generate() owns the attempt cap.
-    for (let attempt = 1; attempt <= MAX_HINT_ATTEMPTS; attempt++) {
+    // Malformed output is retryable but must be bounded — by HINT_CALL_BUDGET,
+    // the ONE place this round's cost is declared.
+    // retryLoop owns one request/parse/validation attempt; generate() owns the
+    // attempt cap.
+    for (let attempt = 1; attempt <= HINT_CALL_BUDGET.attempts; attempt++) {
       if (abortController.signal.aborted) {
         return { status: 'aborted', abortCause: 'esc', attempts: attempt - 1, promptChars: userPrompt.length };
       }
@@ -543,13 +652,13 @@ export class HintRound {
           ? outcome
           : { ...outcome, attempts: attempt, promptChars: userPrompt.length };
       }
-      agentIO.verbose('triologue', `Hint round attempt ${attempt}/${MAX_HINT_ATTEMPTS} needs retry`);
+      agentIO.verbose('triologue', `Hint round attempt ${attempt}/${HINT_CALL_BUDGET.attempts} needs retry`);
     }
     // The failed branch used to return the bare string 'failed', which carried
     // no attempt count — so a trace could not tell "the model never emitted
-    // JSON" from "it emitted JSON that failed validation three times". The
-    // count now rides on the outcome itself.
-    return { status: 'failed', attempts: MAX_HINT_ATTEMPTS, promptChars: userPrompt.length };
+    // JSON" from "it emitted JSON that failed validation on every attempt".
+    // The count now rides on the outcome itself.
+    return { status: 'failed', attempts: HINT_CALL_BUDGET.attempts, promptChars: userPrompt.length };
   }
 
   /**
@@ -598,7 +707,19 @@ export class HintRound {
           format: HINT_SCHEMA,
           think: true
         },
-        { signal: abortController.signal, neglected: agentIO.isNeglectedMode() }
+        {
+          signal: abortController.signal,
+          neglected: agentIO.isNeglectedMode(),
+          // HINT_CALL_BUDGET, not retryChat's DEFAULT_RETRY_CONFIG: an advisory
+          // analysis must not inherit the transport retry ladder built for the
+          // user-facing chat call (maxRetries 3 = 4 POSTs with a first-token
+          // deadline escalating 20→40→80→120s). maxRetries 0 keeps ONE POST per
+          // attempt, so generate()'s attempt cap is the only multiplier. The
+          // per-attempt timeouts stay at the chat model's own defaults — the
+          // hint round is as patient as one chat request, it just does not
+          // repeat it four times.
+          maxRetries: 0
+        }
       );
 
       const rawContent = response.message.content || '{}';
@@ -749,7 +870,7 @@ export class HintRound {
     let hits: SearchResult[] = [];
     try {
       if (wikiDomainNames.has(hintData.wiki_domain)) {
-        hits = await wiki.get(query, { domain: hintData.wiki_domain, topK, threshold });
+        hits = await this.searchWithDeadline(wiki, query, { domain: hintData.wiki_domain, topK, threshold });
       }
       if (hits.length === 0) {
         // ESC during the first search: leave hintData UNTOUCHED and bail — the
@@ -757,12 +878,14 @@ export class HintRound {
         if (abortController.signal.aborted) return;
         // Unregistered domain, or a registered one that found nothing: widen to
         // an all-domains search before giving up (domain-less get()).
-        hits = await wiki.get(query, { topK, threshold });
+        hits = await this.searchWithDeadline(wiki, query, { topK, threshold });
       }
     } catch (err) {
       // A failed search must NOT fail the hint — mute the line and keep going.
       // Record WHY, so the note can say the lookup broke instead of rendering
       // the same "no wiki line" that a genuinely empty knowledge base produces.
+      // A DEADLINE EXCEEDED lands here too, and that is deliberate: the honest
+      // report is "the lookup did not answer", not "the knowledge base is empty".
       hintData.wikiMuted = 'search-error';
       agentIO.verbose(
         'triologue',
@@ -795,6 +918,41 @@ export class HintRound {
   }
 
   /**
+   * Run one wiki search under a DEADLINE.
+   *
+   * The search path ends in `getEmbedding()` → `OllamaHttpClient.request()`,
+   * whose `fetch` carries neither an AbortSignal nor a timeout, so a wedged
+   * embedding endpoint would otherwise hold COLLECT's step 3 forever. ESC does
+   * not cover it: `escAware` races the WHOLE round, and a search that outlives
+   * an ESC becomes an orphan rather than a stop. This deadline is the only
+   * bound on the non-ESC case.
+   *
+   * The abandoned request is read-only and its result is dropped: losing the
+   * race changes no state, and the caller treats the rejection exactly like
+   * any other search failure (`wikiMuted = 'search-error'`).
+   */
+  private async searchWithDeadline(
+    wiki: WikiModule,
+    query: string,
+    options: { domain?: string; topK: number; threshold: number }
+  ): Promise<SearchResult[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        wiki.get(query, options),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`wiki pre-filter search exceeded ${HINT_PRE_FILTER_DEADLINE_MS}ms`)),
+            HINT_PRE_FILTER_DEADLINE_MS
+          );
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
    * Validate a parsed HintData object against the HINT_SCHEMA contract.
    *
    * Per-field checks with targeted diagnostics: empty strings are rejected
@@ -814,6 +972,15 @@ export class HintRound {
    */
   private validateHintData(hintData: HintData): string[] {
     const errors: string[] = [];
+    // The two wiki fields are OPTIONAL end to end — in the schema, in this
+    // validator, and downstream. An OpenAI-compatible endpoint answers
+    // `response_format:{type:'json_object'}`, which yields valid JSON and
+    // nothing more, so the keys can be ABSENT (not merely empty); rejecting a
+    // missing key here would void the whole analysis and re-send it, which is
+    // exactly what the relaxed `required` list exists to prevent. Default them
+    // to '' and type-check only.
+    if (hintData.wiki_domain === undefined) hintData.wiki_domain = '';
+    if (hintData.wiki_query === undefined) hintData.wiki_query = '';
     if (typeof hintData.blocker !== 'string' || hintData.blocker.trim() === '') {
       errors.push('blocker (must be a non-empty string, use "no blockers" if none)');
     }
@@ -1169,6 +1336,7 @@ export function formatHintVerdict(p: HintRoundPayload): string {
   const focus = p.focusOn ? ` focus=${JSON.stringify(p.focusOn)}` : '';
   return (
     `hint_round gateOpen=${p.gateOpen} confusion=${p.confusionIndex} messages=${p.messageCount} ` +
-    `outcome=${p.outcome} attempts=${p.attempts} promptChars=${p.promptChars}${cause}${focus}`
+    `outcome=${p.outcome} attempts=${p.attempts} promptChars=${p.promptChars} durationMs=${p.durationMs} ` +
+    `model=${p.model === '' ? '-' : p.model}${cause}${focus}`
   );
 }

@@ -15,7 +15,7 @@
  *     a zero-hit/error proposal is muted, and a missing wiki module passes the
  *     line through
  *   - 'aborted' path: abortController aborted → 'stop'
- *   - retry on malformed JSON / missing required fields, bounded at 3 attempts
+ *   - retry on malformed JSON / missing required fields, bounded by HINT_CALL_BUDGET (2 attempts)
  *   - wiki domains are included in the analysis prompt
  *   - pending skills are surfaced in the HINT note
  *   - the gate (confusion + minimum message count)
@@ -76,6 +76,9 @@ function getUserPrompt(): string {
   };
   return callArgs.messages[1].content;
 }
+
+/** The hint round's retry budget as the TEST sees it. */
+const HINT_BUDGET = { attempts: 2 } as const;
 
 /** A wiki hit shaped like a real SearchResult (only the fields under test). */
 function wikiHit(domain: string) {
@@ -738,6 +741,33 @@ describe('Hint Round JSON Output', () => {
   // auto-compact (TOKEN_THRESHOLD) and the hook-driven deferredCompact path —
   // never by hint analysis.
 
+  it('survives a wedged wiki pre-filter by muting the line at the deadline', async () => {
+    // The pre-filter's embedding call has no timeout of its own, and `escAware`
+    // only races the WHOLE round — a search that never resolves would hold
+    // COLLECT's step 3 forever in the non-ESC case. The search must lose its
+    // race at HINT_PRE_FILTER_DEADLINE_MS (5s), mute the wiki line as a
+    // search-error (honest: it was attempted and did not answer), and let the
+    // analysis itself still inject.
+    vi.useFakeTimers();
+    try {
+      vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+      const { round, env, messages } = makeHarness({
+        // Never resolves — the wedged endpoint.
+        wiki: makeWiki({ get: vi.fn(() => new Promise<never>(() => {})) })
+      });
+
+      const pending = runRound(round, env, createTurnVars());
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pending;
+
+      expect(findHint(messages)?.content).toContain('**Next Step:**');
+      expect(findHint(messages)?.content).toContain('a knowledge-base search was attempted and FAILED');
+      expect(findHint(messages)?.content).not.toContain('**Wiki Search:**');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('injects the [HINT] note and never signals a compact outcome', async () => {
     vi.mocked(retryChat).mockResolvedValueOnce(
       validHintResponse({ blocker: 'Agent is looping on a failing test' }) as never
@@ -836,6 +866,26 @@ describe('Hint Round JSON Output', () => {
   // retry on malformed / invalid LLM output
   // ---------------------------------------------------------------------------
 
+  it('pins the hint call budget: one POST per attempt at the chat model defaults', async () => {
+    // The regression this guards: retryChat's DEFAULT_RETRY_CONFIG (4 POSTs,
+    // first-token deadline escalating 20→40→80→120s) must never be inherited by
+    // an advisory analysis, or generate()'s attempt cap multiplies into a
+    // minutes-long hold on COLLECT's step 3. maxRetries 0 is the ONE override —
+    // the per-attempt timeouts stay the chat model's, so the round is as patient
+    // as a single chat request.
+    vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env } = makeHarness({ wiki: makeWiki() });
+
+    await runRound(round, env, createTurnVars());
+
+    const config = vi.mocked(retryChat).mock.calls[0][1] as Record<string, unknown>;
+    expect(config).toMatchObject({ maxRetries: 0 });
+    // The deadline overrides are DELIBERATELY absent: setting either would make
+    // the hint round less patient than the chat call it advises.
+    expect(config.firstTokenTimeoutMs).toBeUndefined();
+    expect(config.tokenLivenessTimeoutMs).toBeUndefined();
+  });
+
   it('retries when the LLM returns malformed JSON', async () => {
     vi.mocked(retryChat)
       .mockResolvedValueOnce({ message: { content: 'not json at all' } } as never)
@@ -871,6 +921,33 @@ describe('Hint Round JSON Output', () => {
     expect(retryChat).toHaveBeenCalledTimes(2);
   });
 
+  it('accepts an analysis that omits the wiki suggestion (guidance fields are the contract)', async () => {
+    // An OpenAI-compatible endpoint takes `format` as plain
+    // `response_format:{type:'json_object'}` — VALID JSON, not schema
+    // conformance. When the wiki fields were required, this most-common shape
+    // was voided and re-sent; it must instead be accepted as-is, with the wiki
+    // line simply absent from the note.
+    vi.mocked(retryChat).mockResolvedValueOnce({
+      message: {
+        content: JSON.stringify({
+          // wiki_domain / wiki_query are ABSENT, not empty — the shape an
+          // OpenAI-compatible endpoint produces under plain `json_object`.
+          blocker: 'Agent is stuck on a syntax error',
+          next_step: 'Review the intent-language vocabulary',
+          focus_on: 'intent-language syntax'
+        })
+      }
+    } as never);
+    const { round, env, messages } = makeHarness({ wiki: makeWiki() });
+
+    const outcome = await runRound(round, env, createTurnVars());
+
+    expect(retryChat).toHaveBeenCalledTimes(1);
+    expect(outcome.kind).toBe('inject');
+    expect(findHint(messages)?.content).toContain('**Next Step:**');
+    expect(findHint(messages)?.content).not.toContain('**Wiki');
+  });
+
   it('retries when the LLM returns an empty string (falls back to "{}")', async () => {
     vi.mocked(retryChat)
       .mockResolvedValueOnce({ message: { content: '' } } as never)
@@ -884,7 +961,7 @@ describe('Hint Round JSON Output', () => {
     expect(retryChat).toHaveBeenCalledTimes(2);
   });
 
-  it('stops after the bounded retry budget and PRESERVES the confusion signal', async () => {
+  it('stops after the bounded retry budget and SPENDS part of the confusion signal', async () => {
     vi.mocked(retryChat).mockImplementation(
       async () =>
         ({
@@ -897,11 +974,15 @@ describe('Hint Round JSON Output', () => {
     const signal = await runRound(round, env, turn);
 
     expect(signalOf(signal)).toBe('continue');
-    expect(retryChat).toHaveBeenCalledTimes(3);
+    expect(retryChat).toHaveBeenCalledTimes(HINT_BUDGET.attempts);
     expect(findHint(messages)).toBeUndefined();
-    // A failed round is NOT an intervention: the confusion signal stays set so
-    // a later COLLECT pass retries once the LLM emits well-formed JSON.
+    // A failed round is NOT an intervention: the signal is not CLEARED (that
+    // would claim guidance was delivered).
     expect(env.ctx.core.resetConfusionIndex).not.toHaveBeenCalled();
+    // …and it is not left whole either: a free failure would re-enter the round
+    // on the next COLLECT with no new evidence, so the round reports the part it
+    // spent and the caller debits it.
+    expect(signal).toMatchObject({ kind: 'continue', confusionSpend: 5 });
     expect(turn.lastHintFocus).toBe('');
   });
 
@@ -1048,7 +1129,7 @@ describe('Hint Round JSON Output', () => {
       await runRound(round, env, createTurnVars());
 
       expect(seen).toHaveLength(1);
-      expect(seen[0]).toMatchObject({ outcome: 'failed', attempts: 3 });
+      expect(seen[0]).toMatchObject({ outcome: 'failed', attempts: HINT_BUDGET.attempts });
     } finally {
       off();
     }
