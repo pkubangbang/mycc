@@ -30,7 +30,7 @@
 import { displayLetterBox } from '../utils/letter-box.js';
 import type { Triologue } from './triologue.js';
 import type { LineEditor } from '../utils/line-editor.js';
-import { retryChat, MODEL } from '../engine/chat-provider.js';
+import { retryChat, getChatModel } from '../engine/chat-provider.js';
 import { getApiProvider } from '../config.js';
 import { getProviderEntry } from '../engine/provider-registry.js';
 import { tryGetServeHub } from '../serve/serve-registry.js';
@@ -61,7 +61,7 @@ async function runWrapUpLLM(triologue: Triologue, tools?: Tool[]): Promise<strin
     const response = profile.capabilities.toolsWithForcedChoice
       ? await retryChat(
           {
-            model: MODEL,
+            model: getChatModel(),
             messages,
             tools: tools || [],
             think: true,
@@ -71,7 +71,7 @@ async function runWrapUpLLM(triologue: Triologue, tools?: Tool[]): Promise<strin
         )
       : await retryChat(
           {
-            model: MODEL,
+            model: getChatModel(),
             messages,
             tools: [],
             think: true

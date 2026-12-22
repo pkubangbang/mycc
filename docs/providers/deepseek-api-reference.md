@@ -27,7 +27,7 @@ Authorization: Bearer <DEEPSEEK_API_KEY>
 | 模型 ID | 说明 |
 |---------|------|
 | `deepseek-v4-pro` | 旗舰模型，最强推理能力；mycc 的 `DEEPSEEK_MODEL` 默认值 |
-| `deepseek-flash` | 快速模型，低延迟，且是 `/chat/completions` 上接受 `image_url` 图像输入的模型；mycc 的 `DEEPSEEK_VISION_MODEL` 默认值 |
+| `deepseek-flash` | 快速模型，低延迟，且是 `/chat/completions` 上接受 `image_url` 图像输入的模型；mycc 中 `DEEPSEEK_VISION_MODEL` 的推荐取值（未设置即关闭） |
 
 ---
 
@@ -277,7 +277,7 @@ JSON 模式要求：
 ```
 
 - `image_url.url` 可以是 base64 `data:` URL（mycc 的 `imgDescribe` 即走这条路，见 `src/engine/openai-compat.ts` 的 `toWireMessages()`）。
-- 接受图像输入的模型 ID 是 `deepseek-flash`（mycc 的 `DEEPSEEK_VISION_MODEL` 默认值）。
+- 接受图像输入的模型 ID 是 `deepseek-flash`（mycc 中 `DEEPSEEK_VISION_MODEL` 的推荐取值（未设置即关闭））。
 - `thinking: {"type": "enabled"}` 与图像输入可以同时使用。
 
 ---

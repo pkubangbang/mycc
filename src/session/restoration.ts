@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import chalk from 'chalk';
-import { retryChat, MODEL } from '../engine/chat-provider.js';
+import { retryChat, getChatModel } from '../engine/chat-provider.js';
 import type { Message } from '../types.js';
 import type { Session } from './types.js';
 import { getTokenThreshold } from '../config.js';
@@ -300,7 +300,7 @@ const SUMMARY_PROMPT_PREFIX =
 async function summarizeText(chunkText: string, priorContext?: string): Promise<string> {
   const text = priorContext ? `${priorContext}\n\n--- Continued ---\n\n${chunkText}` : chunkText;
   const response = await retryChat({
-    model: MODEL,
+    model: getChatModel(),
     messages: [{ role: 'user', content: `${SUMMARY_PROMPT_PREFIX}${text}` }]
   });
   return response.message.content || '(no summary)';

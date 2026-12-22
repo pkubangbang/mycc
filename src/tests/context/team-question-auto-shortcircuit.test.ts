@@ -21,6 +21,7 @@ vi.mock('../../config.js', () => ({
   getSessionDir: vi.fn(() => os.tmpdir()),
   isVerbose: vi.fn(() => false),
   getOllamaModel: vi.fn(() => 'test-model'),
+  getChatModel: vi.fn(() => 'test-model'),
   getVisionModel: vi.fn(() => 'test-vision-model'),
   isVisionEnabled: vi.fn(() => false),
   getApiProvider: vi.fn(() => 'ollama'),

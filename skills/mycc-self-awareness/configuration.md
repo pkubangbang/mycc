@@ -19,7 +19,7 @@ Configuration is stored in `.env` files:
 | `DEEPSEEK_API_KEY` | DeepSeek API key |
 | `DEEPSEEK_HOST` | DeepSeek API endpoint (default: https://api.deepseek.com) |
 | `DEEPSEEK_MODEL` | DeepSeek model (default: deepseek-v4-pro) |
-| `DEEPSEEK_VISION_MODEL` | DeepSeek vision model for image tools (default: deepseek-flash) |
+| `DEEPSEEK_VISION_MODEL` | DeepSeek vision model for image tools (unset = vision disabled) |
 | `API_PROVIDER` | Chat provider: "ollama" or "deepseek" (default: ollama) |
 | `TOKEN_THRESHOLD` | Context limit for auto-compaction (default: 50000) |
 | `EDITOR` | Text editor for multiline input |
@@ -39,7 +39,7 @@ highest priority, overriding `.env` files and system environment variables.
 | `--deepseek-host` | `DEEPSEEK_HOST` | DeepSeek API endpoint |
 | `--deepseek-api-key` | `DEEPSEEK_API_KEY` | DeepSeek API key |
 | `--deepseek-model` | `DEEPSEEK_MODEL` | DeepSeek model name |
-| `--deepseek-vision-model` | `DEEPSEEK_VISION_MODEL` | DeepSeek vision model (default: deepseek-flash) |
+| `--deepseek-vision-model` | `DEEPSEEK_VISION_MODEL` | DeepSeek vision model (unset = vision disabled) |
 | `--api-provider` | `API_PROVIDER` | API provider: "ollama" or "deepseek" |
 | `--daemon [skill]` | — | Headless background daemon (forces auto mode); see `daemon-services.md` |
 | `--token-threshold` | `TOKEN_THRESHOLD` | Context limit threshold |

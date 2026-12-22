@@ -6,7 +6,7 @@
 
 import * as fs from 'fs/promises';
 import type { ToolDefinition, AgentContext } from '../types.js';
-import { retryChat, MODEL } from '../engine/chat-provider.js';
+import { retryChat, getChatModel } from '../engine/chat-provider.js';
 import { getTokenThreshold } from '../config.js';
 import { isCancellation } from '../loop/cancellation.js';
 
@@ -100,7 +100,7 @@ async function twoTurnSummary(
     ];
 
     const response = await retryChat(
-      { model: MODEL, messages: messages as Array<{ role: string; content: string }> },
+      { model: getChatModel(), messages: messages as Array<{ role: string; content: string }> },
       { signal }
     );
     buffer = response.message.content || '';
@@ -117,7 +117,7 @@ async function twoTurnSummary(
     ];
 
     const response = await retryChat(
-      { model: MODEL, messages: messages as Array<{ role: string; content: string }> },
+      { model: getChatModel(), messages: messages as Array<{ role: string; content: string }> },
       { signal }
     );
     buffer = response.message.content || '';

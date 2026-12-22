@@ -40,7 +40,7 @@ vi.mock('../../engine/chat-provider.js', () => ({
   // resolve to a chat-like response; per-test the content can be overridden
   // by re-mocking retryChat if needed, but the default is a simple wrap-up.
   retryChat: vi.fn(async () => ({ message: { content: 'Wrap-up complete. Awaiting next step.' } })),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 vi.mock('../../config.js', async (importOriginal) => {

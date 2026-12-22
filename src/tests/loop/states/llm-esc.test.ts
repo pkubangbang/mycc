@@ -25,7 +25,7 @@ import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 // Mock the chat-provider (the actual module llm.ts imports retryChat/MODEL from)
 vi.mock('../../../engine/chat-provider.js', () => ({
   retryChat: vi.fn(),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 // agentIO: isNeglectedMode() returns true (ESC already pressed)

@@ -19,7 +19,7 @@ import { spawn, execSync } from 'child_process';
 import chalk from 'chalk';
 import { agentIO } from '../loop/agent-io.js';
 import { parseIntent } from '../context/grant/intent-parser.js';
-import { retryChat, MODEL } from '../engine/chat-provider.js';
+import { retryChat, getChatModel } from '../engine/chat-provider.js';
 import { getShellInfo } from '../utils/shell-detect.js';
 import { ARG_ENV_MAP } from '../utils/arg-canonical.js';
 
@@ -357,7 +357,7 @@ async function handleHandOver(ctx: AgentContext, args: Record<string, unknown>):
 async function summarizeOutput(output: string, command: string, maxLines: number): Promise<string> {
   try {
     const response = await retryChat({
-      model: MODEL,
+      model: getChatModel(),
       messages: [
         {
           role: 'system',

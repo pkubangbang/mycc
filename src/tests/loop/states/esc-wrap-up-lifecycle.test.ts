@@ -22,7 +22,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test'
 
 vi.mock('../../../engine/chat-provider.js', () => ({
   retryChat: vi.fn(),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 vi.mock('../../../config.js', () => ({

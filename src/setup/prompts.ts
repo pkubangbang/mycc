@@ -144,7 +144,7 @@ function getDeepSeekPrompts(): PromptConfig[] {
       name: 'DEEPSEEK_VISION_MODEL',
       message: 'DeepSeek vision model (for screen/image tools)',
       default: 'deepseek-flash',
-      help: 'Set to "none" to disable vision features, or specify a vision-capable model (default: deepseek-flash).'
+      help: 'Vision model for screen/image analysis. Press Enter to accept the suggested deepseek-flash, or type "none" to disable vision.'
     }
   ];
 }
@@ -248,8 +248,7 @@ export const ENV_REQUIREMENTS: EnvRequirement[] = [
   {
     name: 'DEEPSEEK_VISION_MODEL',
     required: false,
-    default: 'deepseek-flash',
-    instruction: 'Set DEEPSEEK_VISION_MODEL for vision/multimodal tasks (default: deepseek-flash)'
+    instruction: 'Optionally set DEEPSEEK_VISION_MODEL to a vision model; unset means vision is disabled'
   },
   // Shared vars
   {

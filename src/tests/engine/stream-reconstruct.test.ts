@@ -4,7 +4,7 @@ vi.mock('../../loop/agent-io.js', () => ({ agentIO: { verbose: vi.fn(), warn: vi
 vi.mock('../../engine/health-check.js', () => ({ probeModel: vi.fn(), probeEmbeddingModel: vi.fn() }));
 vi.mock('../../config.js', () => ({
   isVisionEnabled: vi.fn(() => false),
-  DEFAULT_DEEPSEEK_VISION_MODEL: 'deepseek-flash'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 const fetchMock = vi.fn<typeof fetch>();

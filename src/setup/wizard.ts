@@ -287,11 +287,12 @@ export function displaySetupHelp(): void {
     chalk.dim('  OLLAMA_API_KEY      - API key for direct Ollama Cloud; local cloud routing uses ollama signin')
   );
   console.log(chalk.dim('  OLLAMA_MODEL        - Chat model name'));
-  console.log(chalk.dim('  OLLAMA_VISION_MODEL - Vision model (or "none")\n'));
+  console.log(chalk.dim('  OLLAMA_VISION_MODEL - Vision model (unset = vision off)\n'));
   console.log(chalk.cyan('Environment variables (DeepSeek):'));
   console.log(chalk.dim('  DEEPSEEK_HOST      - DeepSeek API endpoint'));
   console.log(chalk.dim('  DEEPSEEK_API_KEY   - DeepSeek API key'));
-  console.log(chalk.dim('  DEEPSEEK_MODEL     - DeepSeek model name\n'));
+  console.log(chalk.dim('  DEEPSEEK_MODEL     - DeepSeek model name'));
+  console.log(chalk.dim('  DEEPSEEK_VISION_MODEL  - Vision model (unset = vision off)\n'));
   console.log(chalk.cyan('Environment variables (shared):'));
   console.log(chalk.dim('  TOKEN_THRESHOLD    - Context limit threshold'));
   console.log(chalk.dim('  EDITOR             - Text editor\n'));

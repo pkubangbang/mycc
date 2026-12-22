@@ -32,7 +32,7 @@ vi.mock('../../../engine/chat-provider.js', () => ({
   // The plan-mode LLM judge. Each test overrides the resolved value; the
   // default ('READ') is the "positively read-only" verdict.
   retryMultipleChoice: vi.fn().mockResolvedValue('READ'),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 import { retryMultipleChoice } from '../../../engine/chat-provider.js';

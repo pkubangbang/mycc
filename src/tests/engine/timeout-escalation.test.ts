@@ -50,6 +50,7 @@ vi.mock('../../config.js', () => ({
   getOllamaHost: vi.fn(() => 'http://127.0.0.1:11434'),
   getOllamaApiKey: vi.fn(() => ''),
   getOllamaModel: vi.fn(() => 'test-model'),
+  getChatModel: vi.fn(() => 'test-model'),
   getVisionModel: vi.fn(() => 'test-vision'),
   isVisionEnabled: vi.fn(() => false)
 }));

@@ -42,8 +42,9 @@ vi.mock('../../loop/agent-io.js', () => ({
 
 // Mock config so runAutoCompact's getSessionContext/getSessionDir return safe
 // values instead of throwing "Session context not initialized". Must also
-// include getOllamaModel (ollama.ts reads it at module load: `export const
-// MODEL = getOllamaModel()`) and the other config fns chat-provider/ollama
+// include getChatModel — the model name is resolved per request, so chat-
+// provider/ollama read it at call time, not at module load — plus the other
+// config fns chat-provider/ollama
 // import eagerly. Mirrors the exhaustive list in tp-fix.test.ts.
 vi.mock('../../config.js', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
@@ -52,6 +53,7 @@ vi.mock('../../config.js', async (importOriginal) => {
     isDebuggingTp: () => false,
     getApiProvider: () => 'ollama',
     getOllamaModel: () => 'test-model',
+    getChatModel: () => 'test-model',
     getOllamaHost: () => 'http://localhost:11434',
     getOllamaApiKey: () => undefined,
     getDeepSeekHost: () => 'https://api.deepseek.com',
@@ -96,18 +98,18 @@ vi.mock('../../engine/ollama.js', () => ({
   structuredChat: vi.fn(),
   healthCheck: vi.fn(),
   getEmbedding: vi.fn(),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 // chat-provider.ts re-exports from ollama.ts at module load, and runAutoCompact
-// imports retryChat/MODEL/forkChat FROM chat-provider.js. Mock chat-provider
+// imports retryChat/getChatModel/forkChat FROM chat-provider.js. Mock chat-provider
 // directly so those re-exports resolve to the stubbed retryChat (no real HTTP),
 // not the real ollama binding. forkChat is stubbed to resolve '' (runAutoCompact
 // calls it only when `tools` is non-empty; compact() in these tests omits tools).
 vi.mock('../../engine/chat-provider.js', () => ({
   retryChat: vi.fn().mockResolvedValue({ message: { content: 'summary' } }),
   forkChat: vi.fn().mockResolvedValue(''),
-  MODEL: 'test-model',
+  getChatModel: vi.fn(() => 'test-model'),
   retryMultipleChoice: vi.fn(),
   healthCheck: vi.fn()
 }));

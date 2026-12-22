@@ -6,7 +6,7 @@
  */
 
 import chalk from 'chalk';
-import { MODEL } from '../engine/chat-provider.js';
+import { getChatModel } from '../engine/chat-provider.js';
 import { healthCheck } from '../engine/chat-provider.js';
 import { getProviderEntry } from '../engine/provider-registry.js';
 import {
@@ -98,7 +98,7 @@ export function displayStartupBanner(version: string, modelInfo: ModelInfo | nul
   console.log();
   console.log(chalk.cyan.bold(`Coding Agent v${version}`));
   console.log(chalk.gray('─'.repeat(40)));
-  console.log(chalk.cyan(`${alignLabel('Model:')}${MODEL}`));
+  console.log(chalk.cyan(`${alignLabel('Model:')}${getChatModel()}`));
   console.log(chalk.gray(`${alignLabel('Host:')}${hostUrl}`));
   console.log(chalk.gray(`${alignLabel('Provider:')}${providerLabel}`));
 

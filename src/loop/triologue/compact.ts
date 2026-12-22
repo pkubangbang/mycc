@@ -12,7 +12,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { retryChat, MODEL, forkChat } from '../../engine/chat-provider.js';
+import { retryChat, getChatModel, forkChat } from '../../engine/chat-provider.js';
 import type { Message, Tool, ToolCall } from '../../types.js';
 import { minifyMessages } from '../../utils/llm-chat-minifier.js';
 import { getSessionContext, getSessionDir } from '../../config.js';
@@ -196,7 +196,10 @@ export async function runAutoCompact(
   const fullMessages = useFocus ? deps.getFullMessages() : [];
 
   const [summaryResponse, focusText] = await Promise.all([
-    retryChat({ model: MODEL, messages: [{ role: 'user', content: summaryPrompt }] }, { signal, noSpinner: true }),
+    retryChat(
+      { model: getChatModel(), messages: [{ role: 'user', content: summaryPrompt }] },
+      { signal, noSpinner: true }
+    ),
     useFocus ? forkChat(fullMessages, tools!, focusExtractionPrompt, signal, 'none') : Promise.resolve('')
   ]);
 

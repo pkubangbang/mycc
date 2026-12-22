@@ -74,6 +74,7 @@ describe('vision imgDescribe disables thinking', () => {
   });
 
   it('ollama: sends think:false to /api/chat and still returns the description', async () => {
+    process.env.API_PROVIDER = 'ollama';
     process.env.OLLAMA_VISION_MODEL = 'test-vision';
     fetchMock.mockResolvedValue(ollamaNdjson('a screenshot of a form'));
 
@@ -89,6 +90,7 @@ describe('vision imgDescribe disables thinking', () => {
   });
 
   it('deepseek: converts think:false into thinking disabled and drops reasoning_effort', async () => {
+    process.env.API_PROVIDER = 'deepseek';
     process.env.DEEPSEEK_HOST = 'https://deepseek.test';
     process.env.DEEPSEEK_API_KEY = 'key';
     process.env.DEEPSEEK_VISION_MODEL = 'test-vision';
@@ -108,6 +110,7 @@ describe('vision imgDescribe disables thinking', () => {
   });
 
   it('deepseek: the image rides a user message as an image_url block', async () => {
+    process.env.API_PROVIDER = 'deepseek';
     process.env.DEEPSEEK_HOST = 'https://deepseek.test';
     process.env.DEEPSEEK_API_KEY = 'key';
     process.env.DEEPSEEK_VISION_MODEL = 'test-vision';

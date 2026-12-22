@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
-import { MODEL } from '../engine/chat-provider.js';
+import { getChatModel } from '../engine/chat-provider.js';
 import { classifyError } from '../engine/chat-helpers.js';
 import { ParentContext } from '../context/parent-context.js';
 import { getSessionId, markHeadlessSession } from '../session/index.js';
@@ -797,7 +797,7 @@ export async function main(): Promise<void> {
       if (errorType === 'auth') {
         console.error(chalk.yellow('Check OLLAMA_API_KEY in ~/.mycc-store/.env file.'));
       } else if (errorType === 'model') {
-        console.error(chalk.yellow(`Check OLLAMA_MODEL in ~/.mycc-store/.env file. Current: ${MODEL}`));
+        console.error(chalk.yellow(`Check OLLAMA_MODEL in ~/.mycc-store/.env file. Current: ${getChatModel()}`));
       } else if (errorType === 'config') {
         console.error(chalk.yellow('Check TOKEN_THRESHOLD in ~/.mycc-store/.env file.'));
       }

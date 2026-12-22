@@ -52,7 +52,7 @@ const CONFIG_FLAGS: FlagRow[] = [
   {
     flag: '--ollama-vision-model <model>',
     env: 'OLLAMA_VISION_MODEL',
-    desc: 'Ollama vision model for screen/image tools'
+    desc: 'Ollama vision model for screen/image tools (unset = disabled)'
   },
   {
     flag: '--ollama-hint-model <model>',
@@ -74,7 +74,7 @@ const CONFIG_FLAGS: FlagRow[] = [
   {
     flag: '--deepseek-vision-model <model>',
     env: 'DEEPSEEK_VISION_MODEL',
-    desc: 'DeepSeek vision model for screen/image tools (default: deepseek-flash)'
+    desc: 'DeepSeek vision model for screen/image tools (unset = disabled)'
   },
   {
     flag: '--deepseek-hint-model <model>',

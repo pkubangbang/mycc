@@ -178,6 +178,12 @@ export const forkCommand: SlashCommand = {
       console.log(chalk.cyan(`\nForking session ${sessionId.slice(0, 7)}...`));
 
       try {
+        // Deliberately pass no env: the forked window inherits the Lead's FULL
+        // environment (process.env), including any hint/vision model override
+        // written by `/config` for this session. A fork is meant to continue
+        // the same configuration, so the runtime override must carry over —
+        // that is also why config resolution puts process.env AFTER both .env
+        // layers (src/config.ts, the Object.assign order at the config load).
         openTerminal(fullCommand);
         console.log(chalk.green('✓ New mycc instance opened in a terminal window.'));
         console.log(chalk.gray(`  Session ID: ${sessionId}`));

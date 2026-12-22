@@ -24,7 +24,7 @@ export interface ProviderEntry {
   keyEnv: string;
   /** Base URL used when `hostEnv` is unset. */
   defaultHost: string;
-  /** Env var holding the vision model; unset means "use `vision.default`". */
+  /** Env var holding the vision model; unset means vision is disabled. */
   visionEnv: string;
   /**
    * Env var holding the model the HINT ROUND may use instead of the chat
@@ -33,16 +33,6 @@ export interface ProviderEntry {
    * only the ACTIVE provider's key is ever read (see config.getHintModel()).
    */
   hintModelEnv: string;
-  /**
-   * Vision capability.
-   * - `default`: model used when `visionEnv` is unset. `undefined` means there
-   *   is no fallback, so an unset `visionEnv` disables vision.
-   * - `disableWord`: the value that turns vision off explicitly.
-   */
-  vision: {
-    default?: string;
-    disableWord: string;
-  };
   /**
    * Health-check remediation hints, printed in order when startup fails.
    */
@@ -73,11 +63,6 @@ export interface ProviderEntry {
      */
     passesRawErrorsThrough: boolean;
   };
-  /** Provider-specific guidance for vision failures, keyed by failure class. */
-  visionGuidance: {
-    /** Message when vision is disabled by configuration. */
-    disabledHint: string;
-  };
 }
 
 /**
@@ -94,8 +79,6 @@ export const PROVIDERS = {
     keyEnv: 'OLLAMA_API_KEY',
     defaultHost: 'http://127.0.0.1:11434',
     visionEnv: 'OLLAMA_VISION_MODEL',
-    // No default vision model: the user must name one it has pulled.
-    vision: { disableWord: 'none' },
     hintModelEnv: 'OLLAMA_HINT_MODEL',
     troubleshooting: [
       'Check that the Ollama server is running (ollama serve)',
@@ -106,10 +89,6 @@ export const PROVIDERS = {
       toolsWithForcedChoice: true,
       repairsRoleTransitions: true,
       passesRawErrorsThrough: true
-    },
-    visionGuidance: {
-      disabledHint:
-        'Vision features are disabled. Set OLLAMA_VISION_MODEL to a vision model or "none" to disable vision features.'
     }
   },
   deepseek: {
@@ -119,7 +98,6 @@ export const PROVIDERS = {
     keyEnv: 'DEEPSEEK_API_KEY',
     defaultHost: 'https://api.deepseek.com',
     visionEnv: 'DEEPSEEK_VISION_MODEL',
-    vision: { default: 'deepseek-flash', disableWord: 'none' },
     hintModelEnv: 'DEEPSEEK_HINT_MODEL',
     troubleshooting: [
       'Check DEEPSEEK_API_KEY in .mycc/.env',
@@ -130,10 +108,6 @@ export const PROVIDERS = {
       toolsWithForcedChoice: false,
       repairsRoleTransitions: true,
       passesRawErrorsThrough: false
-    },
-    visionGuidance: {
-      disabledHint:
-        'Vision features are disabled (DEEPSEEK_VISION_MODEL=none). Set a DeepSeek vision model (e.g. DEEPSEEK_VISION_MODEL=deepseek-flash) to enable screen and read_picture tools.'
     }
   }
 } as const satisfies Record<string, ProviderEntry>;

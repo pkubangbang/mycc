@@ -36,7 +36,7 @@ import chalk from 'chalk';
 import { AgentState } from '../state-machine.js';
 import type { MachineEnv, TurnVars, ChatData, HandlerResult } from '../state-machine.js';
 import type { ToolCall } from '../../types.js';
-import { retryChat, MODEL } from '../../engine/chat-provider.js';
+import { retryChat, getChatModel } from '../../engine/chat-provider.js';
 import { stopSpinner } from '../../engine/chat-helpers.js';
 import { buildPlanModePrompt, buildNormalModePrompt, isInPlanMode } from '../prompts/lead.js';
 import { agentIO } from '../agent-io.js';
@@ -144,11 +144,11 @@ export async function handleLlm(env: MachineEnv, turn: TurnVars, chat: ChatData)
           chat.abortController = abortController;
 
           // Observability: emit llm_call (silent when no listeners)
-          loopEvents.emit('llm_call', { model: MODEL, toolCount: tools.length });
+          loopEvents.emit('llm_call', { toolCount: tools.length });
 
           return await retryChat(
             {
-              model: MODEL,
+              model: getChatModel(),
               messages: triologue.getMessages(),
               tools,
               think: agentIO.isNeglectedMode() || isInPlanMode(ctx)

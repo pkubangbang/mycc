@@ -44,6 +44,7 @@ vi.mock('../../config.js', async () => {
     getTokenThreshold: () => 50000,
     isVerbose: () => false,
     getOllamaModel: () => 'test-model',
+    getChatModel: () => 'test-model',
     getOllamaHost: () => 'http://localhost:11434',
     getOllamaApiKey: () => undefined,
     getDeepSeekHost: () => 'https://api.deepseek.com',

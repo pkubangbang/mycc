@@ -61,7 +61,6 @@ export interface StateTransitionPayload {
 }
 
 export interface LlmCallPayload {
-  model?: string;
   toolCount: number;
 }
 

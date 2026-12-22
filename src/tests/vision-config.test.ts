@@ -3,12 +3,12 @@
  *
  * Covers isVisionEnabled() / getVisionModel() resolving the vision model from
  * the correct env var per API provider:
- *   - ollama   → OLLAMA_VISION_MODEL (required; no default; "none" disables)
- *   - deepseek → DEEPSEEK_VISION_MODEL (default deepseek-flash; "none" disables)
+ *   - ollama   → OLLAMA_VISION_MODEL
+ *   - deepseek → DEEPSEEK_VISION_MODEL
  *
- * These were made provider-aware when DeepSeek vision (image input via
- * deepseek-flash) was added; before that both functions read OLLAMA_VISION_MODEL
- * unconditionally, so a DeepSeek install had no way to configure vision.
+ * The invariant is the same for both providers: an unset key means vision is
+ * OFF. There is no built-in fallback — a vision model exists only because
+ * configuration named one. Explicit "none" is the same state as unset.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
@@ -67,7 +67,7 @@ describe('vision config (provider-aware)', () => {
 
     it('ignores DEEPSEEK_VISION_MODEL', () => {
       delete process.env.OLLAMA_VISION_MODEL;
-      process.env.DEEPSEEK_VISION_MODEL = 'deepseek-flash';
+      process.env.DEEPSEEK_VISION_MODEL = 'some-vision';
       expect(isVisionEnabled()).toBe(false);
     });
   });
@@ -78,10 +78,10 @@ describe('vision config (provider-aware)', () => {
       delete process.env.OLLAMA_VISION_MODEL;
     });
 
-    it('is enabled by default (deepseek-flash) when DEEPSEEK_VISION_MODEL is unset', () => {
+    it('is disabled when DEEPSEEK_VISION_MODEL is unset (no default)', () => {
       delete process.env.DEEPSEEK_VISION_MODEL;
-      expect(isVisionEnabled()).toBe(true);
-      expect(getVisionModel()).toBe('deepseek-flash');
+      expect(isVisionEnabled()).toBe(false);
+      expect(() => getVisionModel()).toThrow(/DEEPSEEK_VISION_MODEL is not set/);
     });
 
     it('is disabled when DEEPSEEK_VISION_MODEL=none', () => {
@@ -91,14 +91,18 @@ describe('vision config (provider-aware)', () => {
     });
 
     it('honours an explicit DEEPSEEK_VISION_MODEL', () => {
-      process.env.DEEPSEEK_VISION_MODEL = 'deepseek-flash';
-      expect(getVisionModel()).toBe('deepseek-flash');
+      process.env.DEEPSEEK_VISION_MODEL = 'a-deepseek-vision-model';
+      expect(isVisionEnabled()).toBe(true);
+      expect(getVisionModel()).toBe('a-deepseek-vision-model');
     });
 
-    it('ignores OLLAMA_VISION_MODEL', () => {
+    it('does not fall back to an OLLAMA_VISION_MODEL set in the environment', () => {
+      // Isolation intent: the DeepSeek path must read ONLY its own key, so a
+      // stale Ollama value in the same process must not enable vision.
       process.env.OLLAMA_VISION_MODEL = 'gemma4:31b-cloud';
       delete process.env.DEEPSEEK_VISION_MODEL;
-      expect(getVisionModel()).toBe('deepseek-flash');
+      expect(isVisionEnabled()).toBe(false);
+      expect(() => getVisionModel()).toThrow(/DEEPSEEK_VISION_MODEL is not set/);
     });
   });
 });

@@ -196,7 +196,7 @@ export const ARG_ENV_MAP: Record<string, string> = {
   // --setup wizard: the chat model is the only model a fresh install asks for.
   'ollama-hint-model': 'OLLAMA_HINT_MODEL',
   'deepseek-hint-model': 'DEEPSEEK_HINT_MODEL',
-  // --deepseek-vision-model mirrors DEEPSEEK_VISION_MODEL (default deepseek-flash).
+  // --deepseek-vision-model mirrors DEEPSEEK_VISION_MODEL (unset = vision off).
   // The DeepSeek counterpart of OLLAMA_VISION_MODEL; used by the vision path
   // (screen / read_picture → imgDescribe) when API_PROVIDER=deepseek.
   'deepseek-vision-model': 'DEEPSEEK_VISION_MODEL',

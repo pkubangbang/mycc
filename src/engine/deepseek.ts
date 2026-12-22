@@ -17,7 +17,7 @@ import type { ChatRequest, ChatResponse, WebSearchResult, WebFetchResponse } fro
 import { retryWithBackoff, type RetryConfig, type RetryChatRequest, type RetryChatConfig } from './chat-helpers.js';
 import { stopSpinner, startSpinner } from './chat-helpers.js';
 import { probeModel, probeEmbeddingModel, type HealthCheckResult } from './health-check.js';
-import { isVisionEnabled, DEFAULT_DEEPSEEK_VISION_MODEL } from '../config.js';
+import { getChatModel, getVisionModel, isVisionEnabled } from '../config.js';
 import {
   openaiImgDescribe,
   openaiStructuredChat,
@@ -30,7 +30,8 @@ import {
 // Configuration
 // ============================================================================
 
-export const MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro';
+// The chat model is read per call via getChatModel(): a module-level snapshot
+// would freeze whatever DEEPSEEK_MODEL held at import time.
 
 const DEEPSEEK_LABEL = 'DeepSeek';
 
@@ -73,7 +74,7 @@ export function getProfile(): ProviderProfile {
     // An empty key still goes out today (the API answers 401), and health check
     // reports the missing credential with a clearer message than a preflight.
     authRequired: false,
-    model: MODEL,
+    model: getChatModel(),
     waitingText: 'Thinking',
     extendBody: (body, request) => {
       body['thinking'] = { type: 'enabled' };
@@ -134,7 +135,7 @@ export async function imgDescribe(
   secondImage?: string,
   jsonSchema?: object
 ): Promise<string> {
-  const model = process.env.DEEPSEEK_VISION_MODEL ?? DEFAULT_DEEPSEEK_VISION_MODEL;
+  const model = getVisionModel();
   return openaiImgDescribe(image, model, prompt, retryChat, signal, secondImage, jsonSchema);
 }
 
@@ -218,7 +219,7 @@ async function deepseekResponsesWebSearch(query: string, signal?: AbortSignal): 
       Authorization: `Bearer ${apiKey}`
     },
     body: JSON.stringify({
-      model: MODEL,
+      model: getChatModel(),
       input: query,
       tools: [{ type: 'web_search' }],
       stream: false
@@ -323,7 +324,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
   const startTime = Date.now();
 
   try {
-    const { motd } = await probeModel(retryChat, MODEL);
+    const { motd } = await probeModel(retryChat, getChatModel());
 
     stopSpinner();
     const elapsed = Date.now() - startTime;
@@ -346,13 +347,13 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
 
     // Assemble warnings: vision-model disabled + embedding probe failure.
     // This health check only runs under API_PROVIDER=deepseek, so it speaks
-    // only the DeepSeek vision var. Vision is ON by default (deepseek-flash);
-    // it is only "disabled" when DEEPSEEK_VISION_MODEL is explicitly "none".
+    // only the DeepSeek vision var. Vision is OFF unless DEEPSEEK_VISION_MODEL
+    // names a model — an unset key and an explicit "none" are the same thing.
     const warnings: string[] = [];
     if (!isVisionEnabled()) {
       warnings.push(
-        'Vision features (screen/read_picture tools) are disabled (DEEPSEEK_VISION_MODEL=none).',
-        'Unset DEEPSEEK_VISION_MODEL (default: deepseek-flash) or set it to a vision model to enable them.'
+        'Vision features (screen/read_picture tools) are disabled (DEEPSEEK_VISION_MODEL is not set).',
+        'Set DEEPSEEK_VISION_MODEL to a vision model to enable them.'
       );
     }
     if (embeddingWarning) {
@@ -363,7 +364,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
       ok: true,
       warnings: warnings.length > 0 ? warnings : undefined,
       modelInfo: {
-        name: MODEL,
+        name: getChatModel(),
         contextLength: DEEPSEEK_CONTEXT_LENGTH
       }
     };
@@ -372,7 +373,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
-      error: `DeepSeek API error for model '${MODEL}'. ${msg}. Check DEEPSEEK_API_KEY and DEEPSEEK_MODEL in .mycc/.env.`
+      error: `DeepSeek API error for model '${getChatModel()}'. ${msg}. Check DEEPSEEK_API_KEY and DEEPSEEK_MODEL in .mycc/.env.`
     };
   }
 }

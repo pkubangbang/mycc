@@ -29,7 +29,7 @@ vi.mock('../../loop/agent-io.js', () => ({
 // Mock chat-provider (summarizeOutput path).
 vi.mock('../../engine/chat-provider.js', () => ({
   retryChat: vi.fn().mockResolvedValue({ message: { content: 'summary' } }),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 // Mock child_process so hasTmux()/detectTerminalLauncher()/whichSync succeed

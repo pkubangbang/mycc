@@ -62,6 +62,7 @@ vi.mock('../../config.js', () => ({
   getOllamaHost: vi.fn(() => 'http://127.0.0.1:11434'),
   getOllamaApiKey: vi.fn(() => undefined),
   getOllamaModel: vi.fn(() => 'test-model'),
+  getChatModel: vi.fn(() => 'test-model'),
   getTokenThreshold: vi.fn(() => 50000),
   getRagProvider: vi.fn(() => 'nomic'),
   getImgCacheDir: vi.fn(() => '.mycc/imgcache'),

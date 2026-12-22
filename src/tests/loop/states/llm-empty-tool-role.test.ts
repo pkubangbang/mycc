@@ -36,7 +36,7 @@ import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 // Mock the chat-provider. retryChat is controlled per-test via mockResolvedValue.
 vi.mock('../../../engine/chat-provider.js', () => ({
   retryChat: vi.fn(),
-  MODEL: 'test-model'
+  getChatModel: vi.fn(() => 'test-model')
 }));
 
 // agentIO: not in neglected mode (normal LLM call path).

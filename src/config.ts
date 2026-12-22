@@ -670,8 +670,7 @@ export interface EffectiveConfigEntry {
  * TOKEN_THRESHOLD in ./.mycc/.env and something overrode it".
  *
  * Only KEYS the caller asks about (or the known table) are reported; values are
- * included verbatim (including secrets) because this is a local diagnostic —
- * callers that print it do so on explicit request (`--print-config`).
+ * included verbatim (including secrets) because this is a local diagnostic.
  */
 export function describeEffectiveConfig(keys?: string[]): EffectiveConfigEntry[] {
   const userConfig = fs.existsSync(getUserConfigPath()) ? parseEnvFile(getUserConfigPath()) : {};
@@ -689,6 +688,7 @@ export function describeEffectiveConfig(keys?: string[]): EffectiveConfigEntry[]
     'DEEPSEEK_HOST',
     'DEEPSEEK_MODEL',
     'DEEPSEEK_HINT_MODEL',
+    'DEEPSEEK_VISION_MODEL',
     'TOKEN_THRESHOLD',
     'SKILL_MATCH_THRESHOLD',
     'MYCC_MAX_UPLOAD_MB',
@@ -724,13 +724,6 @@ export function describeEffectiveConfig(keys?: string[]): EffectiveConfigEntry[]
     if (dflt !== undefined) out.push({ key, value: dflt, source: 'default' });
   }
   return out;
-}
-
-/** Render {@link describeEffectiveConfig} as one line per knob. */
-export function formatEffectiveConfig(keys?: string[]): string {
-  return describeEffectiveConfig(keys)
-    .map((e) => `${e.key.padEnd(26)} ${e.value.padEnd(24)} (${e.source})`)
-    .join('\n');
 }
 
 /**
@@ -841,58 +834,51 @@ export function getRagProvider(): RagProvider {
 }
 
 /**
- * Default DeepSeek vision model.
+ * The value that turns vision off explicitly.
  *
- * `deepseek-flash` is the model ID that accepts image input on
- * `/chat/completions` (verified live on 2026-10-08 against the configured
- * DEEPSEEK_HOST with a generated PNG carrying a known token; the vision path
- * echoed the token back, confirming the model ID, the `image_url` content
- * block, and that `thinking:{type:'enabled'}` does not cause a 400).
- *
- * Note: `docs/providers/deepseek-api-reference.md` lists the older `deepseek-v4-flash`
- * naming — that reference covers text chat/tools only and has no
- * vision/`image_url` section, so it does not contradict this ID.
- *
- * Unlike Ollama, DeepSeek has a usable vision default, so vision is enabled
- * out of the box under the DeepSeek provider.
+ * Module-private on purpose: this module is its only reader (the provider
+ * registry never needed to know the word). `/config vision none` writes it
+ * verbatim into the provider's env key, and the getters below treat it as
+ * "disabled" exactly like an unset key — so the write path needs no special
+ * case.
  */
-export const DEFAULT_DEEPSEEK_VISION_MODEL = 'deepseek-flash';
+const VISION_DISABLE_WORD = 'none';
 
 /**
  * Check if vision model is enabled.
  *
- * Provider-aware:
- *   - ollama  → OLLAMA_VISION_MODEL must be set and not "none" (no default;
- *               the user must name a pulled vision model).
- *   - deepseek→ DEEPSEEK_VISION_MODEL if set, else the built-in default
- *               (deepseek-flash). Only an explicit "none" disables it.
- * Returns false only when the applicable model is explicitly "none".
+ * Provider-aware in WHICH key is read, not in what happens when it is absent:
+ *   - ollama  → OLLAMA_VISION_MODEL
+ *   - deepseek→ DEEPSEEK_VISION_MODEL
+ *
+ * A vision model can only come from explicit configuration — there is no
+ * built-in fallback for any provider. Unset and explicit "none" both mean
+ * disabled.
  */
 export function isVisionEnabled(): boolean {
   const provider = getProviderEntry(getApiProvider());
-  const model = process.env[provider.visionEnv] ?? provider.vision.default;
-  return !!model && model !== provider.vision.disableWord;
+  const model = process.env[provider.visionEnv];
+  return !!model && model !== VISION_DISABLE_WORD;
 }
 
 /**
  * Get the vision model name for multimodal tasks.
  *
- * Provider-aware:
- *   - ollama  → OLLAMA_VISION_MODEL (required; no default).
- *   - deepseek→ DEEPSEEK_VISION_MODEL, defaulting to `deepseek-flash`.
- * @throws Error if the applicable model is unset (ollama) or set to "none".
+ * Provider-aware in WHICH key is read; unset is NOT a fallback for either
+ * provider (see {@link isVisionEnabled}).
+ * @throws Error if the applicable model is unset or set to "none".
  */
 export function getVisionModel(): string {
   const provider = getProviderEntry(getApiProvider());
-  const model = process.env[provider.visionEnv] ?? provider.vision.default;
+  const model = process.env[provider.visionEnv];
   if (!model) {
     throw new Error(
-      `${provider.visionEnv} is not set. Set it to a vision model or "${provider.vision.disableWord}" to disable vision features.`
+      `${provider.visionEnv} is not set. Set it to a vision model or "${VISION_DISABLE_WORD}" to disable vision features.`
     );
   }
-  if (model === provider.vision.disableWord) {
+  if (model === VISION_DISABLE_WORD) {
     throw new Error(
-      `Vision features are disabled (${provider.visionEnv}=${provider.vision.disableWord}). Set a vision model to enable screen and read_picture tools.`
+      `Vision features are disabled (${provider.visionEnv}=${VISION_DISABLE_WORD}). Set a vision model to enable screen and read_picture tools.`
     );
   }
   return model;

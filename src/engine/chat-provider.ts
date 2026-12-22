@@ -5,7 +5,7 @@
  * Both providers are statically imported — no top-level await needed.
  */
 
-import { getApiProvider } from '../config.js';
+import { getApiProvider, getChatModel } from '../config.js';
 import * as ollamaMod from './ollama.js';
 import * as deepseekMod from './deepseek.js';
 import type { Message, Tool } from '../types.js';
@@ -13,8 +13,11 @@ import type { RetryConfig } from './chat-helpers.js';
 
 const active = getApiProvider() === 'deepseek' ? deepseekMod : ollamaMod;
 
-// Chat (switchable — active provider)
-export const MODEL = active.MODEL;
+// Chat (switchable — active provider). The model NAME is resolved per request
+// via getChatModel(): a frozen `MODEL` here would pin the value captured at
+// import time, before loadEnv() merges the .env layers. Re-exported so callers
+// keep one import site for "how do I chat".
+export { getChatModel };
 export const retryChat = active.retryChat;
 export const retryMultipleChoice = active.retryMultipleChoice;
 
@@ -99,7 +102,7 @@ export async function forkChat(
   // Canonical provider-neutral tool_choice; DeepSeek also accepts the legacy
   // camelCase alias, while Ollama forwards the wire-level field unchanged.
   const chatRequest: Record<string, unknown> = {
-    model: MODEL,
+    model: getChatModel(),
     messages: msgs,
     tools
   };

@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { ChildContext, silentLoader } from './child-context.js';
-import { retryChat, MODEL, isTransientError } from '../engine/chat-provider.js';
+import { retryChat, getChatModel, isTransientError } from '../engine/chat-provider.js';
 import { StreamAbortedError } from '../engine/chat-provider.js';
 import type { AgentContext } from '../types.js';
 import type { ToolCall } from '../types.js';
@@ -678,7 +678,7 @@ async function teammateLoop(prompt: string, triologuePathArg?: string): Promise<
       try {
         response = await retryChat(
           {
-            model: MODEL,
+            model: getChatModel(),
             messages: triologue.getMessages(),
             tools
           },

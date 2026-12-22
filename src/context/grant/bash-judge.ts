@@ -5,7 +5,7 @@
 import type { ParsedIntent, BashJudgeResult } from './types.js';
 import { parseIntent, validateIntent, isReadOnlyVerb, isMutationVerb } from './intent-parser.js';
 import { findDangerousCommand } from './dangerous-commands.js';
-import { MODEL, retryMultipleChoice } from '../../engine/chat-provider.js';
+import { getChatModel, retryMultipleChoice } from '../../engine/chat-provider.js';
 
 /**
  * Detect the `batch=i_know` escape-hatch PARAM in a raw intent string.
@@ -598,7 +598,7 @@ Classify this batch deletion command: SAFE, DANGEROUS, or UNCERTAIN?`;
     const operation = async (abortController: AbortController) => {
       return retryMultipleChoice(
         {
-          model: MODEL,
+          model: getChatModel(),
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt }
@@ -666,7 +666,7 @@ Is this command read-only or does it modify state?`;
     const operation = async (abortController: AbortController) => {
       return retryMultipleChoice(
         {
-          model: MODEL,
+          model: getChatModel(),
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt }

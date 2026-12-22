@@ -62,7 +62,7 @@ for request targets and credential requirements.
 
 Recommended models: local `llama3.1` / `qwen2.5-coder`; cloud `glm-5:cloud` and `gemma4:31b-cloud`.
 
-**Option B: DeepSeek** — Cloud-based API. Does not require local hardware. Supports `web_search` (server-side via the Responses API — the search runs on DeepSeek's servers and returns a synthesized answer) and `screen`/`read_picture` image understanding (via the `deepseek-flash` vision model). `web_fetch` is **not** supported.
+**Option B: DeepSeek** — Cloud-based API. Does not require local hardware. Supports `web_search` (server-side via the Responses API — the search runs on DeepSeek's servers and returns a synthesized answer) and `screen`/`read_picture` image understanding when `DEEPSEEK_VISION_MODEL` names a vision model (e.g. `deepseek-flash`). `web_fetch` is **not** supported.
 
 Get an API key at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and set it as `DEEPSEEK_API_KEY`. An embedding model via Ollama is still needed for wiki/RAG features.
 
@@ -130,14 +130,14 @@ The wizard will first ask you to choose an **API provider**:
 **Option C: DeepSeek** — Cloud-based API.
 - Requires API key from https://platform.deepseek.com/api_keys
 - Configure: **DEEPSEEK_HOST** (default: https://api.deepseek.com), **DEEPSEEK_API_KEY**,
-  **DEEPSEEK_MODEL** (default: deepseek-v4-pro), **DEEPSEEK_VISION_MODEL** (default: deepseek-flash)
+  **DEEPSEEK_MODEL** (default: deepseek-v4-pro), **DEEPSEEK_VISION_MODEL** (unset = vision disabled)
 
 All providers also configure:
 - **OLLAMA_EMBEDDING_MODEL** - Ollama embedding model for semantic search; uses `OLLAMA_HOST` (default local `127.0.0.1:11434`)
 - **TOKEN_THRESHOLD** - Context limit threshold (default: 100000)
 - **EDITOR** - Text editor for file editing
 
-> **Note:** When using DeepSeek, `web_search` **is** available (server-side via the Responses API) and `screen`/`read_picture` image understanding **is** available via the `deepseek-flash` vision model (set `DEEPSEEK_VISION_MODEL`, default `deepseek-flash`; set it to `none` to disable). `web_fetch` is **not available**. Embeddings for wiki/RAG still require Ollama (any embedding model).
+> **Note:** When using DeepSeek, `web_search` **is** available (server-side via the Responses API) and `screen`/`read_picture` image understanding **is** available when `DEEPSEEK_VISION_MODEL` names a vision model (e.g. `deepseek-flash`); unset means vision is disabled. `web_fetch` is **not available**. Embeddings for wiki/RAG still require Ollama (any embedding model).
 
 You can choose to store configuration at:
 - **User-level**: `~/.mycc-store/.env` (global, applies to all projects)

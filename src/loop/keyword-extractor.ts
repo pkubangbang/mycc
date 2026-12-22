@@ -37,7 +37,7 @@
  */
 
 import type { Tool } from '../types.js';
-import { retryChat, MODEL, stopSpinner } from '../engine/chat-provider.js';
+import { retryChat, getChatModel, stopSpinner } from '../engine/chat-provider.js';
 import { startSpinner } from '../engine/chat-helpers.js';
 
 /**
@@ -147,7 +147,7 @@ export async function extractKeywords(
 
     const response = await retryChat(
       {
-        model: MODEL,
+        model: getChatModel(),
         messages: [
           {
             role: 'system',

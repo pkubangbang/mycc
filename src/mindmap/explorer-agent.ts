@@ -17,7 +17,12 @@
  * - mark_term: Mark a project-specific term as important (hoisted to root)
  */
 
-import { MODEL, retryChat, webSearch as engineWebSearch, webFetch as engineWebFetch } from '../engine/chat-provider.js';
+import {
+  getChatModel,
+  retryChat,
+  webSearch as engineWebSearch,
+  webFetch as engineWebFetch
+} from '../engine/chat-provider.js';
 import type { Message, Tool, ToolCall } from '../types.js';
 import type { Node } from './types.js';
 import type { WebFetchResponse } from '../engine/provider-types.js';
@@ -767,7 +772,7 @@ export async function summarizeWithExplorer(
     try {
       response = await retryChat(
         {
-          model: MODEL,
+          model: getChatModel(),
           messages: triologue.getMessages(),
           tools: EXPLORER_TOOLS,
           think: false
@@ -881,7 +886,7 @@ export async function summarizeWithExplorer(
 
     const fallbackResponse = await retryChat(
       {
-        model: MODEL,
+        model: getChatModel(),
         messages: [
           {
             role: 'user',

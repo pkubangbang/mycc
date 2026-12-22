@@ -451,9 +451,14 @@ export class Core extends BaseCore implements CoreModule {
     signal?: AbortSignal,
     secondImage?: string
   ): Promise<VisionDescription> {
-    // Check if vision is enabled first
+    // Vision is off unless the provider's vision model is set — an unset key
+    // and an explicit disable word are the same state. Say so in the caller's
+    // own terms before attempting a request that cannot succeed.
     if (!isVisionEnabled()) {
-      throw new Error(getProviderEntry(getApiProvider()).visionGuidance.disabledHint);
+      throw new Error(
+        `Vision is disabled: ${getProviderEntry(getApiProvider()).visionEnv} is not set. ` +
+          'Set it to a vision-capable model to use screen/read_picture.'
+      );
     }
 
     const VISION_MODEL = getVisionModel();
@@ -540,7 +545,7 @@ export class Core extends BaseCore implements CoreModule {
       let guidance: string;
       const visionProfile = getProviderEntry(getApiProvider());
       if (errMsg.toLowerCase().includes('not found') || errMsg.toLowerCase().includes('does not exist')) {
-        guidance = `The model "${VISION_MODEL}" is not available. Check ${visionProfile.visionEnv} (default: ${visionProfile.vision.default ?? 'unset'}) and that your ${visionProfile.label} credentials have access to it.`;
+        guidance = `The model "${VISION_MODEL}" is not available. Check ${visionProfile.visionEnv} and that your ${visionProfile.label} credentials have access to it.`;
       } else if (errMsg.toLowerCase().includes('connection') || errMsg.toLowerCase().includes('econnrefused')) {
         guidance = `The ${visionProfile.label} endpoint is not reachable. Check ${visionProfile.hostEnv} and your network connection.`;
       } else if (errMsg.toLowerCase().includes('timeout') || errMsg.toLowerCase().includes('timed out')) {

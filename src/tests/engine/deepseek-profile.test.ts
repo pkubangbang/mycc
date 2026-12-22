@@ -4,13 +4,15 @@ vi.mock('../../loop/agent-io.js', () => ({ agentIO: { verbose: vi.fn(), warn: vi
 vi.mock('../../engine/health-check.js', () => ({ probeModel: vi.fn(), probeEmbeddingModel: vi.fn() }));
 vi.mock('../../config.js', () => ({
   isVisionEnabled: vi.fn(() => false),
-  DEFAULT_DEEPSEEK_VISION_MODEL: 'deepseek-flash'
+  getChatModel: vi.fn(() => 'deepseek-test-model'),
+  getVisionModel: vi.fn(() => 'deepseek-test-vision')
 }));
 
 const fetchMock = vi.fn<typeof fetch>();
 vi.stubGlobal('fetch', fetchMock);
 
-import { retryChat, MODEL } from '../../engine/deepseek.js';
+import { retryChat } from '../../engine/deepseek.js';
+import { getChatModel } from '../../config.js';
 import { DEFAULT_RETRY_CONFIG } from '../../engine/chat-helpers.js';
 
 /**
@@ -58,7 +60,7 @@ describe('DeepSeek provider profile', () => {
       sseResponse(chunkFrame({ content: 'hi' }), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n`, `${DONE}\n`, '\n')
     );
 
-    await retryChat({ model: MODEL, messages: [] }, { noSpinner: true });
+    await retryChat({ model: getChatModel(), messages: [] }, { noSpinner: true });
 
     const body = lastBody();
     expect(body['thinking']).toEqual({ type: 'enabled' });
@@ -74,7 +76,7 @@ describe('DeepSeek provider profile', () => {
       sseResponse(chunkFrame({ content: 'hi' }), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n`, `${DONE}\n`, '\n')
     );
 
-    await retryChat({ model: MODEL, messages: [], think: false }, { noSpinner: true });
+    await retryChat({ model: getChatModel(), messages: [], think: false }, { noSpinner: true });
 
     const body = lastBody();
     expect(body['thinking']).toEqual({ type: 'disabled' });
@@ -87,7 +89,7 @@ describe('DeepSeek provider profile', () => {
       sseResponse(chunkFrame({ content: '{}' }), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n`, `${DONE}\n`, '\n')
     );
 
-    await retryChat({ model: MODEL, messages: [], format: 'json' }, { noSpinner: true });
+    await retryChat({ model: getChatModel(), messages: [], format: 'json' }, { noSpinner: true });
 
     expect(lastBody()['response_format']).toEqual({ type: 'json_object' });
   });
@@ -98,7 +100,7 @@ describe('DeepSeek provider profile', () => {
       sseResponse(chunkFrame({ content: '' }), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n`, `${DONE}\n`, '\n')
     );
 
-    await retryChat({ model: MODEL, messages: [] }, { noSpinner: true });
+    await retryChat({ model: getChatModel(), messages: [] }, { noSpinner: true });
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://example.invalid/chat/completions');
@@ -108,7 +110,7 @@ describe('DeepSeek provider profile', () => {
   it('names DeepSeek in a failed-response error', async () => {
     fetchMock.mockResolvedValue(new Response('boom', { status: 500 }));
 
-    await expect(retryChat({ model: MODEL, messages: [] }, { noSpinner: true })).rejects.toThrow(/DeepSeek API error 500/);
+    await expect(retryChat({ model: getChatModel(), messages: [] }, { noSpinner: true })).rejects.toThrow(/DeepSeek API error 500/);
     expect(fetchMock).toHaveBeenCalledTimes(DEFAULT_RETRY_CONFIG.maxRetries + 1);
   });
 });

@@ -11,7 +11,7 @@ import type { ChatRequest, ChatResponse, WebSearchResult, WebFetchResponse } fro
 import {
   getOllamaHost,
   getOllamaApiKey,
-  getOllamaModel,
+  getChatModel,
   getVisionModel,
   isVisionEnabled,
   getHintModel
@@ -44,7 +44,8 @@ import {
 import { estimateTextTokens } from '../utils/token.js';
 import { createOllamaWebClient } from './ollama-web.js';
 
-export const MODEL = getOllamaModel();
+// Chat model is resolved per request via getChatModel(); a module-level
+// snapshot would freeze whatever loadEnv() had merged at import time.
 
 // Private module state
 const OLLAMA_HOST = getOllamaHost();
@@ -329,7 +330,7 @@ export async function retryChat(request: RetryChatRequest, config?: RetryChatCon
           // model and attempt so a cloud-model silent hang (e.g.
           // mimo-v2.6-pro:cloud sitting >300s with no token) is identifiable
           // in the log and attributable to a specific attempt.
-          obs: { attempt, model: request.model ?? MODEL },
+          obs: { attempt, model: request.model ?? getChatModel() },
           firstTokenTimeoutMs: attemptTimeoutMs,
           tokenLivenessTimeoutMs: attemptLivenessMs,
           signal,
@@ -564,7 +565,7 @@ export async function structuredChat(
   format: object
 ): Promise<ChatResponse> {
   return ollama.chat({
-    model: MODEL,
+    model: getChatModel(),
     messages: messages as ChatRequest['messages'],
     format,
     options: { temperature: 0 }
@@ -585,7 +586,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
   }
 
   try {
-    const modelInfo = await ollama.show(MODEL);
+    const modelInfo = await ollama.show(getChatModel());
 
     startSpinner('Powered by Ollama. Initializing');
     const startTime = Date.now();
@@ -595,7 +596,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
     // so the LLM is best placed to identify the right key. Fails fast if extraction fails.
     const { contextLength, motd } = await probeModel(
       retryChat,
-      MODEL,
+      getChatModel(),
       modelInfo.model_info as unknown as Record<string, unknown> | undefined
     );
 
@@ -635,9 +636,9 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
     // so a wrong name surfaces first as a failed hint at the worst moment.
     // A warning, never fatal — the chat path is unaffected.
     const hintModel = getHintModel();
-    if (hintModel !== MODEL) {
+    if (hintModel !== getChatModel()) {
       warnings.push(
-        `The hint round will use OLLAMA_HINT_MODEL=${hintModel} instead of OLLAMA_MODEL (${MODEL}).`,
+        `The hint round will use OLLAMA_HINT_MODEL=${hintModel} instead of OLLAMA_MODEL (${getChatModel()}).`,
         "If that model is not pulled, the hint round will fail; run 'ollama list' to verify it."
       );
     }
@@ -646,7 +647,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
       ok: true,
       warnings: warnings.length > 0 ? warnings : undefined,
       modelInfo: {
-        name: MODEL,
+        name: getChatModel(),
         contextLength,
         family: modelInfo.details?.family,
         parameterSize: modelInfo.details?.parameter_size
@@ -657,7 +658,7 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
     const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
-      error: `Model '${MODEL}' not found or unavailable. ${msg}. Run 'ollama list' to see available models.`
+      error: `Model '${getChatModel()}' not found or unavailable. ${msg}. Run 'ollama list' to see available models.`
     };
   }
 }

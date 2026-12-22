@@ -84,7 +84,7 @@ All environment variables can be overridden via CLI flags. These take highest pr
 | `--deepseek-host` | `DEEPSEEK_HOST` | DeepSeek API endpoint (default: https://api.deepseek.com) |
 | `--deepseek-api-key` | `DEEPSEEK_API_KEY` | DeepSeek API key |
 | `--deepseek-model` | `DEEPSEEK_MODEL` | DeepSeek model name (default: deepseek-v4-pro) |
-| `--deepseek-vision-model` | `DEEPSEEK_VISION_MODEL` | DeepSeek vision model for screen/image tools (default: deepseek-flash) |
+| `--deepseek-vision-model` | `DEEPSEEK_VISION_MODEL` | DeepSeek vision model for screen/image tools (unset = vision disabled) |
 | `--api-provider` | `API_PROVIDER` | API provider: "ollama" or "deepseek" (default: ollama) |
 | `--token-threshold` | `TOKEN_THRESHOLD` | Context limit threshold (default: 100000) |
 | `--editor` | `EDITOR` | Text editor for file editing |
