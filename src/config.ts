@@ -684,9 +684,11 @@ export function describeEffectiveConfig(keys?: string[]): EffectiveConfigEntry[]
     'OLLAMA_HOST',
     'OLLAMA_MODEL',
     'OLLAMA_VISION_MODEL',
+    'OLLAMA_HINT_MODEL',
     'OLLAMA_EMBEDDING_MODEL',
     'DEEPSEEK_HOST',
     'DEEPSEEK_MODEL',
+    'DEEPSEEK_HINT_MODEL',
     'TOKEN_THRESHOLD',
     'SKILL_MATCH_THRESHOLD',
     'MYCC_MAX_UPLOAD_MB',
@@ -796,6 +798,19 @@ export function getApiProvider(): ProviderId {
  */
 export function getChatModel(): string {
   return getApiProvider() === 'deepseek' ? getDeepSeekModel() : getOllamaModel();
+}
+
+/**
+ * Get the model the HINT ROUND may use instead of the chat model.
+ *
+ * Falls back to {@link getChatModel()} when the provider's hint-model env key
+ * is unset or empty; the hint round therefore always has a model. Resolution
+ * goes through the ACTIVE provider's key (`ProviderEntry.hintModelEnv`), so a
+ * model name belonging to the other provider can never be picked up.
+ */
+export function getHintModel(): string {
+  const provider = getProviderEntry(getApiProvider());
+  return process.env[provider.hintModelEnv] || getChatModel();
 }
 
 /**

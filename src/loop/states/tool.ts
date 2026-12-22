@@ -17,6 +17,7 @@ import { stampBriefResult } from '../triologue/recap-note.js';
 import { isCancellation } from '../cancellation.js';
 import { splitReadAnchor } from '../../utils/path.js';
 import { triggerTitleArchive } from '../title-archive-trigger.js';
+import { parseIntent, isReadOnlyVerb } from '../../context/grant/intent-parser.js';
 
 // Tools that are purely exploratory (information gathering)
 const EXPLORATION_TOOLS = new Set([
@@ -40,7 +41,30 @@ const EXPLORATION_TOOLS = new Set([
 const MAX_READ_FILES_TRACKED = 10;
 
 /**
- * Check if a tool result indicates an error
+ * Whether this tool call is pure information gathering, and therefore must
+ * not charge confusion.
+ *
+ * `EXPLORATION_TOOLS` alone is a NAME set, so `bash` never matched it and three
+ * similar `rg` / `Get-Content` rounds charged +3 each — exploration alone could
+ * open the hint gate. A bash call is classified by its INTENT verb instead
+ * (the same `parseIntent` / `isReadOnlyVerb` pair the teammate worker uses),
+ * which is platform-agnostic: a PowerShell read is recognised where the old
+ * name-based test could not be.
+ *
+ * Unparseable or absent intent keeps the pre-existing behaviour (counts as
+ * mutating), so this can only LOWER charges, never raise them.
+ */
+function isExplorationCall(toolName: string, args: unknown): boolean {
+  if (EXPLORATION_TOOLS.has(toolName)) return true;
+  if (toolName !== 'bash') return false;
+  const rawIntent = (args as Record<string, unknown> | null)?.['intent'];
+  if (typeof rawIntent !== 'string') return false;
+  const parsed = parseIntent(rawIntent);
+  return parsed ? isReadOnlyVerb(parsed.verb) : false;
+}
+
+/**
+ * Check if a tool call indicates an error
  */
 function isErrorResult(result: string): boolean {
   if (!result) return false;
@@ -163,8 +187,9 @@ export async function handleTool(env: MachineEnv, turn: TurnVars, chat: ChatData
 
       // Semantic duplication detection via embedding similarity.
       // Replaces the old "same tool name in last 5 calls" heuristic.
-      // Exploration tools don't affect confusion.
-      if (!EXPLORATION_TOOLS.has(toolName)) {
+      // Exploration calls (read-only tools, and a bash whose intent verb is
+      // READ/FIND/TEST) don't affect confusion — see isExplorationCall().
+      if (!isExplorationCall(toolName, toolCall.function.arguments)) {
         const maxSim = env.requestEmbeddingTracker.getMaxSimilarity();
         const delta = env.requestEmbeddingTracker.similarityToDelta(maxSim);
         if (delta > 0) {

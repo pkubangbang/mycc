@@ -491,11 +491,13 @@ export async function handleHook(env: MachineEnv, turn: TurnVars, chat: ChatData
       deferEmit: !finalToolCalls && closesWithConclusion(finalAssistantContent)
     });
 
-    // Confusion scoring: +1 per assistant turn (agent spinning without progress)
-    // In plan mode, the agent explores by reading files — tool calls are sparse,
-    // so this +1 is the primary driver that ensures hints trigger.
-    // In normal mode, tool calls are frequent enough to drive the hint on their own.
-    if (ctx.core.getMode() === 'plan') {
+    // Confusion scoring: +1 for an assistant turn that produced NO tool calls.
+    // A turn that called tools made observable progress — exploring in plan
+    // mode is mostly reading files, and charging it too opened the hint gate
+    // after ~ten harmless turns. A TEXT-ONLY turn is the spin this charge is
+    // for, and in plan mode it is also the primary driver that lets hints fire
+    // at all (tool calls are sparse there).
+    if (ctx.core.getMode() === 'plan' && !finalToolCalls) {
       ctx.core.increaseConfusionIndex(1);
     }
 

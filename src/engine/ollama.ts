@@ -8,7 +8,14 @@
 import chalk from 'chalk';
 import { OllamaHttpClient } from './ollama-http.js';
 import type { ChatRequest, ChatResponse, WebSearchResult, WebFetchResponse } from './provider-types.js';
-import { getOllamaHost, getOllamaApiKey, getOllamaModel, getVisionModel, isVisionEnabled } from '../config.js';
+import {
+  getOllamaHost,
+  getOllamaApiKey,
+  getOllamaModel,
+  getVisionModel,
+  isVisionEnabled,
+  getHintModel
+} from '../config.js';
 import { agentIO } from '../loop/agent-io.js';
 import type { HealthCheckResult } from './health-check.js';
 import { probeModel, probeEmbeddingModel } from './health-check.js';
@@ -623,6 +630,16 @@ export async function healthCheck(tokenThreshold: number): Promise<HealthCheckRe
     }
     if (embeddingWarning) {
       warnings.push(embeddingWarning);
+    }
+    // Hint-model typo guard: the hint round is the ONLY caller of this model,
+    // so a wrong name surfaces first as a failed hint at the worst moment.
+    // A warning, never fatal — the chat path is unaffected.
+    const hintModel = getHintModel();
+    if (hintModel !== MODEL) {
+      warnings.push(
+        `The hint round will use OLLAMA_HINT_MODEL=${hintModel} instead of OLLAMA_MODEL (${MODEL}).`,
+        "If that model is not pulled, the hint round will fail; run 'ollama list' to verify it."
+      );
     }
 
     return {

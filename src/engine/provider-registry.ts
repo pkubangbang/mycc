@@ -27,6 +27,13 @@ export interface ProviderEntry {
   /** Env var holding the vision model; unset means "use `vision.default`". */
   visionEnv: string;
   /**
+   * Env var holding the model the HINT ROUND may use instead of the chat
+   * model. Unset/empty means "use the chat model" — the hint round always has
+   * a model. Same-provider by construction: the key names the provider, and
+   * only the ACTIVE provider's key is ever read (see config.getHintModel()).
+   */
+  hintModelEnv: string;
+  /**
    * Vision capability.
    * - `default`: model used when `visionEnv` is unset. `undefined` means there
    *   is no fallback, so an unset `visionEnv` disables vision.
@@ -89,6 +96,7 @@ export const PROVIDERS = {
     visionEnv: 'OLLAMA_VISION_MODEL',
     // No default vision model: the user must name one it has pulled.
     vision: { disableWord: 'none' },
+    hintModelEnv: 'OLLAMA_HINT_MODEL',
     troubleshooting: [
       'Check that the Ollama server is running (ollama serve)',
       'Verify OLLAMA_MODEL is pulled (ollama list)',
@@ -112,6 +120,7 @@ export const PROVIDERS = {
     defaultHost: 'https://api.deepseek.com',
     visionEnv: 'DEEPSEEK_VISION_MODEL',
     vision: { default: 'deepseek-flash', disableWord: 'none' },
+    hintModelEnv: 'DEEPSEEK_HINT_MODEL',
     troubleshooting: [
       'Check DEEPSEEK_API_KEY in .mycc/.env',
       'Verify DEEPSEEK_MODEL is correct',

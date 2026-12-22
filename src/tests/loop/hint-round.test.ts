@@ -965,6 +965,44 @@ describe('Hint Round JSON Output', () => {
   // silent gate — that path is why the event exists.
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // Hint model: the round may run a DIFFERENT model from the chat model of the
+  // same provider. Unset ⇒ the chat model, so the round always has one.
+  // ---------------------------------------------------------------------------
+
+  it('calls the hint model from the provider hint-model env key', async () => {
+    process.env.API_PROVIDER = 'ollama';
+    process.env.OLLAMA_MODEL = 'chat-model';
+    process.env.OLLAMA_HINT_MODEL = 'hint-model';
+    try {
+      vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+      const { round, env } = makeHarness({ wiki: makeWiki() });
+      await runRound(round, env, createTurnVars());
+
+      expect(vi.mocked(retryChat).mock.calls[0][0]).toMatchObject({ model: 'hint-model' });
+    } finally {
+      delete process.env.OLLAMA_HINT_MODEL;
+      delete process.env.OLLAMA_MODEL;
+      delete process.env.API_PROVIDER;
+    }
+  });
+
+  it('falls back to the chat model when no hint model is configured', async () => {
+    process.env.API_PROVIDER = 'ollama';
+    process.env.OLLAMA_MODEL = 'chat-model';
+    delete process.env.OLLAMA_HINT_MODEL;
+    try {
+      vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+      const { round, env } = makeHarness({ wiki: makeWiki() });
+      await runRound(round, env, createTurnVars());
+
+      expect(vi.mocked(retryChat).mock.calls[0][0]).toMatchObject({ model: 'chat-model' });
+    } finally {
+      delete process.env.OLLAMA_MODEL;
+      delete process.env.API_PROVIDER;
+    }
+  });
+
   it('emits hint_round with gateOpen:false when the gate closes', async () => {
     // A DIRECT listener, not the trace buffer: `emit()` returns immediately
     // when nothing is subscribed, and captureLoopEvents' cleanup() resets

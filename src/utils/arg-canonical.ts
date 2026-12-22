@@ -65,11 +65,13 @@ export const STRING_FLAGS: string[] = [
   'ollama-api-key',
   'ollama-model',
   'ollama-vision-model',
+  'ollama-hint-model',
   'ollama-embedding-model',
   'deepseek-host',
   'deepseek-api-key',
   'deepseek-model',
   'deepseek-vision-model',
+  'deepseek-hint-model',
   'api-provider',
   'token-threshold',
   'editor',
@@ -188,6 +190,12 @@ export const ARG_ENV_MAP: Record<string, string> = {
   'deepseek-host': 'DEEPSEEK_HOST',
   'deepseek-api-key': 'DEEPSEEK_API_KEY',
   'deepseek-model': 'DEEPSEEK_MODEL',
+  // --ollama-hint-model / --deepseek-hint-model: the model the HINT ROUND may
+  // use instead of the chat model of the SAME provider. Unset ⇒ the hint round
+  // uses the chat model, so it always has one. Deliberately NOT part of the
+  // --setup wizard: the chat model is the only model a fresh install asks for.
+  'ollama-hint-model': 'OLLAMA_HINT_MODEL',
+  'deepseek-hint-model': 'DEEPSEEK_HINT_MODEL',
   // --deepseek-vision-model mirrors DEEPSEEK_VISION_MODEL (default deepseek-flash).
   // The DeepSeek counterpart of OLLAMA_VISION_MODEL; used by the vision path
   // (screen / read_picture → imgDescribe) when API_PROVIDER=deepseek.

@@ -59,7 +59,8 @@
 
 import type { MachineEnv } from './state-machine.js';
 import type { SequenceEvent } from '../hook/sequence.js';
-import { retryChat, MODEL } from '../engine/chat-provider.js';
+import { retryChat } from '../engine/chat-provider.js';
+import { getHintModel } from '../config.js';
 import type { WikiModule, SearchResult } from '../types.js';
 import { minifyMessages } from '../utils/llm-chat-minifier.js';
 import { agentIO } from './agent-io.js';
@@ -586,7 +587,10 @@ export class HintRound {
 
       const response = await retryChat(
         {
-          model: MODEL,
+          // The hint round may run a DIFFERENT model from the chat model, but
+          // always one of the ACTIVE provider: getHintModel() reads that
+          // provider's hint-model env key and falls back to the chat model.
+          model: getHintModel(),
           messages: [
             { role: 'system', content: HINT_SYSTEM_PROMPT },
             { role: 'user', content: userPrompt }

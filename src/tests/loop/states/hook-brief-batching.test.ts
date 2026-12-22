@@ -127,4 +127,33 @@ describe('handleHook — brief batching', () => {
     expect(env.hookExecutor.processToolCalls).toHaveBeenCalledTimes(1);
     expect(triologue.tool).not.toHaveBeenCalled();
   });
+
+  // ---------------------------------------------------------------------------
+  // Plan-mode confusion charge: +1 only for a turn that made NO tool calls.
+  // A turn that called tools made observable progress; charging it too opened
+  // the hint gate after ~ten harmless exploration turns.
+  // ---------------------------------------------------------------------------
+
+  it('does not charge confusion for a plan-mode turn that called tools', async () => {
+    const bashCall = createMockAugmentedToolCall('bash', { command: 'ls' }, 'call_bash');
+    const env = createMockMachineEnv({ triologue });
+    env.ctx.core.getMode = vi.fn(() => 'plan');
+    env.hookExecutor.processToolCalls = vi.fn(async () => createMockHookResult({ calls: [bashCall] })) as never;
+    const chat = createChatData({ assistantContent: 'exploring', rawToolCalls: [bashCall] as never });
+
+    await handleHook(env, createTurnVars(), chat);
+
+    expect(env.ctx.core.increaseConfusionIndex).not.toHaveBeenCalled();
+  });
+
+  it('charges +1 for a plan-mode turn that made no tool calls', async () => {
+    const env = createMockMachineEnv({ triologue });
+    env.ctx.core.getMode = vi.fn(() => 'plan');
+    env.hookExecutor.processToolCalls = vi.fn(async () => createMockHookResult({ calls: [] })) as never;
+    const chat = createChatData({ assistantContent: 'thinking out loud', rawToolCalls: [] as never });
+
+    await handleHook(env, createTurnVars(), chat);
+
+    expect(env.ctx.core.increaseConfusionIndex).toHaveBeenCalledWith(1);
+  });
 });

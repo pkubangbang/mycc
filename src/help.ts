@@ -55,6 +55,11 @@ const CONFIG_FLAGS: FlagRow[] = [
     desc: 'Ollama vision model for screen/image tools'
   },
   {
+    flag: '--ollama-hint-model <model>',
+    env: 'OLLAMA_HINT_MODEL',
+    desc: 'Ollama model for the hint round when it fires (default: OLLAMA_MODEL)'
+  },
+  {
     flag: '--ollama-embedding-model <model>',
     env: 'OLLAMA_EMBEDDING_MODEL',
     desc: 'Embedding model for semantic search/RAG'
@@ -70,6 +75,11 @@ const CONFIG_FLAGS: FlagRow[] = [
     flag: '--deepseek-vision-model <model>',
     env: 'DEEPSEEK_VISION_MODEL',
     desc: 'DeepSeek vision model for screen/image tools (default: deepseek-flash)'
+  },
+  {
+    flag: '--deepseek-hint-model <model>',
+    env: 'DEEPSEEK_HINT_MODEL',
+    desc: 'DeepSeek model for the hint round when it fires (default: DEEPSEEK_MODEL)'
   },
   { flag: '--api-provider <ollama|deepseek>', env: 'API_PROVIDER', desc: 'API provider (default: ollama)' },
   { flag: '--token-threshold <n>', env: 'TOKEN_THRESHOLD', desc: 'Context limit threshold (default: 100000)' },
