@@ -91,6 +91,19 @@ forkChat. With it, the verdict schema, the `ending` enum and the
 `[PARTIAL RESULT]` note all behave as described in
 [pinned-todo-prevent-stop.md](pinned-todo-prevent-stop.md) §"Verified Ending".
 
+### An ALLOW is a judgment, not a permission
+
+A declared `#requestContinuation` that the evaluator ALLOWS does not come back
+as silence. `checkPreventStop()` returns `{ held: false, continued: { by } }`
+(`by`: `verified complete`, `conversational`, `blocked`), and `stop.ts` writes
+one `[CONTINUATION ALLOWED]` SYSTEM note on the `preventstop` topic naming that
+judgment. The note exists because a silent allow is what a model reads as
+consent ("I said I was not finished, nobody pushed back, so the human agreed"):
+no human spoke, an evaluator judged the ending legitimate. The note therefore
+states that the allow carries no approval, no acknowledgement, and no
+permission — a remaining gap must be continued or asked about plainly, never
+assumed answered. On a turn that declared nothing, the allow is silent.
+
 A DECLARED `preventStop` guard on a pinned todo is independent of the tailslug:
 guards hold in every mode and never require it.
 

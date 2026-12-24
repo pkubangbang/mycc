@@ -30,6 +30,16 @@
  * about to judge the same report and an unconditional fork on every turn end is
  * not worth its cost.
  *
+ * AN ALLOW IS NOT A PERMISSION
+ * ----------------------------
+ * When that declaration arms the check and the evaluator ALLOWS the ending, the
+ * turn ends — and a silent allow reads to the model as consent: it declared
+ * "not finished", nobody pushed back, so the gate has "gone through". Nobody
+ * consented; an evaluator judged the ending legitimate (verified complete, a
+ * conversational ask answered, or a declared hard blocker). The allow therefore
+ * carries `continued` so STOP can note WHICH judgment it was, in the same
+ * SYSTEM voice as a hold (see the `[CONTINUATION ALLOWED]` note in stop.ts).
+ *
  * ONE BATCHED CALL
  * ----------------
  * Every guard is judged in a single `forkChat` with `toolChoice: 'none'`:
@@ -143,6 +153,15 @@ export interface PreventStopResult {
    * undefined, the hold is a classic guard hold.
    */
   partial?: boolean;
+  /**
+   * Set ONLY on a zero-guard ALLOW of a reply that closed with
+   * `#requestContinuation`: the model declared "not finished", the evaluator
+   * judged the ending legitimate, and the turn therefore ends. Carries WHICH
+   * allow it was so STOP can tell the model what actually happened — a
+   * judgment, not a permission. The note is the only thing that keeps the
+   * silence ("nobody blocked me") from reading as a human saying "go ahead".
+   */
+  continued?: { by: 'verified complete' | 'conversational' | 'blocked' };
 }
 
 /** The value returned when nothing blocks the turn. */
@@ -218,6 +237,12 @@ export async function checkPreventStop(env: MachineEnv, finalContent?: string): 
   const guards = ctx.todo.getPreventStopTodos();
   const end = parseTailSlug(finalContent ?? '');
 
+  // The tailslug is read here and nowhere else on an allow path: it is what
+  // makes an otherwise-silent allow a JUDGMENT the model must be told about
+  // (see `continued` in PreventStopResult). Read from the SAME parse the arm
+  // decision uses, so the two can never disagree about the declaration.
+  const continuationDeclared = end.name === 'requestContinuation';
+
   // VERIFIED ENDING (zero guards): INFERRED, so it arms exactly where an
   // inferred "unfinished" is unrecoverable — when this turn end PARKS the loop
   // in AWAIT (the same predicate PROMPT uses to make that decision), because
@@ -229,7 +254,7 @@ export async function checkPreventStop(env: MachineEnv, finalContent?: string): 
   // lead, which is their completion channel.
   if (
     guards.length === 0 &&
-    (!isVerifiedEnding() || env.scope !== 'main' || !(willParkInAwait(env) || end.name === 'requestContinuation'))
+    (!isVerifiedEnding() || env.scope !== 'main' || !(willParkInAwait(env) || continuationDeclared))
   ) {
     return NO_HOLD;
   }
@@ -347,13 +372,19 @@ export async function checkPreventStop(env: MachineEnv, finalContent?: string): 
   if (generalCheck) {
     const v = verdicts[0];
     if (!v || typeof v.held !== 'boolean') return NO_HOLD; // malformed — fail-open
-    if (v.ending === 'blocked') return NO_HOLD;
+    // A declared continuation turns each SILENT allow below into a `continued`
+    // result, so STOP can tell the model the ending was JUDGED legitimate
+    // rather than permitted by the user. Absent the declaration the allow stays
+    // silent: the turn ends the ordinary way and a note would be noise.
+    const allowed = (by: 'verified complete' | 'conversational' | 'blocked'): PreventStopResult =>
+      continuationDeclared ? { held: false, continued: { by } } : NO_HOLD;
+    if (v.ending === 'blocked') return allowed('blocked');
     // Tight equality: ONLY an explicit 'verified' allows the stop. A typo'd
     // or unexpected verdict value ("unverfied", "Verified", …) must fall to
     // the held branch — anything less than the three-part verified-complete
     // test is partial. Omitted completeness is handled here too: a 'complete'
     // without the self-audit is a bare claim, not evidence.
-    if (v.ending === 'complete' && v.completeness?.verdict === 'verified') return NO_HOLD;
+    if (v.ending === 'complete' && v.completeness?.verdict === 'verified') return allowed('verified complete');
     // CONVERSATIONAL widening — the ONLY relaxation of the rule above, and the
     // one that keeps this gate from spinning on ordinary replies.
     //
@@ -372,7 +403,7 @@ export async function checkPreventStop(env: MachineEnv, finalContent?: string): 
     // 'conversational' relaxes anything, and the ending must still be
     // 'complete' — 'partial', 'question' and an unverified 'complete' of an
     // ACTION request all still hold.
-    if (v.ending === 'complete' && v.requestKind === 'conversational') return NO_HOLD;
+    if (v.ending === 'complete' && v.requestKind === 'conversational') return allowed('conversational');
     return {
       held: true,
       ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),

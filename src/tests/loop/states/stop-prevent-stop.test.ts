@@ -510,6 +510,95 @@ describe('checkPreventStop — zero-guard arming (auto unconditional, tailslug a
   });
 });
 
+/**
+ * THE ALLOW-SIDE CONTRACT.
+ *
+ * A declared `#requestContinuation` that the evaluator ALLOWS must not come
+ * back as a bare "no hold": the model declared "not finished", nothing pushed
+ * back, and a silent allow is exactly what it reads as human consent. The
+ * result therefore names WHICH judgment allowed the ending, and only on a
+ * declared continuation — an ordinary turn end stays silent.
+ */
+describe('checkPreventStop — allow side (`continued`)', () => {
+  let todo: Todo;
+  let env: MachineEnv;
+
+  /** The closing declaration that opens the gate in INTERACTIVE mode. */
+  const DECLARED = 'Still working on it. #requestContinuation';
+
+  beforeEach(() => {
+    delete process.env.MYCC_VERIFIED_ENDING; // zero-guard check live
+    todo = new Todo();
+    env = makeEnv(todo);
+    forkChatMock.mockReset();
+    autoState.setAuto(false);
+  });
+
+  afterEach(() => {
+    autoState.setAuto(false);
+    process.env.MYCC_VERIFIED_ENDING = 'false';
+  });
+
+  const verdict = (v: Record<string, unknown>) => {
+    forkChatMock.mockResolvedValueOnce(JSON.stringify([{ id: 0, hash: '', held: false, ...v }]));
+  };
+
+  it('reports the VERIFIED-COMPLETE allow', async () => {
+    verdict({ ending: 'complete', completeness: { verdict: 'verified' } });
+    const r = await checkPreventStop(env, DECLARED);
+    expect(r.held).toBe(false);
+    expect(r.continued).toEqual({ by: 'verified complete' });
+  });
+
+  it('reports the CONVERSATIONAL allow', async () => {
+    verdict({ ending: 'complete', requestKind: 'conversational' });
+    const r = await checkPreventStop(env, DECLARED);
+    expect(r.held).toBe(false);
+    expect(r.continued).toEqual({ by: 'conversational' });
+  });
+
+  it('reports the BLOCKED allow', async () => {
+    verdict({ ending: 'blocked' });
+    const r = await checkPreventStop(env, DECLARED);
+    expect(r.held).toBe(false);
+    expect(r.continued).toEqual({ by: 'blocked' });
+  });
+
+  it('stays SILENT when the tailslug is mid-body (the gate never armed)', async () => {
+    const r = await checkPreventStop(env, 'Use #requestContinuation if unfinished.');
+    expect(r.continued).toBeUndefined();
+    expect(forkChatMock).not.toHaveBeenCalled();
+  });
+
+  it('stays SILENT on an ordinary AUTO turn end with no declaration', async () => {
+    // The gate arms because the turn parks, not because the model declared
+    // anything: there is no "I asked to continue" to answer, so a note would be
+    // noise on every conversational auto turn.
+    autoState.setAuto(true);
+    verdict({ ending: 'complete', requestKind: 'conversational' });
+    const r = await checkPreventStop(env, 'Here is the explanation.');
+    expect(r.held).toBe(false);
+    expect(r.continued).toBeUndefined();
+  });
+
+  it('reports NO allow when the ending is held (a hold outranks the allow)', async () => {
+    verdict({ ending: 'partial', reason: 'still to do: X' });
+    const r = await checkPreventStop(env, DECLARED);
+    expect(r.held).toBe(true);
+    expect(r.partial).toBe(true);
+    expect(r.continued).toBeUndefined();
+  });
+
+  it('names a by value the STOP note can branch on, and nothing else', async () => {
+    // The STOP note quotes `by` verbatim; an unexpected value there would
+    // render a note about an allow that never happened.
+    verdict({ ending: 'complete', completeness: { verdict: 'verified' } });
+    const r = await checkPreventStop(env, DECLARED);
+    expect(Object.keys(r.continued ?? {})).toEqual(['by']);
+    expect(['verified complete', 'conversational', 'blocked']).toContain(r.continued!.by);
+  });
+});
+
 describe('checkPreventStop — conversational widening (the AUTO spin fix)', () => {
   let todo: Todo;
   let env: MachineEnv;

@@ -240,6 +240,13 @@ One batched fork per STOP still — the zero-guards case reuses the same
 | `question` (goal unmet) | Hold as stall: the stall path reuses the `[STALL PREVENTED]` wording family |
 | malformed / non-JSON / throw | Fail-open: allow stop |
 
+An ALLOW is reported back to STOP, not swallowed: when the reply closed with
+`#requestContinuation`, `checkPreventStop()` returns
+`{ held: false, continued: { by } }` with `by` = `verified complete`,
+`conversational` or `blocked`, and STOP writes a `[CONTINUATION ALLOWED]` SYSTEM
+note naming that judgment (see §"An allow is not a permission" below). Without
+the tailslug the allow stays silent — the turn ended the ordinary way.
+
 The `conversational` row is what keeps arming on every parked turn from
 spinning: without it EVERY ordinary reply in auto mode would be held (an answer
 has no tool act, so "verified" is unreachable) and a hold returns COLLECT, so the
@@ -267,11 +274,28 @@ evaluator malfunction, or the flag.
 
 ### Observability
 
-Hold notes are emitted through the `preventstop` REMINDER_POLICY topic
-(`SYSTEM`, `every: 1`, retention `once`) — the newest hold note stays
+Both STOP statements — the hold note and the `[CONTINUATION ALLOWED]` allow note
+— are emitted through the one `preventstop` REMINDER_POLICY topic (`SYSTEM`,
+`every: 1`, retention `once`): the newest statement about this STOP stays
 visible to the next evaluation while stale ones sweep, so an uncapped hold
-grind cannot accumulate unbounded note rows. This also fixes the pre-existing
-defect that raw uncategorized SYSTEM notes were never swept.
+grind cannot accumulate unbounded note rows, and a hold followed by an allow
+(the ordinary case after the agent finishes) leaves no stale hold behind. No
+new category and no new topic: a hold and an allow are the same kind of row.
+This also fixes the pre-existing defect that raw uncategorized SYSTEM notes
+were never swept.
+
+### An allow is not a permission
+
+The allow note (`[CONTINUATION ALLOWED]`) exists because a SILENT allow is read
+by the model as consent: it declared `#requestContinuation` ("not finished"),
+nothing pushed it back, therefore — in its reading — the human let it through.
+Nothing was let through. The note names the evaluator's grounds (`by`:
+`verified complete`, `conversational`, `blocked`) and states plainly that the
+allow carries no approval, no acknowledgement and no permission, because no
+human spoke; remaining work must be continued, and a question that needs the
+user must be asked rather than assumed answered. It is written BEFORE
+`presentResult()`, so the turn the user reads is already carrying the
+correction in context for the next turn.
 
 ## Data Model
 

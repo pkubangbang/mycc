@@ -196,6 +196,51 @@ export const handleStop: StateHandler = async (env, _turn, chat) => {
       return AgentState.COLLECT;
     }
 
+    // CONTINUATION ALLOWED — the `#requestContinuation` declaration opened the
+    // gate and the evaluator judged the ending legitimate, so the turn ends.
+    // Say so. Without this note the silence ("nothing pushed me back") is the
+    // only signal the model gets, and it reads that silence as CONSENT: it
+    // declared "not finished", nobody objected, so the user must have waved it
+    // through. Nobody waved anything through — `by` names what actually
+    // decided, and the closing half of the note states what the allow does NOT
+    // carry. It rides the CONTEXT, not the screen, so the next turn's model
+    // still knows the ending was audited.
+    //
+    // The note is phrased entirely in the model's own vocabulary: no gate, no
+    // evaluator, no guard is mentioned, because the model has no picture of
+    // those internals and naming them would invite reasoning about a mechanism
+    // it cannot inspect. Its `[SYSTEM]` prefix is the only machinery it sees.
+    //
+    // It shares the `preventstop` topic with the hold note above: one SYSTEM
+    // statement about this STOP, whichever way the gate went, and the newer one
+    // retires the older — so a hold followed by an allow never leaves the stale
+    // hold visible to the next evaluation.
+    if (guardResult.continued) {
+      const by = guardResult.continued.by;
+      const grounds =
+        by === 'verified complete'
+          ? 'your report of finished work is backed by tool evidence in this conversation'
+          : by === 'conversational'
+            ? 'the user asked a question, and you answered it'
+            : 'you declared a hard blocker only the user can clear';
+      triologue.blankNotesByTopic('preventstop', 0);
+      triologue.note(
+        'SYSTEM',
+        [
+          `[SYSTEM] Your \`#requestContinuation\` ending was accepted — ${grounds}.`,
+          'That is not user consent: no human has spoken. Continue any work that remains, and ask plainly ' +
+            'anything you must not decide alone; do not assume it was answered.'
+        ].join('\n'),
+        undefined,
+        'preventstop'
+      );
+      ctx.core.brief(
+        'info',
+        'stop',
+        'Continuation accepted (#requestContinuation) — judged complete, NOT user consent'
+      );
+    }
+
     // Normal mode: wait for teammates to stop, responding to steering so the
     // WebUI chat is not blocked. The unified awaitTeammates polls teammate
     // status + mailbox + steering + ESC + a max-wait safety valve every 1s

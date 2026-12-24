@@ -27,6 +27,8 @@ export class TriologueStub {
   getMessagesRaw: ReturnType<typeof vi.fn> = vi.fn(() => []);
   getMessages: ReturnType<typeof vi.fn> = vi.fn(() => []);
   setSystemPrompt: ReturnType<typeof vi.fn> = vi.fn();
+  /** STOP's producer-owned retirement (`once` retention) for hold/allow notes. */
+  blankNotesByTopic: ReturnType<typeof vi.fn> = vi.fn(() => 0);
   /** STOP's `finally`: releases the journal piece held for chapter naming. */
   flushPendingFinal: ReturnType<typeof vi.fn> = vi.fn();
 }

@@ -103,6 +103,11 @@ export const REMINDER_POLICY: Readonly<Record<string, ReminderPolicy>> = {
   // replaced) would never fire for it. stop.ts therefore retires its own
   // predecessor with `blankNotesByTopic('preventstop', 0)` before noting — the
   // same producer-owns-its-retirement rule the empty-todo path uses below.
+  //
+  // This is also the STOP gate's ALLOW note ("[CONTINUATION ALLOWED]"): a hold
+  // and an allow are the same kind of row — one SYSTEM statement about this
+  // STOP — and they supersede each other, so they share ONE topic rather than
+  // each keeping a stale copy of the other's state.
   preventstop: { category: 'SYSTEM', every: 1, retention: 'once' }
 };
 
