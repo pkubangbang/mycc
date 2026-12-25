@@ -322,7 +322,7 @@ That read is token- and attention-limited, so
 cannot use: a `user` row whose content opens with `[NUDGE]`, `[REMINDER]`,
 `[HINT]` or `[STOP]` never becomes a summarizer input line.
 
-The per-turn `[NUDGE] Output Behavior (restated …)` tail (the `behavior` topic,
+The per-turn `[NUDGE] Output Behavior (restated, no repeating):` tail (the `behavior` topic,
 `every: 1`, `zero`) is the reason this matters most: it would otherwise appear
 on EVERY round of the backlog, crowding out what was asked, decided and changed.
 

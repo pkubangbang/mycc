@@ -290,8 +290,26 @@ describe('restoration readback skips infrastructure notes', () => {
   it('the STORED row opens with the constant marker the readback filter keys on', () => {
     // note() prepends the category, so the row as persisted is the digest body
     // behind `[NUDGE] ` — that full string is what the marker names.
-    expect(`[NUDGE] ${buildOutputBehaviorDigest()}`.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
-    expect(buildOutputBehaviorDigest().startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)).toBe(true);
+    const digest = buildOutputBehaviorDigest();
+    expect(digest.startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)).toBe(true);
+    expect(`[NUDGE] ${digest}`.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(true);
+  });
+
+  it('the body opening is self-contained — heading AND its terminating colon', () => {
+    // The readback matches this constant literally, so an opening that stops
+    // mid-heading (leaving the colon to be glued on by the builder) would make
+    // every identity check a prefix guess.
+    expect(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING).toBe('Output Behavior (restated, no repeating):');
+    expect(buildOutputBehaviorDigest().split('\n')[0]).toBe(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING);
+    expect(buildOutputBehaviorDigest()).not.toContain('):' + '\n[Output Behavior');
+  });
+
+  it('a LEGACY row without the category prefix is still recognised', () => {
+    // Rows written before the marker absorbed `[NUDGE] ` carry the bare body;
+    // restoration.ts falls back to the body opening for exactly those.
+    const legacyRow = buildOutputBehaviorDigest();
+    expect(legacyRow.startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)).toBe(true);
+    expect(legacyRow.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)).toBe(false);
   });
 
   it('EXCLUDED_NOTE_CATEGORIES still names the per-turn reminder tags', () => {

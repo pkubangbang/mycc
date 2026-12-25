@@ -33,7 +33,7 @@ export const EXCLUDED_NOTE_CATEGORIES = ['NUDGE', 'REMINDER', 'HINT', 'STOP'] as
  * The reminder categories a restored summary must NOT pay for.
  *
  * A session's backlog is mostly scaffolding: per-turn nags, event notices and
- * the `[NUDGE] Output Behavior (restated …)` tail ride every COLLECT round, and
+ * the `[NUDGE] Output Behavior (restated, no repeating):` tail ride every COLLECT round, and
  * they carry no information the re-understood starting context needs. Each one
  * costs the summarizer tokens AND attention, pushing the real work (what was
  * asked, what was decided, what changed) out of its focus.
@@ -52,10 +52,10 @@ function isInfrastructureNote(raw: Message): boolean {
   if (raw.role !== 'user') return false;
   const content = typeof raw.content === 'string' ? raw.content : '';
   // The per-turn Output Behavior restatement is the one note whose retention is
-  // `zero` — re-emitted every COLLECT, identified by its constant marker. The
-  // marker names the row as stored (note() prepends `[NUDGE] `); the bare
-  // `Output Behavior (restated` form also matches, so a row written before that
-  // prefix was split out of the digest body is still recognised.
+  // `zero` — re-emitted every COLLECT. Two content checks, both literal:
+  // the marker (the row as the emitter stores it, `[NUDGE] ` + the body
+  // opening) and, LEGACY, the bare body opening, which still recognises rows
+  // written when the category prefix was not part of the constant.
   if (content.startsWith(OUTPUT_BEHAVIOR_DIGEST_MARKER)) return true;
   if (content.startsWith(OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING)) return true;
   if (!content.startsWith('[')) return false;

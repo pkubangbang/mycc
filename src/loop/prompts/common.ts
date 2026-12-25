@@ -126,42 +126,38 @@ export function buildOutputBehaviorSection(scope: string = 'main'): string {
 }
 
 /**
- * The TAIL half of the enforcement sandwich: a SHORT per-turn restatement,
- * emitted as a `zero` retention NUDGE on every COLLECT (REMINDER_POLICY.behavior,
- * every: 1) so it is the LAST conversation row the provider sees before the
- * model speaks.
+ * The digest's own heading, complete with the colon that terminates it.
  *
- * Deliberately independent of the head (see the module note above) and
- * deliberately tiny: this rides EVERY LLM call.
+ * This is the BODY identity: the text buildOutputBehaviorDigest() emits starts
+ * with exactly these characters, before the category prefix is applied. It is
+ * also what the transcript readback matches on for rows written before the
+ * `[NUDGE] ` prefix existed, so it must stay a literal prefix of the emitted
+ * body — never assemble it from fragments, and never move the colon out of it.
+ */
+export const OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING = 'Output Behavior (restated, no repeating):';
+
+/**
+ * The BODY + its lines, as stored behind the category prefix.
  *
  * The returned text does NOT carry a `[NUDGE] ` prefix — `triologue.note()`
- * prepends `[<category>] ` itself. Emitting one here produced `[NUDGE] [NUDGE]`
- * on every row and made the digest marker below a no-op.
+ * prepends `[<category>] ` itself, and a second one would both render
+ * `[NUDGE] [NUDGE]` on every row and break the marker match above.
  */
-/** The digest BODY's opening line — what the text starts with before `note()` prefixes the category. */
-export const OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING = 'Output Behavior (restated';
-
 export function buildOutputBehaviorDigest(): string {
-  return [`${OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING}:`, ...OUTPUT_BEHAVIOR_TAIL_LINES].join('\n');
+  return [OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING, ...OUTPUT_BEHAVIOR_TAIL_LINES].join('\n');
 }
 
 /**
- * The single text the tail digest is recognised BY — in the live conversation
- * and, crucially, when a transcript is re-read by the `/load` (`--from`)
- * summarizer.
+ * The digest as a STORED row opens: the category prefix the emitter supplies,
+ * concatenated with the body opening.
  *
  * Identity has to be CONTENT, not `meta.topic`: the retention topic is
  * in-memory only and is stripped at both persistence boundaries
  * (docs/loop/reminder-retention.md §2.2), so a row read back from the backlog
- * has no topic at all.
- *
- * The constant names the STORED row, and the stored row carries the category
- * prefix `triologue.note()` prepends — hence the leading `[NUDGE] ` here while
- * the digest BODY starts with `Output Behavior (restated):`. One prefix, owned
- * by the emitter: the digest must not repeat it, and the readback filter must
- * compare against the row as written.
+ * has no topic at all. It is derived here, not written out again, so the two
+ * halves of the identity cannot drift apart.
  */
-export const OUTPUT_BEHAVIOR_DIGEST_MARKER = '[NUDGE] Output Behavior (restated';
+export const OUTPUT_BEHAVIOR_DIGEST_MARKER = `[NUDGE] ${OUTPUT_BEHAVIOR_DIGEST_BODY_OPENING}`;
 
 export function buildVerificationSection(): string {
   return [

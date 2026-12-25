@@ -36,7 +36,7 @@
  *   will read a consistent report as a regression.
  *
  *   THE TAIL HALF COUNTS UNDER `conversation`. Every COLLECT emits one
- *   `[NUDGE] Output Behavior (restated …)` row (buildOutputBehaviorDigest, the
+ *   `[NUDGE] Output Behavior (restated, no repeating):` row (buildOutputBehaviorDigest, the
  *   `behavior` topic: every 1, retention zero). That row is a CONVERSATION
  *   message, so its tokens land in `conversation` — while the full rules they
  *   restate stay under `system prompt`. One rule source, two delivery slots;
