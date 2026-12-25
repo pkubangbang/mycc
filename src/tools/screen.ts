@@ -208,17 +208,75 @@ function captureScreenshot(env: DetectedEnv, screenshotPath: string, monitorInde
     // multi-monitor setups. The source point must be the monitor's Bounds
     // origin (NOT Point.Empty), because a non-primary monitor's origin is
     // offset (e.g. 1920,0) in the virtual desktop coordinate space.
+    //
+    // Primary capture: raw BitBlt with CAPTUREBLT from the desktop window
+    // DC. Graphics.CopyFromScreen skips layered windows (WS_EX_LAYERED /
+    // UpdateLayeredWindow) by design, so HUDs/overlays drawn that way (e.g.
+    // a kvm mouse crosshair) never reach the bitmap; CAPTUREBLT includes
+    // them. The script is passed via -EncodedCommand (base64 UTF-16LE) so
+    // the inline P/Invoke C# needs no fragile cmd.exe quoting.
+    const capCsharp = `
+using System;
+using System.Runtime.InteropServices;
+public static class Cap {
+  [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+  [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+  [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+  [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int w, int h);
+  [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+  [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+  [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+  [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int x, int y, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+  public static System.Drawing.Bitmap Capture(int x, int y, int w, int h) {
+    const uint SRCCOPY = 0x00CC0020u;
+    const uint CAPTUREBLT = 0x40000000u;
+    IntPtr desk = GetDesktopWindow();
+    IntPtr src = GetWindowDC(desk);
+    IntPtr dest = CreateCompatibleDC(src);
+    IntPtr hbmp = CreateCompatibleBitmap(src, w, h);
+    IntPtr old = SelectObject(dest, hbmp);
+    bool ok = BitBlt(dest, 0, 0, w, h, src, x, y, SRCCOPY | CAPTUREBLT);
+    SelectObject(dest, old);
+    DeleteDC(dest);
+    ReleaseDC(desk, src);
+    var bmp = System.Drawing.Bitmap.FromHbitmap(hbmp);
+    DeleteObject(hbmp);
+    if (!ok) throw new Exception("BitBlt CAPTUREBLT failed");
+    return bmp;
+  }
+}`;
     const psScript = `
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -ReferencedAssemblies 'System.Drawing.dll','System.Windows.Forms.dll' -TypeDefinition @"
+${capCsharp}
+"@
+$screens = [System.Windows.Forms.Screen]::AllScreens
+$idx = ${monitorIndex}
+if ($idx -lt 0 -or $idx -ge $screens.Length) {
+  $list = ($screens | ForEach-Object { $b = $_.Bounds; $n = [Array]::IndexOf($screens,$_) + 1; "monitor[$n] primary=$($_.Primary) bounds=$($b.X),$($b.Y),$($b.Width),$($b.Height)" }) -join ' | '
+  [Console]::Error.Write("monitor index $($idx + 1) out of range (1..$($screens.Length)). $list")
+  exit 1
+}
+$bounds = $screens[$idx].Bounds
+$bmp = [Cap]::Capture($bounds.X, $bounds.Y, $bounds.Width, $bounds.Height)
+$bmp.Save('${winPath}')
+$bmp.Dispose()
+`;
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    attempts.push({
+      cmd: `powershell -NoProfile -EncodedCommand ${encoded}`,
+      desc: `PowerShell/BitBlt CAPTUREBLT (layered windows incl., monitor ${monitorIndex + 1})`
+    });
+    // Fallback: plain CopyFromScreen (old behaviour) if the P/Invoke path fails.
+    const psFallback = `
 $ProgressPreference = 'SilentlyContinue';
 Add-Type -AssemblyName System.Windows.Forms;
 Add-Type -AssemblyName System.Drawing;
 $screens = [System.Windows.Forms.Screen]::AllScreens;
 $idx = ${monitorIndex};
-if ($idx -lt 0 -or $idx -ge $screens.Length) {
-  $list = ($screens | ForEach-Object { $b = $_.Bounds; $n = [Array]::IndexOf($screens,$_) + 1; 'monitor[' + $n + '] primary=' + $_.Primary + ' bounds=' + $b.X + ',' + $b.Y + ',' + $b.Width + ',' + $b.Height }) -join ' | ';
-  [Console]::Error.Write('monitor index ' + ($idx + 1) + ' out of range (1..' + $screens.Length + '). ' + $list);
-  exit 1;
-}
 $bounds = $screens[$idx].Bounds;
 $bitmap = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height);
 $graphics = [System.Drawing.Graphics]::FromImage($bitmap);
@@ -228,8 +286,8 @@ $bitmap.Save('${winPath}')
       .trim()
       .replace(/\n/g, ' ');
     attempts.push({
-      cmd: `powershell -NoProfile -Command "${psScript}"`,
-      desc: `PowerShell/.NET (Windows built-in, monitor ${monitorIndex + 1})`
+      cmd: `powershell -NoProfile -Command "${psFallback}"`,
+      desc: `PowerShell/.NET CopyFromScreen fallback (monitor ${monitorIndex + 1})`
     });
   }
 
