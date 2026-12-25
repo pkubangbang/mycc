@@ -475,10 +475,12 @@ async function collectMailsAndInput(
  * Side effects on `turn`: `nextTodoNudge` (decremented / reset) and
  * `lastTodoState` (dedup cursor for the nudge).
  */
-async function runTodoNudge(
+/** Exported for tests: verifies steering suppresses the todo nudge. */
+export async function runTodoNudge(
   env: MachineEnv,
   turn: TurnVars,
-  replaceTopic: (topic: string, text: string) => void
+  replaceTopic: (topic: string, text: string) => void,
+  steered: boolean
 ): Promise<void> {
   const { ctx } = env;
   const every = nudgeEvery('todo')!;
@@ -565,6 +567,13 @@ async function runTodoNudge(
       }
     }
   }
+  // USER STEERING WINS: when a steering note was drained this round (step 2c),
+  // the todo NUDGE is suppressed so the steering REMINDER stays the last
+  // imperative the model sees — an "Update your todos" row landing after the
+  // user's direction would read as outranking it. A suppressed round is not a
+  // served reminder, so the countdown is left untouched and the nudge fires
+  // on the next unsteered round at its original cadence.
+  if (steered) return;
   if (todoList) replaceTopic('todo', `Update your todos. ${todoList}`);
   if (peerBlock) replaceTopic('peer', peerBlock);
   turn.nextTodoNudge--;
@@ -702,8 +711,10 @@ export async function handleCollect(env: MachineEnv, turn: TurnVars, _chat: Chat
       }
     }
 
-    // 4. Todo + peer-channel nudging.
-    await runTodoNudge(env, turn, replaceTopic);
+    // 4. Todo + peer-channel nudging. A steering note drained in step 2c is
+    //    user direction — it suppresses this round's todo nudge so the
+    //    steering REMINDER remains the final imperative row.
+    await runTodoNudge(env, turn, replaceTopic, firstSteerNote !== null);
 
     // 5. Brief + worktree cleanup nudges.
     await runBriefAndWorktreeNudges(env, turn, replaceTopic, env.ctx.core.getWorkDir());

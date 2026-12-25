@@ -25,7 +25,7 @@
 import { describe, it, expect } from 'vite-plus/test';
 import { parsePreventStopResult } from '../../../loop/states/stop-prevent-stop.js';
 import { detectRepeatedActions } from '../../../loop/hint-round.js';
-import { shouldNudgeTodos } from '../../../loop/states/collect.js';
+import { shouldNudgeTodos, runTodoNudge } from '../../../loop/states/collect.js';
 import type { SequenceEvent } from '../../../hook/sequence.js';
 
 /** Build a SequenceEvent with minimal fields. */
@@ -197,5 +197,64 @@ describe('shouldNudgeTodos', () => {
 
   it('is false only when every item is done and unpinned', () => {
     expect(shouldNudgeTodos([{ done: true }, { done: true, pinned: false }])).toBe(false);
+  });
+});
+
+/**
+ * runTodoNudge steering precedence: a drained steering note (user direction)
+ * must suppress the todo NUDGE for that COLLECT round so the steering
+ * REMINDER stays the last imperative the model sees. The countdown still
+ * runs, so the nudge resumes on the next unsteered round.
+ */
+describe('runTodoNudge steering precedence', () => {
+  /** Minimal MachineEnv/TurnVars stand-ins: only the fields runTodoNudge reads. */
+  function makeEnv(openTodos: number) {
+    const items = Array.from({ length: openTodos }, () => ({ done: false, pinned: false }));
+    return {
+      ctx: {
+        todo: {
+          getItems: () => items,
+          printTodoList: () => items.map((_, i) => `- [ ] todo ${i + 1}`).join('\n')
+        },
+        peer: {
+          listChannels: () => [],
+          listIdentities: () => [],
+          isFresh: () => false
+        }
+      },
+      triologue: {
+        blankNotesByTopic: () => 0,
+        recomputeTokenCount: () => {}
+      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+  }
+
+  function makeTurn() {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return { lastTodoState: '', nextTodoNudge: 5 } as any;
+  }
+
+  it('emits no todo note when a steering note was drained this round', async () => {
+    const env = makeEnv(1);
+    const turn = makeTurn();
+    const emitted: Array<[string, string]> = [];
+    await runTodoNudge(env, turn, (topic, text) => emitted.push([topic, text]), true);
+    expect(emitted.filter(([t]) => t === 'todo')).toEqual([]);
+  });
+
+  it('does not consume nudge cadence on a steered round', async () => {
+    const env = makeEnv(1);
+    const turn = makeTurn();
+    await runTodoNudge(env, turn, () => {}, true);
+    expect(turn.nextTodoNudge).toBe(5);
+  });
+
+  it('emits the todo nudge when no steering note was drained', async () => {
+    const env = makeEnv(1);
+    const turn = makeTurn();
+    const emitted: Array<[string, string]> = [];
+    await runTodoNudge(env, turn, (topic, text) => emitted.push([topic, text]), false);
+    expect(emitted.some(([t, text]) => t === 'todo' && text.includes('Update your todos'))).toBe(true);
   });
 });
