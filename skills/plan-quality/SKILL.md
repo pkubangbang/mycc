@@ -1,18 +1,23 @@
 ---
 name: plan-quality
 description: >
-  Strengthens a plan BEFORE you present it, in four passes: (1) check the
-  "pitfall" wiki domain for traps already stepped into, and adjust
-  assumptions against history (the domain may not exist yet — guidance is
-  compatibility-aware), then stay SILENT about the wiki you read — it shaped
-  the plan, it must not narrate the plan; (2) present a large plan
-  section-by-section with per-section confirmation instead of a wall of text,
-  keeping every section self-contained (no reference back to a wiki document
-  or an earlier message); (3) for each part, run a design review — can the work
-  be done at a higher level (simpler), and how do the parts interact (ordering,
-  shared state, contract shifts)? (4) ground every dependency in reality — a
-  name, a signature or a path you actually read, never a "probably exists"
-  guess. Use this whenever you are in plan mode and about to give a plan.
+  Strengthens a plan BEFORE you present it. Four rules: (1) run one
+  wiki_get on the "pitfall" domain and adjust assumptions against history
+  (offer `/domain add pitfall` once if the domain is missing, then move on) —
+  then stay SILENT about what you read: the wiki shaped the plan, it must not
+  narrate the plan; (2) keep every reply ~500 tokens — a small plan in one
+  block, a large plan section-by-section with per-section confirmation, every
+  section self-contained (goal + settled-so-far restated, no pointer back to
+  a wiki doc or earlier message); (3) for each section ask scope (can a
+  higher-level primitive delete this work?) and correlation (ordering, shared
+  state, contract shifts) and attach non-trivial findings as a section note;
+  (4) never ship a guessed dependency — every name/signature/path is Verified
+  (you read it), Derivable (state the rule), or promoted to an explicit
+  "verify X first, else Y" step flagged as an unverified assumption; (5)
+  after every section is confirmed, show the FULL assembled plan once in
+  whole form and get the final go-ahead before plan_off — never replace it
+  with a recap, a diff, or "same sections as above". Use
+  whenever you are in plan mode and about to give a plan.
   Fires as a mandatory hook: it replaces the stop with a `skill_load` of itself
   (session-scoped `skill_load#plan-quality` guard), because the LLM has a
   known planning-overconfidence blind-spot and will not voluntarily seek
@@ -27,6 +32,14 @@ when: "when mycc stops in plan mode (about to give a plan, no pending tool calls
 ---
 
 # Plan Quality
+
+## Hard rules (read first)
+
+1. **Check the "pitfall" wiki before planning** — one `wiki_get(domain="pitfall", query="...", topK=5)`; adjust assumptions, then stay SILENT about what you read. The plan speaks in its own voice.
+2. **~500 tokens per reply.** A plan that fits → one block; a plan that does not → one section per reply, each opening with the frame (goal + settled-so-far), each self-contained, each ending in a named confirmation question.
+3. **Run the two design questions on every section** — *scope* (can a higher-level primitive delete this work?) and *correlation* (ordering / shared state / contract shifts). Surface non-trivial findings as a section note; pad nothing.
+4. **No guessed dependency ships.** Every name/signature/path is Verified (you read it), Derivable (state the rule), or promoted to an explicit "verify X first, else Y" step flagged as an unverified assumption. Hedged wording ("probably", "should exist") is not a fix.
+5. **Never present and execute in one move.** All sections confirmed → show the FULL assembled plan once (not a recap, not a diff) → get the final go-ahead → `plan_off`. Do not start work on an unconfirmed plan.
 
 ## Purpose
 
@@ -249,9 +262,37 @@ Wait for the user's response on each section:
 - **adjust** → revise this section per the user's feedback, then re-confirm.
 - **no** → discuss the objection, revise the overall approach, re-present.
 
-After all sections are confirmed, give a brief recap of the agreed plan and
-proceed (e.g. call `plan_off` to exit plan mode and start execution, per
-the plan-mode workflow).
+After all sections are confirmed, **show the plan again in full, assembled
+form** — every section, in order, with its confirmed adjustments and notes —
+and get the final go-ahead before proceeding. A recap or a diff is **not**
+enough: the user confirmed each section in isolation, but has not yet seen
+(or approved) the whole they compose into. Only then call `plan_off` to exit
+plan mode and start execution (per the plan-mode workflow).
+
+### The full-plan check is mandatory after section-by-section confirmation
+
+Section confirmation answers "is this part right?". The full-plan check
+answers a different question: **"is the whole, assembled from those parts,
+the plan you want executed?"** A change made to Section 2 during its
+`adjust` round can invalidate Section 1's assumption or Section 3's
+ordering, and only the assembled plan exposes that. So:
+
+- **Show the whole plan, not the delta.** Re-present every section with its
+  final wording; do not write "Section 2 changed as discussed, the rest
+  stands" or paste only what changed. The user reviews the artifact that
+  `plan_off` will execute, complete and in one place.
+- **This is the explicit exception to the ~500-token budget.** The full
+  assembled plan is presented in one reply however long it is. The budget
+  governs *drafting and section review*; the final check is a single
+  reviewable whole, and splitting it again would defeat its purpose.
+- **A small plan already satisfies this.** A plan presented in one block
+  under the budget (see "If the plan is small") IS the full form — ask for
+  its overall confirmation and no second assembly step is needed. The
+  mandatory full-plan showing applies only when the plan was split across
+  replies.
+- **The go-ahead is explicit.** End the full-plan reply with a named
+  confirmation ("this is the complete plan I'll execute — proceed?"). Do not
+  treat the earlier per-section "yes" answers as that go-ahead.
 
 ### The ~500-token budget is the single rule behind both cases
 
@@ -264,17 +305,22 @@ a plan that does not is presented in slices. Consequences:
   Question 1). Split it before presenting, rather than truncating it.
 - **A slice is one section**, plus — only when the second cannot be read
   without it — the section that must land first.
-- **No recap of what was already shown.** State the agreed frame in the
-  one line above and move on; never re-paste a confirmed section. (That
-  frame is background, not the section text again.)
+- **No recap of what was already shown *during section review*.** State the
+  agreed frame in the one line above and move on; never re-paste a confirmed
+  section *while stepping through the sections*. (That frame is background,
+  not the section text again.) The ONE exception is the mandatory full-plan
+  check at the end, where re-presenting every section in assembled form is
+  the entire point.
 - **~500 tokens is a review budget, not a hard truncation.** A section that
   cannot be split and lands at 600 tokens is presented whole; what is
   forbidden is a reply whose length makes the reader skim instead of review.
 
-**Only when the user asks for the complete plan in one piece** ("give me
-the whole thing", "no section-by-section, just the full plan") present it in
-a single reply, however long. Their request is explicit and the wall of text
-is then what they asked for.
+**The full-plan showing is mandatory after section-by-section confirmation**,
+not optional and not contingent on the user asking for it (see the full-plan
+check above). The one case that yields to the user is the *opposite* request:
+if the user explicitly says "no full re-paste, I've seen enough, just
+proceed", you may skip the assembled showing — but never substitute a diff
+or recap on your own initiative.
 
 ### Why section-by-section
 
@@ -411,6 +457,16 @@ classify each item:
 
 ### A guess is resolved, never softened
 
+**Bad → Good:**
+
+> Bad: "Section 3 calls `withRetry(fn, opts)` to wrap the PDF render."
+> *(the helper was never read — name and arity are guessed)*
+>
+> Good: "Section 3, step 1: `rg -n "withRetry" src` — if the helper exists,
+> wrap the render with its real signature; if not, add it in Section 1 where
+> the retry loop already lives, and this section calls it. This section
+> assumes `withRetry`; unverified until step 1 runs."
+
 Hedged wording is not a fix — "should be available", "likely already exists",
 "or something similar" hands the uncertainty to the executor who then has to
 discover the truth anyway, only after the user approved a plan built on it.
@@ -509,15 +565,25 @@ PDF generation, verification).
    available"), the section's first step becomes "read `package.json`; if no
    PDF library is present, add it with `pnpm add`, then continue" — the
    unknown is now an explicit branch the user can see.
-7. After all sections are confirmed, the agent recaps and calls `plan_off`.
+7. After all sections are confirmed, the agent shows the **full assembled
+   plan in one reply** — Section 1 (HTML render, absolute paths), Section 2
+   (PDF generation via `withRetry`, with the package.json verify-first step),
+   Section 3 (verification reading `output.pdf`, noted order-dependent) —
+   every section re-presented with its final wording and notes, not a recap
+   or a diff. The reply ends with a named confirmation ("this is the complete
+   plan I'll execute — proceed?"). Only on the user's go-ahead does the agent
+   call `plan_off`. The earlier per-section "yes" answers confirmed the parts;
+   this showing confirmed the whole.
 
 If instead the "pitfall" domain did not exist, the agent would offer
 `/domain add pitfall` once and then present the plan exactly as above,
 with no further mention of the missing history.
 
-If the plan were long and the user said "just give me the whole plan", the
-agent would present every section in one reply instead of one slice at a
-time — the size limit yields to an explicit request.
+If the plan were long and the user said "no full re-paste, I've seen enough,
+just proceed", the agent would skip the assembled showing and call `plan_off`
+on that explicit request — the only case where the mandatory full-plan check
+yields. Absent such a request, the whole plan is always re-presented before
+execution.
 
 ## Notes
 

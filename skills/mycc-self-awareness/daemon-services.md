@@ -2,7 +2,7 @@
 
 mycc can run a skill as a **long-lived headless background process** — a
 "service". This is how background skill-management workflows (e.g. the
-built-in `lfplater-skill-manager`) run autonomously and reliably without a
+built-in `learn-from-past`) run autonomously and reliably without a
 human at the terminal and without relying on the LLM's own
 self-identification. This reference documents the three pieces that make it
 work: the `service` and `service_cron` frontmatter fields, the `--daemon`
@@ -60,7 +60,7 @@ mycc --daemon
 
 # Service daemon: auto-loads the named skill; starts its cron timer if it
 # declares service_cron.
-mycc --daemon lfplater-skill-manager --skip-healthcheck
+mycc --daemon learn-from-past --skip-healthcheck
 ```
 
 `--daemon` (bare or with a skill) forces the Lead into **daemon mode**:
@@ -157,7 +157,7 @@ terminal.
 6. Verify it's running via the `peers` tool (look for `daemon: true`,
    `role: <name>`); stop it by killing its PID.
 
-## Example: the built-in `lfplater-skill-manager`
+## Example: the built-in `learn-from-past`
 
 This is the canonical service skill. It declares `service: true` +
 `service_cron` (cron-scheduled self-nudge). On each nudge it reviews every

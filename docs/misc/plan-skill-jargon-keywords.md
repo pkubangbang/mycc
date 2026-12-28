@@ -176,7 +176,7 @@ All five files are flat reference skills in the built-in layer, `skills/mycc-jar
 - **Plain keywords:** `[daemon, service, cron, headless, auto, provider, ollama, deepseek, dsml, markup, letterbox, embedding, grant, intent, judge, mode, plan, threshold]`
 - **Body:** `daemon` = detached headless mode (`mycc --daemon <skill>`, forces auto mode); a
   skill declaring `service: true` + `service_cron` runs as a service and receives cron-driven
-  self-nudge mail (canonical example `lfplater-skill-manager`); `dsml` = DeepSeek's internal
+  self-nudge mail (canonical example `learn-from-past`); `dsml` = DeepSeek's internal
   markup (`<ds_safety>`, `<ds_thinking>`, tool-call blocks) stripped by `stripInternalMarkup()`
   before the letterbox renders. Also: auto vs plan mode, the grant system and intent language,
   `Ollama` local vs local-routed vs cloud, `DeepSeek`, embedding always via Ollama, prompt

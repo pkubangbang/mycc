@@ -82,7 +82,7 @@ transient analysis output, the only `.mycc/` dirs writable in plan mode.
 | `.mycc/uploaded/` | Web UI upload (`src/loop/states/{prompt,collect}.ts`) | files uploaded through the browser chat |
 | `.mycc/transcripts/` | mindmap explorer (`src/mindmap/explorer-agent.ts`) | transcripts of the mindmap explorer sub-agent |
 | `.mycc/worktrees.json` | worktree tooling | worktree registry |
-| `.mycc/lfplater/` | `learn-from-past` skill (agent-written) | deferred learn-from-past pointer docs, consumed and deleted by the `lfplater-skill-manager` daemon |
+| `.mycc/lfplater/` | `learn-from-past` skill (agent-written) | deferred learn-from-past pointer docs, consumed and deleted by the `learn-from-past` daemon |
 | `.mycc/.env` | setup wizard (`src/setup/paths.ts`) | project-level configuration (overrides user-level) |
 | `.mycc/tmp/` | **agents, ad hoc** | scratch space; not part of the contract, safe to purge |
 

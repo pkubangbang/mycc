@@ -363,8 +363,7 @@ mycc ships with the following built-in skills (in `skills/` directory):
 | `chores-handbook` | Index of recurring and infrequent high-risk maintenance chores on mycc |
 | `hand-over-ethics` | Gate that catches `hand_over` misuse before an irreversible popup opens |
 | `install-from-zip` | Installs a skill from a `.zip` archive into mycc, end to end |
-| `learn-from-past` | After `brief` confidence 10, offers to capture the success as a reusable skill note |
-| `lfplater-skill-manager` | Turns captured success-notes into reusable skills, headlessly (daemon) |
+| `learn-from-past` | After `brief` confidence 10, offers to capture the success as a reusable skill note; the same skill runs as a headless daemon that distills `.mycc/lfplater/` notes into skills |
 | `mdcalc` | Multi-step numeric and date math via the Markdown Calculator (`mdcalc`) |
 | `mediator` | Wires multiple SEPARATE mycc instances (same machine) through channel files |
 | `mycc-compose` | Brings up, resumes, and manages a GROUP of mycc instances from a topology file |

@@ -1,22 +1,22 @@
 ---
 name: create-skill
 description: >
-  Use when the user requests creation of a new skill. Examples: "create a
-  skill for X", "I need a skill to handle Y", "make a skill for Z", "make
-  this knowledge reusable". This is a meta-skill that guides the entire
-  skill creation process: gathering requirements (domain, problem, type),
-  researching the topic via web_search and wiki_get, selecting the
-  appropriate template from four types (process for step-by-step workflows,
-  reference for lookup information and formats, lesson for captured
-  experiences, hookish for auto-triggering skills with when conditions),
-  writing quality content with specific examples and documented pitfalls,
-  creating the file in .mycc/skills/, and verifying against a quality
-  checklist. Covers frontmatter best practices: detailed descriptions for
-  RAG semantic search (<800 tokens), keyword selection for discoverability,
-  and when field usage for hookish skills. Also covers naming conventions
-  (lowercase-hyphenated), anti-patterns to avoid, and iteration based on
-  user feedback. Do NOT use for automatic knowledge distillation after
-  tasks — only when explicitly requested.
+  Use when the user asks to create a new skill — "create a skill for X",
+  "I need a skill to handle Y", "make a skill for Z", "make this knowledge
+  reusable". This is the meta-skill that walks the whole skill-creation
+  pipeline: gather requirements (domain, problem, type), research the topic
+  via web_search / wiki_get / skill_load, pick the right template from six
+  types (process, reference, lesson, hookish, service, daemonizer), write
+  frontmatter +
+  body, save under .mycc/skills/ or ~/.mycc-store/skills/, and verify
+  against a quality checklist. Covers frontmatter best practices —
+  function-first description (< 800 tokens) for RAG semantic search,
+  keyword + jargon* selection for discoverability, and the `when` field
+  grammar for hookish triggers — plus naming conventions, file-location
+  choice, reload semantics (project-level is watched; user-level needs
+  /skills build or a restart), anti-patterns, and iteration on feedback.
+  Do NOT use for automatic knowledge distillation after tasks — only when
+  the user explicitly asks to capture knowledge as a skill.
 keywords: [skill, create, new, template, documentation, knowledge, meta, process, reference, lesson, hookish, service, daemon, cron, scheduled, background, headless, frontmatter, RAG, "best practice", discoverability, reusable, condition, expression, when, hook, trigger, jsep, evaluator]
 ---
 
@@ -24,6 +24,20 @@ keywords: [skill, create, new, template, documentation, knowledge, meta, process
 
 Use this skill when the user asks to create a new skill. **NOT** for automatic
 knowledge distillation after tasks — only when explicitly requested.
+
+## Hard rules (read first)
+
+1. **Type before prose.** Decide the skill type from the table *before*
+   writing a single sentence — the template dictates section order.
+2. **Function-first description.** The `description` field opens with what
+   the skill does for the reader and when to reach for it; trigger mechanics
+   are demoted to a trailing "Fires when…" clause (see below for examples).
+3. **Reload truth.** After writing the file, state plainly whether it is
+   live: project-level → live now; user-level → needs `/skills build` or a
+   mycc restart. Never imply a user-level skill is already loaded.
+4. **Examples, not abstractions.** Every principle in the body carries a
+   concrete example or code snippet; abstract advice ("write good code") is
+   a defect, not content.
 
 ## Skill Types
 
@@ -34,6 +48,7 @@ knowledge distillation after tasks — only when explicitly requested.
 | **Lesson** | Captured lessons learned from experience | `skill-template-lesson.md` |
 | **Hookish** | Auto-triggering skills based on conditions (hooks) | `skill-template-hookish.md` |
 | **Service** | Long-lived headless background workers run via `--daemon` (cron-scheduled or event-driven) | `skill-template-service.md` |
+| **Daemonizer** | A **session-scoped** service: lives at `<workdir>/.mycc/sessions/<sessionid>/.mycc/skills/<task>/SKILL.md`, visible to one mycc instance only; reports to the caller by session id and dies when the caller dies | `skill-template-daemonizer.md` |
 
 Read the template file to understand the structure for the chosen type.
 
@@ -45,6 +60,17 @@ Read the template file to understand the structure for the chosen type.
 > `skill-template-service.md` template and make Step 1 name an exact
 > pending-work signal, Step 2 name exact tools + decision logic, and Step 4
 > consume each item so the loop is idempotent.
+>
+> **Vague (bad):** "Periodically check the issue tracker and handle issues."
+> **Actionable (good):**
+> 1. **Signal:** run `gh issue list --label daemon-ready --state open`; if the
+>    output is empty, `brief(confidence=5)` and stop.
+> 2. **Decide:** for each issue number, read the body with `gh issue view <n>`;
+>    skip any issue already carrying a `daemon-claimed` comment.
+> 3. **Act:** claim with `gh issue comment <n> --body "daemon-claimed"`, then
+>    do the work the body specifies.
+> 4. **Consume:** on success close with `gh issue close <n>` so the next cron
+>    tick does not re-process it; on failure comment the error and leave open.
 
 ## Creation Process
 
@@ -115,11 +141,21 @@ when: trigger condition (only for hookish skills)
 > with one sentence stating **what the skill does for the user/agent and when
 > to reach for it** — the *function*. Demote internal trigger mechanics
 > (guards, counters, hook actions, `session.count(...)` predicates, scoping)
-> to a trailing clause ("Fires when…"). A description that leads with
-> "Hookish skill that fires when X and guards against Y…" teaches the reader
-> the skill's plumbing, not its purpose; the reader then mirrors that
-> mechanics frame instead of acting on the function. Function-first;
-> mechanics-as-detail. Keep all factual content — reorder, don't delete.
+> to a trailing clause ("Fires when…"). Keep all factual content — reorder,
+> don't delete.
+>
+> **Bad (mechanics-first):**
+> > Hookish skill that fires when `brief` confidence is 10 and guards against
+> > finishing without edits by checking `session.count('edit_file') > 0`…
+>
+> **Good (function-first):**
+> > Distills a finished task into a reusable lesson so the next session does
+> > not re-derive it. Use when the agent has just completed non-trivial work
+> > and wants to capture what was learned. Fires before a `brief(confidence=10)`
+> > when the session contains real edits.
+>
+> The bad version teaches the reader the skill's plumbing; the good version
+> teaches its purpose. Both contain the same facts — only the order differs.
 
 ### Hookish `when` field
 
@@ -151,16 +187,22 @@ structure details, see [File Organization](./skill-file-organization.md).
 
 ## Verification Checklist
 
-- [ ] Created in `.mycc/skills/` (or `~/.mycc-store/skills/` for user-level)
-- [ ] **Reload stated**: project-level → visible now; user-level → told the
-      user it needs a mycc restart (or `/skills build`) before it is loaded
-- [ ] Clear frontmatter: name, description (< 800 tokens), keywords
-- [ ] **Description leads with FUNCTION (what it does / when to reach for it),
-      not mechanics** — trigger guards, counters, and hook actions are demoted
-      to a trailing "Fires when…" clause, not the lead sentence
-- [ ] Matches the appropriate template structure
-- [ ] Specific, actionable advice with code examples
-- [ ] Common pitfalls documented
+- [ ] **Location**: saved to `.mycc/skills/` (project) or `~/.mycc-store/skills/` (user)
+- [ ] **Naming**: lowercase-hyphenated; filename/folder matches frontmatter `name:`
+- [ ] **Frontmatter**: `name`, `description` (< 800 tokens), `keywords` present
+- [ ] **Description is function-first**: opens with what the skill does / when
+      to reach for it; trigger guards, counters, and hook actions live only in
+      a trailing "Fires when…" clause
+- [ ] **Jargon starred sparingly**: only project-specific terms get `*`; generic
+      words (`tool`, `plan`) stay plain
+- [ ] **Template match**: section order follows the chosen skill-type template
+- [ ] **Examples present**: every principle has a concrete example or snippet
+- [ ] **Pitfalls documented**: common mistakes + fixes included
+- [ ] **Hookish only**: `when` contains ONLY the trigger condition (no actions);
+      `skill_compile` ran cleanly to produce the expression
+- [ ] **Reload verified**: project-level → `skill_load(name=...)` returns the
+      skill now; user-level → user told it needs `/skills build` or a restart
+      (never claimed as live)
 - [ ] No typos or grammar errors
 
 ## On-Demand References

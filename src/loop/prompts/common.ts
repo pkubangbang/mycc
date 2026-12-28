@@ -216,7 +216,7 @@ export function buildPinnedTodoSection(): string {
 /**
  * Expose the launch argv (sanitized — secrets redacted) so the LLM can
  * self-identify how it was started. A daemon Lead sees
- * `--daemon lfplater-skill-manager --skip-healthcheck` and knows its role; a
+ * `--daemon learn-from-past --skip-healthcheck` and knows its role; a
  * normal lead sees `(none)`. Generic — no `if (role)` special-casing.
  */
 export function buildLaunchArgsSection(): string {

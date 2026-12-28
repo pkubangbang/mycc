@@ -169,7 +169,7 @@ agent loop's WAIT→COLLECT drains and acts on per the skill's workflow —
 Without `service_cron` → **passive daemon** (stays alive, triggered only by
 external `mail_to`). Only `--daemon` activates the cron timer; a normal
 lead loading a `service_cron` skill does NOT start cron. The canonical
-example is the built-in `lfplater-skill-manager`.
+example is the built-in `learn-from-past`.
 
 > **Full mechanism, frontmatter fields, `daemon-init.ts` bootstrap, data
 > flow, and how to design a service skill:** see `daemon-services.md`.

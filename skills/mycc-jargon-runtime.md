@@ -23,7 +23,7 @@ With `service_cron: "<cron expr>"` the daemon starts a timer that appends a
 periodic self-nudge mail to its own mailbox, and the loop drains it in COLLECT —
 deterministic scheduling, not the LLM deciding to check in. Without
 `service_cron` it is a **passive daemon**: triggered only by an external
-`mail_to`. The canonical service is the built-in `lfplater-skill-manager`.
+`mail_to`. The canonical service is the built-in `learn-from-past`.
 
 ## `dsml`
 

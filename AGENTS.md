@@ -60,7 +60,7 @@ edits are relatively safe; the exception is the web part (`src/web/**`), which
 uses HotModuleReload and reflects changes in real time. mycc is under active
 development, so modifying/refactoring existing behavior to unlock new features
 is expected — pay attention to observability when you edit. The skill manager
-(`lfplater-skill-manager`) should be enabled in this repo; load it for details.
+(`learn-from-past`) should be enabled in this repo; load it for details.
 
 ## Working discipline (mandatory)
 

@@ -355,7 +355,7 @@ reminder), so if one layer dies the other two can still describe its state.
 - [ ] `crossroad.lock` residue proven by pid+start-time, deleted only by a human
 
 ## Related skills
-- `lfplater-skill-manager` — an example daemon (`service_cron: */10 * * * *`)
+- `learn-from-past` — an example daemon (`service_cron: */10 * * * *`)
   whose queue discipline (consume = move out) is the idempotency pattern above.
 - `mycc-compose` — when the group must be relaunchable from a topology file
   rather than supervised by hand.

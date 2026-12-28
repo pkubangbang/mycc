@@ -185,7 +185,7 @@ export function printHelp(): void {
   out.push('  mycc --serve [port]      # start the Web UI');
   out.push('  mycc --from <session-id> # branch a session from an old one');
   out.push('  mycc --auto               # start in autonomous mode');
-  out.push('  mycc --daemon lfplater-skill-manager --skip-healthcheck  # start a headless service daemon');
+  out.push('  mycc --daemon learn-from-past --skip-healthcheck  # start a headless service daemon');
   out.push('  mycc --help | -h         # show this help and exit');
   out.push('');
 
