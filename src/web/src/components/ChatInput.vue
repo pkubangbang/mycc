@@ -305,10 +305,29 @@ const placeholder = computed(() => {
   return '等待回复中…';
 });
 
+/**
+ * Whether focus currently sits in the composer, i.e. whether the user is
+ * working in the input rather than reading somewhere else.
+ *
+ * Used by send() to decide the focus restore: a click on 发送 moves focus onto
+ * that button, which the same click's phase change then disables — and the
+ * browser drops focus from a disabled element onto <body>, so the next
+ * keystroke would go nowhere. A send that did NOT start in the composer (the
+ * user was reading the transcript) keeps whatever focus it had.
+ */
+function focusInComposer(): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  return active.closest('.composer-box') !== null;
+}
+
 function send(): void {
   // canSend is the single source of truth — the button mirrors it, and the
   // Enter key path calls this same function.
   if (!canSend.value) return;
+  // Capture BEFORE anything re-renders: this click's own phase change
+  // re-evaluates 发送's :disabled.
+  const restoreFocus = focusInComposer();
   const value = text.value;
   const payload = files.value.length > 0 ? [...files.value] : undefined;
   // Tag the content with the actual loop stage: a PROMPT wait (isWaiting) →
@@ -325,6 +344,10 @@ function send(): void {
   }
   text.value = '';
   clearFiles();
+  // Give the keyboard back to the textarea on the next tick, after the
+  // clearing has re-rendered: the send button is disabled by then, so focus
+  // cannot stay on it, and typing the next message must not need a click.
+  if (restoreFocus) void nextTick(() => composerBoxRef.value?.focusText());
 }
 
 // ── ComposerBox events ──
