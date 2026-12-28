@@ -208,7 +208,7 @@ const HINT_SCHEMA = {
     next_step: {
       type: 'string',
       description:
-        'Concrete, actionable next step describing what the remaining task IS (not a "Continue ..." authorization to progress past a review point). May also carry efficiency guidance (e.g. batch independent tool calls) when the agent is making cautious single-tool turns.'
+        'Concrete, actionable next step describing what the remaining task IS (not a "Continue ..." authorization to progress past a review point). May also carry efficiency guidance (e.g. batch independent tool calls) when the agent is making cautious single-tool turns, or land an undone task the briefs keep restating by naming `todo_create` / `todo_update` for it.'
     },
     focus_on: {
       type: 'string',
@@ -277,7 +277,7 @@ CRITICAL INSTRUCTIONS:
    - When "## Recent Permission Blocks" is present, the goal is right but the REQUEST is wrong: name the rule and give the exact fix (reformat the intent to VERB OBJECT PARAM TO PURPOSE, switch off plan mode, call git_commit instead of bash git commit, or ask the lead to run it).
    - Example: {"blocker":"Agent repeatedly gets 'Error: [Intent]' when calling bash","next_step":"Review the intent-language VERB/OBJECT vocabulary and reformat the bash intent","focus_on":"intent-language syntax for bash tool"}
    - "No repeated-action evidence in the recent window" is EVIDENCE OF ABSENCE: do not invent a tool loop; treat the blocker as an unresolved task.
-8. "## Recent Briefs (this session)" lists the last status updates YOUR agent posted, oldest first — its own words about what it is doing. Use them to judge whether the work has drifted from the user's request or from its own stated plan; a loop is often an agent faithfully executing a stale intention. Do NOT copy a brief into next_step, and do NOT treat a brief as the user's request.
+8. "## Recent Briefs (this session)" lists the last status updates YOUR agent posted, oldest first — its own words about what it is doing. Use them to judge whether the work has drifted from the user's request or from its own stated plan; a loop is often an agent faithfully executing a stale intention. Do NOT copy a brief into next_step, and do NOT treat a brief as the user's request. When the briefs restate the SAME work as still undone and "## Todo List" does not track it, that work belongs in the todo list: point next_step at \`todo_create\` (or \`todo_update\` on the existing row) to land it, instead of letting it be restated in another brief.
 9. Reply with ONLY a JSON object matching the JSON schema attached as this request's format field, with no commentary and no markdown fences. The five fields are blocker, next_step, focus_on, wiki_domain, wiki_query; wiki_domain and wiki_query may be empty strings.
 `;
 

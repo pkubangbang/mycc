@@ -21,7 +21,7 @@ import { BRIEF_OK } from '../loop/triologue/recap-note.js';
 export const briefTool: ToolDefinition = {
   name: 'brief',
   description:
-    'Talk to yourself and let the user know. Use to report progress or findings during task execution. Always include a confidence score (0-10) indicating your certainty about the current state. State the conclusion first, then the evidence.',
+    'Talk to yourself and let the user know. Use to report progress or findings during task execution. Always include a confidence score (0-10) indicating your certainty about the current state. State the conclusion first, then the evidence. It reports what is now KNOWN (plus any new atom of work); every UNDONE item belongs in the todo list via `todo_create` / `todo_update`, never restated in another brief.',
   input_schema: {
     type: 'object',
     properties: {

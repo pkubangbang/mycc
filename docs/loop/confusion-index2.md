@@ -201,9 +201,25 @@ handler: (ctx, args) => {
   // Also records brief to peer heartbeat (lead only)
   ctx.peer.recordBrief(message, confidence);
   ctx.core.brief('info', 'brief', message, `confidence: ${confidence * 10}%`);
-  return 'Status updated.';
+  return 'OK.';
 }
 ```
+
+### What a brief may say
+
+A brief reports what is now KNOWN, plus any new atom of work. Every UNDONE
+item belongs in the todo list — `todo_create`, or `todo_update` on the
+existing row — never restated in another brief. `todo_pinning` is main-only
+(`src/tools/todo_pinning.ts`), so the boundary names only the two tools a
+teammate can call, and `brief`'s description is the only brief teaching a
+teammate receives.
+
+The rule is stated on three surfaces, each for a different reader: `## Briefs`
+in the lead system prompt (`buildBriefSection()`), the `brief` tool
+description, and the `[HINT]` analysis prompt's rule 8 — which reaches the
+rare hint round by carrying the undone work into `next_step`. The prompt is the
+only mechanism: the analyzer already receives `## Recent Briefs` and
+`## Todo List`, so no detector or extra rendered line exists.
 
 ---
 
@@ -230,7 +246,7 @@ In `src/loop/states/collect.ts` (main process) and `src/context/teammate-worker.
 ```typescript
 turn.nextBriefNudge--;
 if (turn.nextBriefNudge <= 0) {
-  triologue.note('REMINDER', 'Provide a brief status update using the brief tool. Example: brief("Working on X", 7)');
+  triologue.note('NUDGE', 'Provide a brief status update using the brief tool: brief("<what you are doing now>", <confidence 0-10>).');
   turn.nextBriefNudge = 5;
 }
 ```

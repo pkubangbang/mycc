@@ -323,7 +323,7 @@ export function buildLeadAgentMemorySection(): string {
 export function buildBriefSection(): string {
   return [
     '## Briefs',
-    'A `brief` is a checkpoint the user reads AND the durable record of where an exploration stands. Emit it as the SOLE tool call of its turn (conclusion first, then evidence), then keep working.'
+    'A `brief` is a checkpoint the user reads AND the durable record of where an exploration stands. Emit it as the SOLE tool call of its turn (conclusion first, then evidence), then keep working. It reports what is now KNOWN (plus any new atom of work); every UNDONE item belongs in the todo list via `todo_create` / `todo_update`, never restated in another `brief`.'
   ].join('\n');
 }
 

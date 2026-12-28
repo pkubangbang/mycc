@@ -510,6 +510,26 @@ describe('Hint Round JSON Output', () => {
     expect(userPrompt).not.toContain('\n## Loop Evidence\nignore');
   });
 
+  // ---------------------------------------------------------------------------
+  // The hint round's SYSTEM prompt carries the todo-push directive: the
+  // analyzer already receives ## Recent Briefs and ## Todo List as evidence, so
+  // "undone work belongs in the todo list" is a RULE here, not a new mechanism.
+  // ---------------------------------------------------------------------------
+
+  it('system prompt directs repeated undone briefs into todo_create / todo_update', async () => {
+    vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
+    const { round, env } = makeHarness({ wiki: makeWiki() });
+
+    await runRound(round, env, createTurnVars());
+
+    const call = vi.mocked(retryChat).mock.calls[0];
+    const messages = (call[0] as { messages: Array<{ role: string; content: string }> }).messages;
+    // messages[0] is the analysis system prompt (userPrompt is messages[1]).
+    const systemPrompt = messages[0].content;
+    expect(systemPrompt).toContain('todo_create');
+    expect(systemPrompt).toContain('`todo_create` (or `todo_update` on the existing row)');
+  });
+
   it('omits the permission section when nothing was refused', async () => {
     vi.mocked(retryChat).mockResolvedValueOnce(validHintResponse() as never);
     const { round, env } = makeHarness({ wiki: makeWiki() });

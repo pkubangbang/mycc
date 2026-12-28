@@ -88,6 +88,16 @@ describe('briefTool', () => {
       expect(briefTool.input_schema.required).toContain('confidence');
     });
 
+    it('states the brief/todo boundary: undone work goes to the todo list', () => {
+      // The description is the ONLY brief teaching a teammate receives (the
+      // lead's `## Briefs` section is lead-only). It must name the todo tools a
+      // CHILD can actually call: todo_pinning is main-only, todo_create and
+      // todo_update are ['main', 'child'].
+      expect(briefTool.description).toContain('todo_create');
+      expect(briefTool.description).toContain('todo_update');
+      expect(briefTool.description).not.toContain('todo_pinning');
+    });
+
     it('should update confusion index based on confidence', () => {
       // High confidence (10) should reduce confusion (delta = 8 - 10 = -2)
       runTool(briefTool, ctx, { message: 'test', confidence: 10 }, testSignal);
