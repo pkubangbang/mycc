@@ -69,7 +69,6 @@ const TOOL_COLORS: Record<string, (text: string) => string> = {
   recall: chalk.blueBright,
   wiki: chalk.blueBright,
   wiki_get: chalk.blueBright,
-  wiki_prepare: chalk.blueBright,
   wiki_put: chalk.blueBright,
 
   // Skills

@@ -307,7 +307,7 @@ process.send({
 
 | 消息类型 | 说明 | 响应数据 |
 |---------|------|------|
-| `wiki_prepare` | Wiki 准备 | prepare 结果 |
+
 | `wiki_put` | Wiki 存储 | put 结果 |
 | `wiki_get` | Wiki 查询 | 查询结果 |
 | `wiki_delete` | Wiki 删除 | 删除结果 |

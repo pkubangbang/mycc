@@ -1048,37 +1048,19 @@ original pixels by `frameScale` — never by the model, whose arithmetic is wher
 
 ## Knowledge Base Tools
 
-### wiki_prepare
-
-**File**: `src/tools/wiki_prepare.ts`
-
-**Scope**: `['main', 'child']`
-
-**Description**: Validate a document before storing in knowledge base. Returns hash if accepted.
-
-**Parameters**:
-| Name | Type | Required | Description |
-|------|------|----------|-------------|
-| domain | string | yes | Category tag for the knowledge |
-| title | string | yes | Document title |
-| content | string | yes | Document content (50-1000 characters) |
-| references | array[string] | no | Optional reference URLs or file paths |
-
----
-
 ### wiki_put
 
 **File**: `src/tools/wiki_put.ts`
 
 **Scope**: `['main', 'child']`
 
-**Description**: Store a validated document in knowledge base. Requires hash from wiki_prepare.
+**Description**: Store a document in the knowledge base — a single self-validating step. Validates required fields, content length (10-1000 tokens), and registered domain, then runs embedding-based duplicate detection before writing. The content hash is computed internally. Returns an error with a reason when validation fails or a near-duplicate already exists; nothing is written in that case.
 
 **Parameters**:
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| hash | string | yes | The hash from wiki_prepare |
-| document | object | yes | The document that was validated |
+| document | object | yes | The document to store (`{domain, title, content, references?}`) |
+| supersedes | array[string] | no | Hashes of documents this one replaces (each is tombstoned in the same call) |
 
 ---
 
@@ -1264,7 +1246,6 @@ All three are `['main']` (lead only — child processes use NoopPeerModule). Rea
 | recall | main, child | Knowledge Discovery |
 | web_search | main, child | Web Access |
 | web_fetch | main, child | Web Access |
-| wiki_prepare | main, child | Knowledge Base |
 | wiki_put | main, child | Knowledge Base |
 | wiki_get | main, child | Knowledge Base |
 | peer_list | main | Peer |

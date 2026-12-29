@@ -36,7 +36,7 @@ export interface CoreModule {
    * Parent's Core returns { approved: true } immediately (trusted)
    */
   requestGrant(
-    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put',
     args: {
       path?: string;
       command?: string;
@@ -72,7 +72,7 @@ export class Core implements CoreModule {
   }
 
   async requestGrant(
-    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put',
     args: { path?: string; command?: string; intent?: string }
   ): Promise<{ approved: boolean; reason?: string }> {
     // The lead's verdict comes from the same evaluator the IPC path uses, so
@@ -98,7 +98,7 @@ export class ChildCore implements CoreModule {
 
   // In CoreModule interface - sends IPC to parent for evaluation
   async requestGrant(
-    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put',
     args: { path?: string; command?: string; intent?: string }
   ): Promise<{ approved: boolean; reason?: string }> {
     // Always ask parent via IPC - parent knows the mode

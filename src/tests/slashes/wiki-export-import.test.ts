@@ -132,7 +132,8 @@ function makeMockWiki(
   for (const d of opts.existingDomains ?? []) domains.set(d.domain_name, d);
   let putResultIdx = 0;
   return {
-    put: vi.fn(async (hash: string, document: WikiDocument) => {
+    put: vi.fn(async (document: WikiDocument) => {
+      const hash = computeWikiHash(document);
       putCalls.push({ hash, document });
       if (opts.putThrows) throw new Error('boom');
       const preset = opts.putResults?.[putResultIdx++];
@@ -145,7 +146,6 @@ function makeMockWiki(
         };
       return { success: true, hash };
     }),
-    prepare: vi.fn(async () => ({ accepted: true, hash: 'mock' })),
     get: vi.fn(async () => []),
     getByDomain: vi.fn(async () => []),
     delete: vi.fn(async () => true),

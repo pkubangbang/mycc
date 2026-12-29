@@ -123,7 +123,7 @@ LLM 不写代码，而是专注于探索：
 | 破坏性 bash | 带有 WRITE/EDIT/DELETE/BUILD/INSTALL 的 `bash` | Bash 裁判拒绝："不能在计划模式下 WRITE" |
 | 交互终端 | `hand_over` | 被阻止 |
 
-三处豁免仍然可写（`src/context/grant/grant-evaluator.ts` 的 `isPlanModeWritablePath`）：`getAllowedFile()` 指定的那一个文件（`plan_on(allowed_file=…)` / `/plan on <file>`）、`getPlanModeWritableDirs()` 的工具输出目录（`.mycc/longtext`、`.mycc/imgcache`——存放瞬时分析产物，不是项目源码），以及 wiki 工具 `wiki_prepare`/`wiki_put`。
+三处豁免仍然可写（`src/context/grant/grant-evaluator.ts` 的 `isPlanModeWritablePath`）：`getAllowedFile()` 指定的那一个文件（`plan_on(allowed_file=…)` / `/plan on <file>`）、`getPlanModeWritableDirs()` 的工具输出目录（`.mycc/longtext`、`.mycc/imgcache`——存放瞬时分析产物，不是项目源码），以及 wiki 工具 `wiki_put`。
 
 ### 十字路口仍然工作
 

@@ -6,7 +6,6 @@ import type {
   WikiModule,
   WikiDocument,
   WikiDomain,
-  PrepareResult,
   PutResult,
   GetOptions,
   SearchResult,
@@ -22,13 +21,8 @@ import { ipc } from './ipc-helpers.js';
  * All operations go through IPC to parent
  */
 export class ChildWiki implements WikiModule {
-  async prepare(document: WikiDocument, skipDuplicateCheck?: boolean): Promise<PrepareResult> {
-    const result = await ipc.sendRequest<PrepareResult>('wiki_prepare', { document, skipDuplicateCheck });
-    return result;
-  }
-
-  async put(hash: string, document: WikiDocument): Promise<PutResult> {
-    const result = await ipc.sendRequest<PutResult>('wiki_put', { hash, document });
+  async put(document: WikiDocument): Promise<PutResult> {
+    const result = await ipc.sendRequest<PutResult>('wiki_put', { document });
     return result;
   }
 

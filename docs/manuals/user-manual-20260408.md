@@ -199,7 +199,7 @@ Store and retrieve knowledge across sessions using the wiki system:
 > Store this in the wiki: the project uses PostgreSQL 15 for the database
 ```
 
-The agent will use `wiki_prepare` to validate, then `wiki_put` to store:
+The agent will use `wiki_put` to validate and store in one step:
 ```json
 { "domain": "project", "title": "Database config", "content": "...", "references": [] }
 ```
@@ -361,7 +361,7 @@ mycc supports various slash commands for direct tool access:
 
 | Tool | Description |
 |------|-------------|
-| `wiki_prepare` | Validate document before storing |
+
 | `wiki_put` | Store document in knowledge base |
 | `wiki_get` | Search knowledge base by similarity |
 

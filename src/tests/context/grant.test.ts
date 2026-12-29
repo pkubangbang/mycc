@@ -273,12 +273,6 @@ describe('evaluateGrant', () => {
       expect(result.approved).toBe(true);
     });
 
-    it('should allow wiki_prepare in plan mode', async () => {
-      const core = makeCore('/tmp/proj', 'plan');
-      const result = await evaluateGrant('lead', { tool: 'wiki_prepare' } as GrantRequest, core);
-      expect(result.approved).toBe(true);
-    });
-
     it('should STILL block write_file in plan mode', async () => {
       const core = makeCore('/tmp/proj', 'plan');
       const result = await evaluateGrant('lead', { tool: 'write_file', path: '/tmp/proj/a.ts' } as GrantRequest, core);

@@ -216,7 +216,7 @@ Store and retrieve knowledge across sessions using the wiki system:
 > Store this in the wiki: the project uses PostgreSQL 15 for the database
 ```
 
-The agent will use `wiki_prepare` to validate, then `wiki_put` to store:
+The agent will use `wiki_put` to validate and store in one step:
 ```json
 { "domain": "project", "title": "Database config", "content": "...", "references": [] }
 ```
@@ -913,7 +913,7 @@ Access interactive terminal.
 
 | Tool | Description |
 |------|-------------|
-| `wiki_prepare` | Validate document before storing |
+
 | `wiki_put` | Store document in knowledge base |
 | `wiki_get` | Search knowledge base by similarity |
 
@@ -965,7 +965,7 @@ These are **separate concerns** with different purposes:
 | **Storage** | Vector database (RAG) | JSON file |
 | **Query** | Semantic search (similarity) | Path traversal |
 | **Scope** | Project-level, shared | Process-level, isolated |
-| **Tools** | wiki_put, wiki_get, wiki_prepare | recall |
+| **Tools** | wiki_put, wiki_get | recall |
 | **Commands** | /wiki | /mindmap |
 
 ### When to Use Which?
@@ -982,7 +982,7 @@ These are **separate concerns** with different purposes:
 
 ### Wiki Best Practices
 
-1. **Validate before storing**: Use `wiki_prepare` to check content length and quality
+1. **Self-validating writes**: `wiki_put` checks content length and quality inline before storing
 2. **Use domains**: Organize knowledge by domain (e.g., "project", "architecture", "api")
 3. **Add references**: Include URLs or file paths for traceability
 4. **Keep content factual**: Store facts and rules, not opinions

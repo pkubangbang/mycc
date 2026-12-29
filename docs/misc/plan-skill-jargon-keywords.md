@@ -190,7 +190,7 @@ All five files are flat reference skills in the built-in layer, `skills/mycc-jar
   condition / what went wrong / what holds now); `learn-from-past` writes it after successful
   tasks, the `plan-quality` hook reads it before a plan is given. Also the surrounding
   knowledge surfaces, since a one-word file should still answer: `mindmap` (tree compiled from
-  `MYCC.md`, queried with `recall`), the wiki (`wiki_prepare` → `wiki_put`, `wiki_get`),
+  `MYCC.md`, queried with `recall`), the wiki (`wiki_put`, `wiki_get`),
   registered `domain` names, and `longtext` (oversized tool results dumped and summarized by
   `read_read`).
 
@@ -211,7 +211,7 @@ the end-user tutor for users in other projects). Its `keywords` list is unchange
   star a generic English word.
 - `MYCC.md` — extend the "Skill Suggestion" paragraph with the jargon declaration + populator,
   and add the five `mycc-jargon-*` skills to the Built-in Skills Reference.
-- `pitfall` wiki entry via `wiki_prepare` / `wiki_put`: a `*`-suffixed keyword is a declaration
+- `pitfall` wiki entry via `wiki_put`: a `*`-suffixed keyword is a declaration
   only — the scorer still compares it literally, so populator + a plain keyword is what makes
   the word both visible and searchable.
 

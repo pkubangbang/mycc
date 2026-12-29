@@ -11,7 +11,6 @@ import type {
   WikiModule,
   WikiDocument,
   WikiDomain,
-  PrepareResult,
   PutResult,
   GetOptions,
   SearchResult,
@@ -51,7 +50,7 @@ const DUPLICATE_THRESHOLD = 0.95;
 const MIN_CONTENT_TOKENS = 10;
 const MAX_CONTENT_TOKENS = 1000;
 
-/** Exported so tool descriptions (wiki_prepare/wiki_put) can cite the live limit. */
+/** Exported so tool descriptions (wiki_put) can cite the live limit. */
 export const WIKI_CONTENT_TOKEN_LIMITS = { min: MIN_CONTENT_TOKENS, max: MAX_CONTENT_TOKENS } as const;
 
 /**
@@ -339,79 +338,42 @@ export class WikiManager implements WikiModule {
   }
 
   /**
-   * Prepare document for storage - evaluate and return hash or rejection
-   * @param document - The document to prepare
-   * @param skipDuplicateCheck - If true, skip the embedding-based duplicate check (used for skill indexing where titles already de-duplicate)
+   * Store a document in the knowledge base — a single self-validating step.
+   *
+   * All former wiki_prepare validations (required fields, token limits,
+   * registered domain, embedding-based duplicate detection) run inline here.
+   * The content hash is computed internally via generateHash(); callers never
+   * supply it, so the prepare/put round-trip that once let a model echo a
+   * mutated document (the "hash mismatch" failure) no longer exists.
+   *
+   * Returns success:false with a reason when validation fails or a near-
+   * duplicate already exists; nothing is written in that case.
    */
-  async prepare(document: WikiDocument, skipDuplicateCheck: boolean = false): Promise<PrepareResult> {
-    // Validate document structure
+  async put(document: WikiDocument): Promise<PutResult> {
+    // Validate required fields
     if (!document.domain || !document.title || !document.content) {
-      return { accepted: false, reason: 'Missing required fields: domain, title, or content' };
+      return { success: false, hash: '', error: 'Missing required fields: domain, title, or content' };
     }
 
+    // Validate content token limits
     const contentTokens = estimateTextTokens(document.content);
     if (contentTokens < MIN_CONTENT_TOKENS) {
       return {
-        accepted: false,
-        reason: `Content too short (minimum ${MIN_CONTENT_TOKENS} tokens, got ${contentTokens})`
+        success: false,
+        hash: '',
+        error: `Content too short (minimum ${MIN_CONTENT_TOKENS} tokens, got ${contentTokens})`
       };
     }
-
     if (contentTokens > MAX_CONTENT_TOKENS) {
       return {
-        accepted: false,
-        reason: `Content too long (maximum ${MAX_CONTENT_TOKENS} tokens, got ${contentTokens})`
+        success: false,
+        hash: '',
+        error: `Content too long (maximum ${MAX_CONTENT_TOKENS} tokens, got ${contentTokens})`
       };
     }
 
-    // Validate domain against registered domains
-    const domains = loadDomains();
-    if (domains.length === 0) {
-      return {
-        accepted: false,
-        reason: 'No domains registered. Use /wiki domains add <name> to create a domain first.'
-      };
-    }
-    const domainExists = domains.some((d) => d.domain_name === document.domain);
-    if (!domainExists) {
-      return {
-        accepted: false,
-        reason: `Unknown domain "${document.domain}". Register it first with /wiki domains add ${document.domain} <description>.`
-      };
-    }
-
-    // Generate hash
+    // Compute the content-addressed hash (sha256 of domain:title:content, 16 hex)
     const hash = generateHash(document);
-
-    try {
-      // Generate embedding for content
-      const embedding = await getEmbedding(document.content, 'document');
-
-      // Check for duplicates (skip for skill indexing where titles serve as primary keys)
-      if (!skipDuplicateCheck) {
-        const isDuplicate = await this.checkDuplicate(embedding);
-        if (isDuplicate) {
-          return { accepted: false, reason: 'Similar document already exists in knowledge base' };
-        }
-      }
-
-      return { accepted: true, hash };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      this.core.brief('error', 'wiki', `Prepare failed: ${error}`);
-      return { accepted: false, reason: `Failed to generate embedding: ${error}` };
-    }
-  }
-
-  /**
-   * Store document in knowledge base
-   */
-  async put(hash: string, document: WikiDocument): Promise<PutResult> {
-    // Validate hash
-    const expectedHash = generateHash(document);
-    if (hash !== expectedHash) {
-      return { success: false, hash, error: 'Hash mismatch - document may have been modified' };
-    }
 
     // Validate domain against registered domains
     const domains = loadDomains();
@@ -459,6 +421,14 @@ export class WikiManager implements WikiModule {
 
       // Generate embedding
       const embedding = await getEmbedding(document.content, 'document');
+
+      // Duplicate detection (formerly in wiki_prepare): reject when a
+      // near-duplicate already exists. A failed/absent checkDuplicate never
+      // blocks a write — it only short-circuits on an actual collision.
+      const isDuplicate = await this.checkDuplicate(embedding);
+      if (isDuplicate) {
+        return { success: false, hash, error: 'Similar document already exists in knowledge base' };
+      }
 
       const timestamp = new Date().toISOString();
 
@@ -581,8 +551,7 @@ export class WikiManager implements WikiModule {
   /**
    * Batch-insert pre-embedded documents in a single table.add() call.
    * Skips the per-record findRecordByHash scan and embedding generation that put()
-   * performs. Callers must compute hashes via generateHash() (same scheme as
-   * prepare()/put()). WAL entries are appended in a single write.
+   * performs. Callers must compute hashes via generateHash() (same scheme as put()). WAL entries are appended in a single write.
    *
    * Returns one PutResult per input entry (same order). Entries whose hash
    * already exists in the table are not re-inserted and are reported with

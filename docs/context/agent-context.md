@@ -71,7 +71,7 @@ ctx.initializeIpcHandlers();
 // 处理器包括：
 // - Issue 操作：db_issue_get, db_issue_list, db_issue_create, db_issue_claim, db_issue_publish, db_issue_close, db_issue_comment, db_block_add, db_block_remove, db_issue_clear_all
 // - Team 操作：team_print
-// - Wiki 操作：wiki_prepare, wiki_put, wiki_get, wiki_delete, wiki_get_by_domain, wiki_batch_put, wiki_wal_get, wiki_wal_append, wiki_rebuild, wiki_domains_list, wiki_domain_get, wiki_domain_register
+// - Wiki 操作：wiki_put, wiki_get, wiki_delete, wiki_get_by_domain, wiki_batch_put, wiki_wal_get, wiki_wal_append, wiki_rebuild, wiki_domains_list, wiki_domain_get, wiki_domain_register
 // - Core 操作：core_img_describe, core_read_picture_cached
 // - Grant 操作：grant_request, external_path_access
 ```
@@ -126,7 +126,7 @@ peer：跨实例 peer discovery 与通信
 IPC 处理器 `core_img_describe` 把结果包成 `{ vision: result }` 回传（`src/context/parent-context.ts`），子进程侧解包的是 `vision` 字段，从而拿到与 lead 相同的可信度元数据。
 
 ### requestGrant：权限请求
-请求敏感操作（`write_file`、`edit_file`、`bash`、`wiki_put`、`wiki_prepare`）的权限。主进程的 Core 内部检查模式和项目目录包含关系；子进程的 Core 通过 IPC 发送到主进程评估。
+请求敏感操作（`write_file`、`edit_file`、`bash`、`wiki_put`）的权限。主进程的 Core 内部检查模式和项目目录包含关系；子进程的 Core 通过 IPC 发送到主进程评估。
 
 ### requestExternalPathAccess：外部路径访问
 请求访问工作区（cwd）之外的文件/目录。用户可选择授予文件夹访问、递归访问、仅文件访问或拒绝。授权是会话级别的。
@@ -311,11 +311,8 @@ Issue 生命周期：`draft` →（`pending` | `in_progress`）→ `completed`/`
 
 Wiki 模块是持久化知识库，基于向量存储（LanceDB）（`src/context/parent/wiki.ts`）。用于存储和检索结构化知识文档。
 
-### prepare
-验证文档 before storing。需要提供 `WikiDocument`（domain, title, content, references），返回 `PrepareResult`（含 hash）。
-
 ### put
-将验证通过的文档存入知识库。需要 prepare 返回的 hash 和文档。返回 `PutResult`。
+一步完成验证与存储：校验必填字段、内容长度与已注册 domain，内联执行去重检测后写入。content hash 由内部计算，无需外部传入。返回 `PutResult`。
 
 ### get
 通过语义相似度搜索知识库。需要提供查询字符串，可选 `GetOptions`（domain, topK, threshold）。返回 `SearchResult[]`。

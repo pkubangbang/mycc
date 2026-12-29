@@ -41,7 +41,6 @@ import { bgAwaitTool } from '../../tools/bg_await.js';
 import { screenTool } from '../../tools/screen.js';
 import { readReadTool } from '../../tools/read-read.js';
 import { readPictureTool } from '../../tools/read-picture.js';
-import { wikiPrepareTool } from '../../tools/wiki_prepare.js';
 import { wikiPutTool } from '../../tools/wiki_put.js';
 import { wikiGetTool } from '../../tools/wiki_get.js';
 import { handOverTool } from '../../tools/hand_over.js';
@@ -94,7 +93,6 @@ export const builtInTools: ToolDefinition[] = [
   screenTool,
   readPictureTool,
   readReadTool,
-  wikiPrepareTool,
   wikiPutTool,
   wikiGetTool,
   handOverTool,

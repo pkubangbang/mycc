@@ -407,8 +407,7 @@ async function enterIdleState(triologue: Triologue): Promise<'shutdown' | 'resum
 | `db_block_add` | 添加阻塞关系 | `{ type: 'db_block_add', reqId, blocker, blocked }` |
 | `db_block_remove` | 移除阻塞关系 | `{ type: 'db_block_remove', reqId, blocker, blocked }` |
 | `team_print` | 获取团队状态 | `{ type: 'team_print', reqId }` |
-| `wiki_prepare` | Wiki 准备 | `{ type: 'wiki_prepare', reqId, document }` |
-| `wiki_put` | Wiki 存储 | `{ type: 'wiki_put', reqId, hash, document }` |
+| `wiki_put` | Wiki 存储 | `{ type: 'wiki_put', reqId, document }` |
 | `wiki_get` | Wiki 查询 | `{ type: 'wiki_get', reqId, query, options? }` |
 | `wiki_get_by_domain` | 按 domain 取全部文档 | `{ type: 'wiki_get_by_domain', reqId, domain }` |
 | `wiki_batch_put` | 批量写入预嵌入文档 | `{ type: 'wiki_batch_put', reqId, entries }` |
@@ -485,7 +484,7 @@ export function buildIpcHandlers(): IpcHandlerRegistration[] {
       },
     },
     // Team handlers (team_print)
-    // Wiki handlers (wiki_prepare, wiki_put, wiki_get, wiki_delete,
+    // Wiki handlers (wiki_put, wiki_get, wiki_delete,
     //   wiki_get_by_domain, wiki_batch_put, wiki_wal_get, wiki_wal_append,
     //   wiki_rebuild, wiki_domains_list, wiki_domain_get, wiki_domain_register)
     // Core handlers (core_img_describe, core_read_picture_cached)

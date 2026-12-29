@@ -8,16 +8,17 @@ import { WIKI_CONTENT_TOKEN_LIMITS } from '../context/parent/wiki.js';
 export const wikiPutTool: ToolDefinition = {
   name: 'wiki_put',
   description:
-    'Store a validated document in the knowledge base. Requires the hash from wiki_prepare, and the document passed must be the exact same one that was validated. ' +
-    'To SUPERSEDE what you are replacing instead of leaving both behind, pass `supersedes` with the old document hashes: each one is tombstoned (logically deleted) in the same call, so the knowledge base keeps exactly one current lesson per trigger. ' +
-    'Find the old hashes first with wiki_get — a title of the form "<file>: <trigger>" identifies a trace row, and that row\'s `hash` is what goes into `supersedes`.',
+    'Store a document in the knowledge base — a single self-validating step. Validates required fields, ' +
+    `content length (${WIKI_CONTENT_TOKEN_LIMITS.min}-${WIKI_CONTENT_TOKEN_LIMITS.max} tokens), and registered domain, then runs ` +
+    'embedding-based duplicate detection before writing. Returns success:false with a reason when validation fails or a ' +
+    'near-duplicate already exists; nothing is written in that case. ' +
+    'To SUPERSEDE an existing document instead of leaving both behind, pass `supersedes` with the old document hashes: each one is ' +
+    'tombstoned (logically deleted) in the same call, so the knowledge base keeps exactly one current lesson per trigger. ' +
+    'Find the old hashes first with wiki_get — a title of the form "<file>: <trigger>" identifies a trace row, and that row\'s `hash` ' +
+    'is what goes into `supersedes`.',
   input_schema: {
     type: 'object',
     properties: {
-      hash: {
-        type: 'string',
-        description: 'The hash returned by wiki_prepare - must match the document content'
-      },
       document: {
         type: 'object',
         properties: {
@@ -35,22 +36,10 @@ export const wikiPutTool: ToolDefinition = {
           'Optional. Hashes of documents this one REPLACES. Each is tombstoned (logically deleted, still replayable from the write-ahead log) in the same call, so a trigger keeps exactly one current lesson. Obtain the hashes from wiki_get; ignore hashes that no longer exist.'
       }
     },
-    required: ['hash', 'document']
+    required: ['document']
   },
   scope: ['main', 'child'],
   handler: async (ctx, args): Promise<string> => {
-    const hash = args.hash as string;
-
-    // Validate hash format before proceeding
-    if (!hash || hash.trim() === '') {
-      return 'Error: Hash is required. Use wiki_prepare first to validate the document and get a hash.';
-    }
-
-    // Hash should be 16-character hex string (from SHA256 truncated)
-    if (!/^[a-f0-9]{16}$/.test(hash)) {
-      return `Error: Invalid hash format "${hash}". Use wiki_prepare first to get a valid hash for this document.`;
-    }
-
     // Validate document parameter — must be a JSON object, not a double-encoded string
     const doc = args.document;
     if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
@@ -74,7 +63,7 @@ export const wikiPutTool: ToolDefinition = {
       references: (docObj.references as string[]) || []
     };
 
-    const result = await ctx.wiki.put(hash, document);
+    const result = await ctx.wiki.put(document);
 
     // Tombstone every superseded document AFTER the new one lands, so a failed
     // put can never delete the only copy of the lesson. `delete` is a logical

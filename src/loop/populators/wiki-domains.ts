@@ -3,7 +3,7 @@
  * registered wiki-domain names.
  *
  * The wiki_get tool requires a valid `domain` argument, but the domain set is
- * per-project state (registered via wiki_prepare / wiki_put). Without this
+ * per-project state (registered via /wiki domains add, written via wiki_put). Without this
  * block the agent has no list to choose from and invents domains, wasting a
  * tool round-trip on a failed lookup. The caller passes the list loaded
  * through loadDomains() at registration time and at every rebuild

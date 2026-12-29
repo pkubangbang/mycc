@@ -581,20 +581,11 @@ export function buildIpcHandlers(): IpcHandlerRegistration[] {
     },
     // Wiki handlers
     {
-      messageType: 'wiki_prepare',
-      module: 'wiki',
-      handler: async (_sender, payload, ctx, sendResponse) => {
-        const { document } = payload as { document: Parameters<WikiModule['prepare']>[0] };
-        const result = await ctx.wiki.prepare(document);
-        sendResponse('wiki_result', true, result);
-      }
-    },
-    {
       messageType: 'wiki_put',
       module: 'wiki',
       handler: async (_sender, payload, ctx, sendResponse) => {
-        const { hash, document } = payload as { hash: string; document: Parameters<WikiModule['put']>[1] };
-        const result = await ctx.wiki.put(hash, document);
+        const { document } = payload as { document: Parameters<WikiModule['put']>[0] };
+        const result = await ctx.wiki.put(document);
         sendResponse('wiki_result', true, result);
       }
     },

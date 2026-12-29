@@ -57,9 +57,15 @@ vi.mock('../../engine/rag-provider.js', () => ({
 }));
 
 function embedFor(text: string): number[] {
-  // Tiny bag-of-chars → 4-dim vector; identical text ⇒ identical vector.
-  const v = [0, 0, 0, 0];
-  for (let i = 0; i < text.length; i++) v[i % 4] += text.charCodeAt(i);
+  // Content-hash → 4-dim vector. Identical text ⇒ identical vector (cosine
+  // 1.0); distinct texts ⇒ well-separated vectors, so put()'s inline duplicate
+  // detection (threshold 0.95) never fires between the different documents
+  // these tests write. A bag-of-chars mock would collapse distinct bodies onto
+  // the same vector (cosine 1.0), making every put a false duplicate.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const crypto = require('node:crypto');
+  const d = crypto.createHash('sha256').update(text).digest();
+  const v = [d[0], d[1], d[2], d[3]];
   const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
   return v.map((x) => x / norm);
 }
@@ -237,8 +243,9 @@ describe('wiki state machine + 2FC', () => {
     const doc = makeDoc('project', 't', `${C} hello`);
     const hash = hashOf(doc);
 
-    const res = await wiki.put(hash, doc);
+    const res = await wiki.put(doc);
     expect(res.success).toBe(true);
+    expect(res.hash).toBe(hash);
 
     const row = tableState.rows.find((r) => r.hash === hash);
     expect(row).toBeDefined();
@@ -272,7 +279,7 @@ describe('wiki state machine + 2FC', () => {
     const results = await wiki.get(doc.content, { topK: 5, threshold: 0 });
     expect(results.some((r) => r.hash === hash)).toBe(false);
     // findRecordByHash (used by put's alreadyExisted check) also ignores it.
-    const putRes = await wiki.put(hash, doc);
+    const putRes = await wiki.put(doc);
     expect(putRes.alreadyExisted).toBeUndefined();
   });
 
@@ -288,7 +295,9 @@ describe('wiki state machine + 2FC', () => {
 
     // Establish the table first (so initDb opens the existing table rather
     // than recreating it and discarding our decoy), using a different doc.
-    await wiki.put(hashOf(makeDoc('project', 'seed', `${C} seed`)), makeDoc('project', 'seed', `${C} seed`));
+    // The seed body is genuinely distinct from `doc` so put()'s inline
+    // duplicate detection (cosine > 0.95) never rejects the second put.
+    await wiki.put(makeDoc('project', 'seed', 'zzz qqq kkk entirely unrelated seed body 98765'));
 
     // Seed an unrelated PENDING row with the SAME hash but a different rowId,
     // as a crashed earlier write would leave behind.
@@ -304,7 +313,7 @@ describe('wiki state machine + 2FC', () => {
       rowId: 'aaaaaaaa-0000-0000-0000-000000000000'
     });
 
-    const res = await wiki.put(hash, doc);
+    const res = await wiki.put(doc);
     expect(res.success).toBe(true);
 
     // The unrelated pending row must still be PENDING (never solidified).
@@ -322,7 +331,7 @@ describe('wiki state machine + 2FC', () => {
     const doc = makeDoc('project', 'shared-id', `${C} shared id`);
     const hash = hashOf(doc);
 
-    const res = await wiki.put(hash, doc);
+    const res = await wiki.put(doc);
     expect(res.success).toBe(true);
 
     const row = tableState.rows.find((r) => r.hash === hash);
@@ -361,7 +370,7 @@ describe('wiki state machine + 2FC', () => {
     const wiki = await newManager();
     const doc = makeDoc('project', 't', `${C} bye`);
     const hash = hashOf(doc);
-    await wiki.put(hash, doc);
+    await wiki.put(doc);
 
     const ok = await wiki.delete(hash);
     expect(ok).toBe(true);
@@ -382,8 +391,8 @@ describe('wiki state machine + 2FC', () => {
     const wiki = await newManager();
     const keep = makeDoc('project', 'keep', `${C} keep`);
     const gone = makeDoc('project', 'gone', `${C} gone`);
-    await wiki.put(hashOf(keep), keep);
-    await wiki.put(hashOf(gone), gone);
+    await wiki.put(keep);
+    await wiki.put(gone);
     await wiki.delete(hashOf(gone));
 
     const res = await wiki.rebuild();
@@ -400,8 +409,8 @@ describe('wiki state machine + 2FC', () => {
     const wiki = await newManager();
     const a = makeDoc('project', 'a', 'alpha alpha alpha alpha alpha alpha alpha alpha');
     const b = makeDoc('project', 'b', 'beta beta beta beta beta beta beta beta beta beta');
-    await wiki.put(hashOf(a), a);
-    await wiki.put(hashOf(b), b);
+    await wiki.put(a);
+    await wiki.put(b);
 
     const results = await wiki.get('alpha alpha alpha alpha alpha alpha alpha alpha', { topK: 5, threshold: 0 });
     expect(results.length).toBeGreaterThanOrEqual(1);
@@ -436,5 +445,46 @@ describe('wiki state machine + 2FC', () => {
     // Trigger initDb via a read; GC runs inside it.
     await wiki.getByDomain('project');
     expect(tableState.rows.some((r) => Number(r.state) === 2)).toBe(false);
+  });
+
+  it('put() is one-step: computes its own hash and stores a valid document', async () => {
+    const wiki = await newManager();
+    const doc = makeDoc('project', 'one-step', `${C} one step write`);
+
+    // No hash argument — put() computes generateHash(document) internally.
+    const res = await wiki.put(doc);
+    expect(res.success).toBe(true);
+    expect(res.hash).toBe(hashOf(doc));
+
+    // The row landed LIVE and is durable in the WAL.
+    const row = tableState.rows.find((r) => r.hash === hashOf(doc));
+    expect(Number(row!.state)).toBe(1);
+    expect(allWalEntries().some((e) => e.hash === hashOf(doc) && !e.deleted)).toBe(true);
+  });
+
+  it('put() rejects an over/under-length document without writing', async () => {
+    const wiki = await newManager();
+    const tooShort = makeDoc('project', 'short', 'tiny');
+    const res = await wiki.put(tooShort);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/too short/i);
+    // Nothing was written.
+    expect(tableState.rows.some((r) => r.title === 'short')).toBe(false);
+  });
+
+  it('put() rejects a near-duplicate document (duplicate detection inline)', async () => {
+    const wiki = await newManager();
+    const doc = makeDoc('project', 'dup', `${C} duplicate body`);
+    const first = await wiki.put(doc);
+    expect(first.success).toBe(true);
+
+    // Identical content embeds identically → cosine similarity 1 > 0.95.
+    // The exact-match short-circuit would report alreadyExisted, so use a
+    // DIFFERENT title (different hash) but identical content to force the
+    // duplicate-detection rejection path.
+    const nearDup = makeDoc('project', 'dup-2', `${C} duplicate body`);
+    const res = await wiki.put(nearDup);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/similar document/i);
   });
 });

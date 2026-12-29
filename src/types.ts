@@ -656,7 +656,7 @@ export interface CoreModule {
    * @returns Grant result with approval status and optional reason
    */
   requestGrant(
-    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put',
     args: {
       path?: string;
       command?: string;
@@ -1420,15 +1420,6 @@ export interface WikiDomain {
 }
 
 /**
- * Result from wiki_prepare
- */
-export interface PrepareResult {
-  accepted: boolean;
-  hash?: string;
-  reason?: string;
-}
-
-/**
  * Result from wiki_put
  *
  * `alreadyExisted` is set to true ONLY when put() found an exact copy of the
@@ -1519,8 +1510,7 @@ export interface RebuildProgress {
  * Wiki module interface for persistent memory
  */
 export interface WikiModule {
-  prepare(document: WikiDocument, skipDuplicateCheck?: boolean): Promise<PrepareResult>;
-  put(hash: string, document: WikiDocument): Promise<PutResult>;
+  put(document: WikiDocument): Promise<PutResult>;
   get(query: string, options?: GetOptions): Promise<SearchResult[]>;
   /**
    * Retrieve all documents in a domain in a single table scan (no embedding).
@@ -1533,7 +1523,7 @@ export interface WikiModule {
    * Each entry pairs a document with its precomputed embedding vector,
    * skipping the per-record findRecordByHash scan and embedding generation that
    * {@link put} performs. Callers must compute hashes via the same scheme
-   * as prepare()/put() (sha256 of `${domain}:${title}:${content}`, first 16 hex).
+   * as put() (sha256 of `${domain}:${title}:${content}`, first 16 hex).
    */
   batchPut(entries: Array<{ document: WikiDocument; embedding: number[] }>): Promise<PutResult[]>;
   delete(hash: string): Promise<boolean>;

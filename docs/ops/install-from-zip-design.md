@@ -120,7 +120,7 @@ wiki/knowledge base, but not a runnable skill or tool.
 - **Detection:** Archive contains `.md`/structured files without skill
   frontmatter (`name:` field absent), possibly with a manifest mapping
   files to wiki domains.
-- **Destinations:** Imported into the wiki via `wiki_prepare`/`wiki_put`
+- **Destinations:** Imported into the wiki via `wiki_put`
   to specified domains. Not installed into a skill directory.
 - **Action files (future):** `import-info-to-wiki.md`.
 

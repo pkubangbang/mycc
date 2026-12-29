@@ -123,7 +123,7 @@ The following operations are **blocked** in plan mode:
 | Destructive bash | `bash` with WRITE/EDIT/DELETE/BUILD/INSTALL | Bash judge rejects: "Cannot WRITE in plan mode" |
 | Interactive terminal | `hand_over` | Blocked |
 
-Three carve-outs stay writable (`isPlanModeWritablePath` in `src/context/grant/grant-evaluator.ts`): the single file named by `getAllowedFile()` (`plan_on(allowed_file=…)` / `/plan on <file>`), the tool-output directories from `getPlanModeWritableDirs()` (`.mycc/longtext`, `.mycc/imgcache` — transient analysis artifacts, not project source), and the wiki tools `wiki_prepare`/`wiki_put`.
+Three carve-outs stay writable (`isPlanModeWritablePath` in `src/context/grant/grant-evaluator.ts`): the single file named by `getAllowedFile()` (`plan_on(allowed_file=…)` / `/plan on <file>`), the tool-output directories from `getPlanModeWritableDirs()` (`.mycc/longtext`, `.mycc/imgcache` — transient analysis artifacts, not project source), and the wiki tool `wiki_put`.
 
 ### Crossroad Still Works
 

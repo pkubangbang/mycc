@@ -150,7 +150,7 @@ export class ChildCore extends BaseCore implements CoreModule {
    * @returns Grant result with approval status and optional reason
    */
   async requestGrant(
-    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put' | 'wiki_prepare',
+    tool: 'write_file' | 'edit_file' | 'bash' | 'wiki_put',
     args: {
       path?: string;
       command?: string;

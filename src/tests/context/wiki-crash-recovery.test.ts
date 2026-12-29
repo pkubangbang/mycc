@@ -65,8 +65,15 @@ vi.mock('../../engine/rag-provider.js', () => ({
 }));
 
 function embedFor(text: string): number[] {
-  const v = [0, 0, 0, 0];
-  for (let i = 0; i < text.length; i++) v[i % 4] += text.charCodeAt(i);
+  // Content-hash → 4-dim vector. Identical text ⇒ identical vector (cosine
+  // 1.0); distinct texts ⇒ well-separated vectors, so put()'s inline duplicate
+  // detection never rejects the distinct documents the crash-recovery sequences
+  // write. A bag-of-chars mock would collapse distinct bodies onto the same
+  // vector (cosine 1.0), turning every later put into a false duplicate.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const crypto = require('node:crypto');
+  const d = crypto.createHash('sha256').update(text).digest();
+  const v = [d[0], d[1], d[2], d[3]];
   const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
   return v.map((x) => x / norm);
 }
@@ -350,7 +357,7 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const hash = hashOf(doc);
 
     armFault('put.afterDbAdd');
-    const res = await wiki.put(hash, doc);
+    const res = await wiki.put(doc);
     expect(res.success).toBe(false); // the injected fault surfaced as failure
     expect(firedFault).toBe('put.afterDbAdd');
 
@@ -369,7 +376,7 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const hash = hashOf(doc);
 
     armFault('put.afterWalAppend');
-    const res = await wiki.put(hash, doc);
+    const res = await wiki.put(doc);
     expect(res.success).toBe(false);
     expect(firedFault).toBe('put.afterWalAppend');
 
@@ -387,7 +394,7 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const doc = makeDoc('project', 'p3', `${C} put-p3`);
     const hash = hashOf(doc);
 
-    const res = await wiki.put(hash, doc);
+    const res = await wiki.put(doc);
     expect(res.success).toBe(true);
     expect(liveDbHashes()).toEqual([hash]);
 
@@ -401,7 +408,7 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const wiki = await newManager();
     const doc = makeDoc('project', 'd1', `${C} del-d1`);
     const hash = hashOf(doc);
-    await wiki.put(hash, doc);
+    await wiki.put(doc);
     expect(liveDbHashes()).toEqual([hash]);
 
     armFault('delete.afterWalAppend');
@@ -422,7 +429,7 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const wiki = await newManager();
     const doc = makeDoc('project', 'd2', `${C} del-d2`);
     const hash = hashOf(doc);
-    await wiki.put(hash, doc);
+    await wiki.put(doc);
 
     const ok = await wiki.delete(hash);
     expect(ok).toBe(true);
@@ -468,7 +475,7 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
   it('rebuild: PUT → DELETE → deleted', async () => {
     const wiki = await newManager();
     const doc = makeDoc('project', 'seq1', `${C} seq1`);
-    await wiki.put(hashOf(doc), doc);
+    await wiki.put(doc);
     await wiki.delete(hashOf(doc));
     await expectRebuildConvergesToWal();
     expect(liveDbHashes()).toEqual([]);
@@ -478,17 +485,17 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const wiki = await newManager();
     const doc = makeDoc('project', 'seq2', `${C} seq2`);
     const hash = hashOf(doc);
-    await wiki.put(hash, doc);
+    await wiki.put(doc);
     await wiki.delete(hash);
-    await wiki.put(hash, doc); // re-add the same content
+    await wiki.put(doc); // re-add the same content
     await expectRebuildConvergesToWal();
     expect(liveDbHashes()).toEqual([hash]);
   });
 
   it('rebuild is idempotent and does not append back to the WAL', async () => {
     const wiki = await newManager();
-    await wiki.put(hashOf(makeDoc('project', 'i1', `${C} idem1`)), makeDoc('project', 'i1', `${C} idem1`));
-    await wiki.put(hashOf(makeDoc('project', 'i2', `${C} idem2`)), makeDoc('project', 'i2', `${C} idem2`));
+    await wiki.put(makeDoc('project', 'i1', `${C} idem1`));
+    await wiki.put(makeDoc('project', 'i2', `${C} idem2`));
 
     await wiki.rebuild();
     const db1 = liveDbHashes();
@@ -508,12 +515,12 @@ describe('wiki crash recovery (WAL-as-truth, fault-injected)', () => {
     const Cdoc = makeDoc('project', 'C', `${C} oracle-C`);
 
     // PUT A, PUT B, DELETE A, PUT C, DELETE B, PUT A, DELETE C
-    await wiki.put(hashOf(A), A);
-    await wiki.put(hashOf(B), B);
+    await wiki.put(A);
+    await wiki.put(B);
     await wiki.delete(hashOf(A));
-    await wiki.put(hashOf(Cdoc), Cdoc);
+    await wiki.put(Cdoc);
     await wiki.delete(hashOf(B));
-    await wiki.put(hashOf(A), A);
+    await wiki.put(A);
     await wiki.delete(hashOf(Cdoc));
 
     // Expected survivors after the latest-wins fold: only A (last op for A is

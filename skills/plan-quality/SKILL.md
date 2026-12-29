@@ -166,8 +166,7 @@ benefit:
    store it:
 
    ```
-   wiki_prepare(domain="pitfall", title="<short summary>", content="<the pitfall — what the assumption was, why it was wrong, and the constraint to respect>")
-   wiki_put(hash="<from prepare>", document={domain:"pitfall", title:"...", content:"...", references:[...]})
+   wiki_put(document={domain:"pitfall", title:"<short summary>", content:"<the pitfall — what the assumption was, why it was wrong, and the constraint to respect>", references:[...]})
    ```
 
    The content should be facts/rules (50–1000 chars), not opinions. Capture

@@ -312,7 +312,7 @@ These are **separate concerns** with different purposes:
 | **Storage** | LanceDB (vector database) | JSON file + JSONL patches |
 | **Query** | Semantic search (similarity) | Path traversal |
 | **Scope** | Project-level, shared | Project-level, shared (one writer: the lead) |
-| **Tools** | wiki_put, wiki_get, wiki_prepare | recall |
+| **Tools** | wiki_put, wiki_get | recall |
 | **Commands** | /wiki | /mindmap |
 
 ### When to Use Which?

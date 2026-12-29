@@ -683,14 +683,14 @@ async function handleImport(wiki: WikiModule, rawArgs: string[]): Promise<void> 
     }
 
     // Layer C: read the PutResult. put() returns {success:false, error} for
-    // hash mismatch (already caught above, but defensive), unknown domain,
-    // content-length violations, or DB errors — it does NOT throw. Only
-    // count as imported when put() actually stored the document.
+    // unknown domain, content-length violations, near-duplicate content, or DB
+    // errors — it does NOT throw. Only count as imported when put() actually
+    // stored the document.
     // put() also sets alreadyExisted:true when an exact copy (same hash AND
     // same references) is already in the store — count those separately so a
     // re-import on the same machine doesn't report misleading "imported" counts.
     try {
-      const result = await wiki.put(entry.hash, entry.document);
+      const result = await wiki.put(entry.document);
       if (result.success) {
         if (result.alreadyExisted) {
           alreadyPresent++;
