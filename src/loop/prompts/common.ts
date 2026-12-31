@@ -75,11 +75,31 @@ const OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD: readonly string[] = [
 ];
 
 /**
+ * The `<void />` marker rules of the HEAD — the lead only.
+ *
+ * The retention sweep (src/loop/triologue/store.ts `blankAt`) replaces a
+ * dropped reminder's content with `[CATEGORY] <void />`. Without this
+ * explanation the model reads a placeholder as a truncated or corrupted row and
+ * may try to reconstruct the missing text or treat the gap as unfinished work.
+ * A teammate's loop never runs that sweep (its own 3-round counter, no
+ * retention topics), so only the lead is taught the marker.
+ *
+ * The literal here MUST equal `VOID_PLACEHOLDER` in store.ts.
+ */
+const OUTPUT_BEHAVIOR_VOID_RULES_HEAD: readonly string[] = [
+  '- A reminder row whose content reads `[CATEGORY] <void />` has been GARBAGE COLLECTED: the reminder aged out ' +
+    'and its text was dropped to reclaim budget. It is unimportant by construction — treat the row as empty, ' +
+    'never as unfinished work, never try to reconstruct or re-request it, and do not mention it to the user. ' +
+    'Act only on rows that still carry content.'
+];
+
+/**
  * The agent's speaking rules (HEAD): how a reply is shaped, what a `brief` is,
  * and how an explanation must be argued.
  *
  * ROLE-AWARE — rendered by buildCommonSections() for both the lead and a
- * teammate, but the TAILSLUG rules (OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD) appear
+ * teammate, but the TAILSLUG rules (OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD) and
+ * the `<void />` rules (OUTPUT_BEHAVIOR_VOID_RULES_HEAD) appear
  * only for the lead: both consumers gate on `env.scope === 'main'`, so teaching
  * the tokens to a teammate would advertise two declarations that can never take
  * effect.
@@ -109,6 +129,7 @@ export function buildOutputBehaviorSection(scope: string = 'main'): string {
     '- Prefer read_file / write_file / edit_file over bash for reading and writing files: ' +
       'bash bypasses the tool layer, so downstream features cannot tell which files you read.',
     ...(scope === 'main' ? OUTPUT_BEHAVIOR_TAILSLUG_RULES_HEAD : []),
+    ...(scope === 'main' ? OUTPUT_BEHAVIOR_VOID_RULES_HEAD : []),
     '',
     '### How to Shape a Reply and an Explanation',
     'These govern how you SPEAK; they never change what you DO.',

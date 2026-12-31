@@ -169,20 +169,28 @@ The row was kept and only its `content` replaced:
 [NUDGE] (earlier nudge — content elided)
 ```
 
-The shipped placeholder is per topic and names the policy instead:
+The row is kept, but only its `content` is replaced:
 
 ```
-[CATEGORY] (earlier note — retained copy dropped by the <topic> retention policy)
+[NUDGE] <void />
 ```
 
-- one line, fixed text — no original content, no imperative, no unearned
-  authorization to proceed, and **no claim that a successor exists**. An earlier
-  wording said "superseded by a later nudge"; that is false whenever the folded
-  row was the last of its kind, which throttling makes common (todo every 3
-  passes, brief and worktree every 5), so it could invite the model to skip a
-  still-live obligation. `[NUDGE] (stale — omit)` was also rejected: "omit" is an
-  imperative
-- the `[NUDGE]` prefix is preserved so prefix-reading consumers keep working
+- the shape is `[CATEGORY] <void />` — the row's own `[CATEGORY] ` prefix is
+  preserved and EVERYTHING after it is the fixed marker `VOID_PLACEHOLDER`
+  (`src/loop/triologue/store.ts`), written by the single private `blankAt`.
+  The topic is NOT echoed: a blanked row carries no subject a reader could
+  mistake for live state, and the text is identical under every policy row
+- no original content, no imperative, no claim that a successor exists. An
+  earlier prose wording ("superseded by a later nudge") was false whenever the
+  folded row was the last of its kind, which throttling makes common (todo every
+  5), so it could invite the model to skip a still-live obligation. The prose
+  placeholders were replaced by the tag for the same reason: the model reads a
+  tag as a shape rather than parsing a sentence for meaning
+- the lead's system prompt teaches the marker (`OUTPUT_BEHAVIOR_VOID_RULES_HEAD`
+  in `src/loop/prompts/common.ts`): a `[CATEGORY] <void />` row was garbage
+  collected, is unimportant by construction, and must not be reconstructed
+- the `[CATEGORY] ` prefix is preserved so prefix-reading consumers keep working
+  (`hint-round.ts`'s analyzer filter, `restoration.ts`'s readback)
 - notes are **not merged**: each stale note becomes its own single line, so the
   "one note = one message" invariant (`triologue.ts:479-485`) holds
 

@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach } from 'vite-plus/test';
 import { Triologue } from '../../loop/triologue.js';
 import { saveTranscript } from '../../loop/triologue/compact.js';
 import { REMINDER_POLICY, nudgeEvery, sweepReminders, MAX_NUDGE_EVERY } from '../../loop/states/collect.js';
+import { VOID_PLACEHOLDER } from '../../loop/triologue/store.js';
 import type { MachineEnv } from '../../loop/state-machine.js';
 import type { Message } from '../../types.js';
 import { setSessionContext } from '../../config.js';
@@ -39,7 +40,7 @@ function contents(messages: readonly Message[]): string[] {
 
 /** A row is "blanked" when its prefix survives but its payload does not. */
 function isBlanked(m: Message): boolean {
-  return typeof m.content === 'string' && m.content.includes('retention policy');
+  return typeof m.content === 'string' && m.content.endsWith(VOID_PLACEHOLDER);
 }
 
 describe('retention sweep', () => {
@@ -181,6 +182,11 @@ describe('retention sweep', () => {
     for (let i = 0; i < before.length; i++) expect(after[i]).toBe(before[i]); // same OBJECTS
     expect(before[0].content.startsWith('[NUDGE] ')).toBe(true);
     expect(isBlanked(before[0])).toBe(true);
+    // The EXACT shape: prefix preserved, payload replaced by the bare marker.
+    // No topic echo and no prose — the lead prompt teaches this literal.
+    expect(before[0].content).toBe(`[NUDGE] ${VOID_PLACEHOLDER}`);
+    expect(before[0].content).not.toContain('todo');
+    expect(VOID_PLACEHOLDER).toBe('<void />');
   });
 
   it('recomputes tokenCount on a blanking round and leaves it alone otherwise', () => {
@@ -196,6 +202,47 @@ describe('retention sweep', () => {
     // Replacing round: the older todo row is blanked, which reclaims budget.
     sweepReminders(envFor(triologue), new Set(['todo']));
     expect(triologue.getTokenCount()).toBeLessThan(before);
+  });
+});
+
+describe('the blanked prefix is the row\'s own category, not a constant', () => {
+  /**
+   * `blankAt` slices the prefix out of the row's EXISTING content, so the
+   * `[CATEGORY] ` half of every placeholder is whatever the emitter stamped on
+   * that row. A shared literal here would relabel rows and break the two
+   * prefix readers (hint-round's analyzer, restoration's readback) for every
+   * category except the one hard-coded.
+   */
+  it('keeps NUDGE / SYSTEM / HINT prefixes distinct through one sweep', () => {
+    const triologue = makeTriologue();
+    // Three `once` topics whose categories all differ.
+    triologue.note('NUDGE', 'todo body', undefined, 'todo');
+    triologue.note('SYSTEM', 'stop gate body', undefined, 'preventstop');
+    triologue.note('HINT', 'hint body', undefined, 'hint');
+    const [todoRow, stopRow, hintRow] = triologue.getMessagesRaw();
+
+    // Replace only `todo`; the other two are blanked by the producer-owned
+    // path instead, so each category gets blanked here explicitly.
+    triologue.note('NUDGE', 'todo body v2', undefined, 'todo');
+    sweepReminders(envFor(triologue), new Set(['todo']));
+
+    expect(todoRow.content).toBe(`[NUDGE] ${VOID_PLACEHOLDER}`);
+    // `preventstop` / `hint` are `once` / `keep`; blank them via the primitive
+    // the sweep would call, to prove the prefix travels with each row.
+    triologue.blankNotesByTopic('preventstop', 0);
+    expect(stopRow.content).toBe(`[SYSTEM] ${VOID_PLACEHOLDER}`);
+    triologue.blankNotesByTopic('hint', 0);
+    expect(hintRow.content).toBe(`[HINT] ${VOID_PLACEHOLDER}`);
+  });
+
+  it('a row with no [CATEGORY] prefix degrades to the bare marker', () => {
+    const triologue = makeTriologue();
+    // No emitter category: content that cannot be parsed into a prefix.
+    triologue.note('NUDGE', 'bare body', undefined, 'todo');
+    const [row] = triologue.getMessagesRaw();
+    row.content = 'bare body with no tag';
+    triologue.blankNotesByTopic('todo', 0);
+    expect(row.content).toBe(VOID_PLACEHOLDER);
   });
 });
 

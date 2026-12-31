@@ -16,6 +16,18 @@ import { estimateTokens, estimateTokensForMessages } from '../../utils/token.js'
 import { agentIO } from '../agent-io.js';
 
 /**
+ * The marker left in place of a reminder's content once the retention policy
+ * drops it (docs/loop/reminder-retention.md §4).
+ *
+ * It is a self-closing XML-ish tag, NOT prose: the model reads it as a shape,
+ * not as a sentence to parse, so a placeholder can never be misread as an
+ * instruction (an earlier prose wording was one). The lead prompt teaches the
+ * exact same literal in buildOutputBehaviorSection() — keep the two spellings
+ * identical, including the space before `/>`.
+ */
+export const VOID_PLACEHOLDER = '<void />';
+
+/**
  * Message storage layer.
  *
  * Provenance of an infrastructure-injected `brief`: some `brief` round-trips
@@ -369,6 +381,9 @@ export class MessageStore {
    *
    * The placeholder keeps the original `[CATEGORY] ` prefix: hint-round's
    * analyzer filters on it, and a blanked row must never look like model text.
+   * Everything after that prefix is `VOID_PLACEHOLDER` — the topic is NOT
+   * echoed, so a blanked row carries no name a reader could mistake for a
+   * live subject (and the text is identical for every policy).
    *
    * @returns the number of rows blanked (0 = no-op, caller may skip recompute).
    */
@@ -382,13 +397,7 @@ export class MessageStore {
     const toBlank = keepNewest > 0 ? candidates.slice(0, Math.max(0, candidates.length - keepNewest)) : candidates;
     let blanked = 0;
     for (const m of toBlank) {
-      const content = typeof m.content === 'string' ? m.content : '';
-      const prefix =
-        content.startsWith('[') && content.indexOf('] ') > 0 ? content.slice(0, content.indexOf('] ') + 2) : '';
-      const placeholder = `${prefix}(earlier note — retained copy dropped by the ${topic} retention policy)`;
-      if (m.content === placeholder) continue;
-      m.content = placeholder;
-      blanked++;
+      if (this.blankAt(this.messages.indexOf(m))) blanked++;
     }
     return blanked;
   }
@@ -429,7 +438,7 @@ export class MessageStore {
       const before = this.neighbourRole(idx, -1);
       const after = this.neighbourRole(idx, 1);
       if (before === 'assistant' && after === 'assistant') {
-        if (this.blankAt(idx, topic)) blanked++;
+        if (this.blankAt(idx)) blanked++;
         continue;
       }
       // Sparse hole, not splice: length and every surviving TRUE index stay
@@ -452,14 +461,22 @@ export class MessageStore {
     return null;
   }
 
-  /** In-place tombstone of the row at `index`; true when it actually changed. */
-  private blankAt(index: number, topic: string): boolean {
+  /**
+   * In-place tombstone of the row at `index`; true when it actually changed.
+   *
+   * The ONLY writer of the blanked shape: `[CATEGORY] <void />`, built from
+   * the row's own prefix so a prefix-reading consumer (hint-round's analyzer,
+   * restoration's readback) still classifies it. Idempotent — a row already
+   * carrying the placeholder reports no change, so a second sweep in the same
+   * round reclaims nothing and skips the token recount.
+   */
+  private blankAt(index: number): boolean {
     const m = this.messages[index];
     if (!m) return false;
     const content = typeof m.content === 'string' ? m.content : '';
     const prefix =
       content.startsWith('[') && content.indexOf('] ') > 0 ? content.slice(0, content.indexOf('] ') + 2) : '';
-    const placeholder = `${prefix}(earlier note — retained copy dropped by the ${topic} retention policy)`;
+    const placeholder = `${prefix}${VOID_PLACEHOLDER}`;
     if (m.content === placeholder) return false;
     m.content = placeholder;
     return true;

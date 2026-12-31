@@ -242,7 +242,11 @@ row is blanked instead of evicted — eviction is only taken when it is
 structurally invisible.
 
 The placeholder keeps the `[CATEGORY] ` prefix so `hint-round.ts`'s analyzer
-filter still matches; elided content must not reach the analyzer.
+filter still matches; elided content must not reach the analyzer. Everything
+after that prefix is `VOID_PLACEHOLDER` (`<void />`), so a blanked row reads
+`[CATEGORY] <void />` — fixed text, no topic echo, no imperative. The lead's
+system prompt explains the marker to the model so a garbage-collected row is
+never mistaken for truncated work.
 
 What both forms preserve: role sequence, and no `assistant → assistant`
 transition, so no TP bridging is needed. Serve history dedupes by `seq`, not by
