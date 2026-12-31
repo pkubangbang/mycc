@@ -157,7 +157,6 @@ defineExpose({ bandHeight: () => bandHeight.value, focusText });
             ref="textareaEl"
             :value="props.text"
             class="composer-box__textarea"
-            :class="{ 'composer-box__textarea--empty': props.text === '' }"
             :placeholder="props.placeholder"
             rows="2"
             @input="emit('update:text', ($event.target as HTMLTextAreaElement).value)"
@@ -428,45 +427,6 @@ defineExpose({ bandHeight: () => bandHeight.value, focusText });
   border-color: var(--accent);
 }
 
-/* ── No scrollbar while the field is EMPTY ──
-   A placeholder is painted by the field itself, but Chromium still counts its
-   text in `scrollHeight`: a 62-character brief pushed `scrollHeight` from 60 to
-   121 against a 60 px client box, so an untouched composer showed a scrollbar
-   for text the user had not typed. With the box hidden while empty there is
-   nothing to scroll to; the class only follows `props.text`, so real content
-   restores the normal `overflow-y: auto` (and its keyboard scrolling) the
-   moment the user types. No text is altered and no height is changed. */
-.composer-box__textarea--empty {
-  overflow-y: hidden;
-}
-
-/* ── The placeholder WRAPS, and still cannot grow the box ──
-   While the agent works the composer echoes the latest brief, so the hint can be
-   long. Placeholder text is painted by the field itself and never takes part in
-   layout — its length cannot grow the textarea or the band — so letting it WRAP
-   costs no geometry, and clipping it to one line would hide text the agent
-   reported. Keep the default wrapping: no `nowrap`, no `overflow` override, no
-   `text-overflow` (Chromium ignores the last one on `::placeholder` anyway).
-
-   The one real limit is VERTICAL: the band is a fixed height, so text past the
-   last visible row is painted outside the field and cut by the band's hard
-   `overflow: hidden` (see `.input-band`). That cut must stay a last-resort
-   effect, which is why the shell caps the string it sends (ChatInput.vue) —
-   a bound on CONTENT, never on the box. */
-.composer-box__textarea::placeholder {
-  /* DEFAULT WRAPPING — do not change it. }
-     The hint is a long brief, and a placeholder is painted text: it never lays
-     out, never grows the field and never scrolls. With the field's normal soft
-     wrap the hint flows into the rows that fit and everything past them is cut
-     by the band's `overflow: hidden` (see `.input-band`), so a long brief costs
-     no geometry. `pre-wrap` here was a regression: it kept the brief's own line
-     breaks, painted several rows past the band and made the field look scrolled.
-     `nowrap` is the other way to get this wrong — it hides the tail on one line.
-     Neither the height nor the text needs help from any rule: leave the default,
-     and never truncate the string in JS to compensate. */
-  overflow-wrap: break-word;
-}
-
 /* ── Minimal scrollbar ──
    The composer is a text band, not a content pane: the scrollbar must signal
    "there is more text" without drawing a gutter. So: no track/background, no
@@ -542,34 +502,22 @@ defineExpose({ bandHeight: () => bandHeight.value, focusText });
   position: absolute;
   right: var(--strip-inset-x);
   bottom: var(--strip-inset-y);
-  /* The button group paints ONE plate for all three buttons, and the plate is
-     THEMED: a translucent scrim darkens whatever scrolls under it instead of
-     replacing it with the field colour, but the same alpha does not read alike
-     on both canvases — over the light field (#fff) a scrim looks far heavier
-     than over the dark one (#0f3460). The light default is therefore lighter,
-     and `:root.dark` (style.css, toggled on <html>) restores the deeper value.
-     The buttons themselves are fully transparent (`--strip-fill` below) — a
-     second translucent layer on top of the plate would double the tint and
-     make the hover states drift from the plate. */
-  --strip-plate: rgba(0, 0, 0, 0.08);
-  --strip-fill: transparent;
+  /* 70% opaque field colour: the single fill source for the buttons. Declared
+     here because this element is the buttons' ancestor and does not itself
+     paint a background (`background: none` below), so the alpha shows what is
+     underneath — the textarea's text. */
+  --strip-fill: color-mix(in srgb, var(--bg-input-field) 70%, transparent);
   display: flex;
   align-items: center;
   gap: 4px;
   z-index: 2;
-  /* The GROUP carries the opaque backing: one plate behind all three buttons so
-     text scrolling under the strip never shows through the gaps between them.
-     The buttons keep their translucent fill (`--strip-fill`) on top of it, so
-     their hover tints still read as a change of tone rather than a hard swap. */
-  background: var(--strip-plate);
+  /* The strip floats OVER text, so it must not paint an opaque backing: text
+     scrolling under the buttons stays legible. Clicks are still absorbed by
+     the strip's own box (they would otherwise fall through to the textarea),
+     and the visual separation comes from each button's translucent fill
+     (`.tool-btn`), not from a shared plate. */
+  background: none;
   border-radius: 4px;
-}
-/* Dark theme: same scrim, deeper alpha. On the dark field a light scrim weight
-   vanishes into the background; this value is the one that carried over from
-   the single-value era and reads correctly there. Declared on the strip rather
-   than on `:root` so the plate stays one variable with one consumer. */
-:root.dark .composer-box__actions {
-  --strip-plate: rgba(0, 0, 0, 0.22);
 }
 /* Shared icon-button base for the three toolbar buttons.
    The fill is 70% opaque over the field's own colour, so text scrolling under

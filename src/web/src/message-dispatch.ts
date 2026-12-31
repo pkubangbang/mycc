@@ -89,10 +89,6 @@ export interface DispatchState {
   adoptQuestions: (revision: number, questions: PendingQuestion[]) => boolean;
   /** Chat-flow: adopt decision records (keyed by questionId). */
   adoptDecisions: (decisions: { questionId: string; answer: string }[]) => void;
-  /** Record the newest brief line — the composer's placeholder while busy. */
-  setBrief: (message: string) => void;
-  /** Forget that brief (a conversation boundary: `/clear`, session change). */
-  clearBrief: () => void;
 }
 
 /**
@@ -301,8 +297,6 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
     state.messages.splice(0);
     state.teammateMessages.splice(0);
     state.showRetry = false;
-    // The placeholder's brief belongs to the conversation that just ended.
-    state.clearBrief();
     return;
   }
 
@@ -442,16 +436,6 @@ export function applyServerMessage(state: DispatchState, msg: ChatMessage, ctx: 
   // already contained then arrives afterwards. Guard at the single insert
   // chokepoint, so no caller can create the duplicate.
   if (typeof msg.seq === 'number' && state.messages.some((m) => m.seq === msg.seq)) return;
-  // THE PLACEHOLDER'S BRIEF. A `brief()` line is what the composer echoes
-  // while the agent works, so the latest one is recorded HERE — past every
-  // early return above (state frames, the seq gate, the /clear epoch) — and
-  // before the row lands in either surface. Placement is the rule: a brief
-  // that the user's own /clear cut must not come back as a hint, and it must
-  // work for the live frame and the /history fold alike (both call this
-  // function). `brief()` always passes its tool tag as the label, so the
-  // label is the discriminator; teammate lines (`@name/brief`) describe a
-  // child's work, not the lead's, and are deliberately excluded.
-  if (msg.label === 'brief') state.setBrief(msg.content ?? '');
   /**
    * Did the LAST `/clear` remove this row? — the LIVE-frame form.
    *

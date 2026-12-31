@@ -103,58 +103,6 @@ export const useChatStore = defineStore('chat', () => {
   const historyRevision = ref(0);
   const inputText = ref('');
   /**
-   * The most recent `brief()` line of this conversation, shown as the
-   * composer's placeholder while the agent works — so the user reads the
-   * latest progress without scrolling back up.
-   *
-   * Server-owned (a brief is a journal row), so the single writer is
-   * `applyServerMessage` in message-dispatch.ts, which covers BOTH delivery
-   * paths (live socket frame and /history fold). `null` = no brief this page has
-   * SEEN yet.
-   *
-   * `null` is not "this conversation has no brief": a reload starts the display
-   * cursor at 0 and `/history` then answers with every row of the session, all of
-   * which are folded as ALREADY RENDERED — no frame passes through
-   * `applyServerMessage`, so no brief is ever recorded. The reader therefore
-   * treats this ref as a FAST PATH and falls back to
-   * {@link lastBriefInLog}, which derives the answer from the log the page holds.
-   *
-   * Lifecycle: it is CONVERSATION state, not process state, so every boundary
-   * that starts a fresh conversation clears it — `/clear` (the `clear-history`
-   * frame / in-stream row), a session or serve-process change (fetchConfig's
-   * wholesale reset). A WS drop does NOT clear it: the brief is still the last
-   * thing the agent reported.
-   */
-  const lastBrief = ref<string | null>(null);
-
-  /**
-   * The last LEAD brief line of `messages`, or null when the log holds none.
-   *
-   * This is the reload-proof source of the composer's hint. It exists because
-   * `/history` is a WATERMARK request: after a reload every row of the session is
-   * already at or below the cursor, so it is folded without reaching the
-   * dispatcher and `lastBrief` stays `null` — the placeholder then fell back to
-   * "等待回复中…" on every refresh. The truth was on screen the whole time, in the
-   * log itself.
-   *
-   * Bounded and cheap: it walks from the TAIL and stops at the first match, so the
-   * usual cost is a handful of rows. `label === 'brief'` is the exact tag
-   * `brief()` writes; teammate rows (`@name/brief`) describe a child's work and
-   * machine-originated rows (`synthetic`) are hook bookkeeping — neither is the
-   * lead's progress. A `/clear` empties the log, so this returns null with no
-   * extra reset.
-   */
-  const lastBriefInLog = computed<string | null>(() => {
-    const rows = messages.value;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const row = rows[i];
-      if (row.label !== 'brief' || row.synthetic) continue;
-      const text = (row.content ?? '').trim();
-      if (text) return text;
-    }
-    return null;
-  });
-  /**
    * The LIVE auto-commit allow-list, encoded (`branch` | `branch:autoAdd`),
    * as pushed by the backend's `auto-commit` frame. Read-only mirror: the
    * 魔法查询 editor renders it and every removal goes back out as a slash
@@ -258,21 +206,6 @@ export const useChatStore = defineStore('chat', () => {
   /** Set the plan/normal mode flag (see `isPlanMode`). */
   function setPlanMode(value: boolean): void {
     isPlanMode.value = value;
-  }
-
-  /**
-   * Record the newest brief line (see {@link lastBrief}). An empty message is
-   * not a brief worth echoing as a placeholder, so it leaves the previous one
-   * standing rather than blanking the composer hint.
-   */
-  function setBrief(message: string): void {
-    const text = message.trim();
-    if (text) lastBrief.value = text;
-  }
-
-  /** Forget the brief shown in the placeholder (conversation started over). */
-  function clearBrief(): void {
-    lastBrief.value = null;
   }
 
   /**
@@ -387,8 +320,6 @@ export const useChatStore = defineStore('chat', () => {
     teammateMessages,
     historyRevision,
     inputText,
-    lastBrief,
-    lastBriefInLog,
     autoCommitBranches,
     autoCommitRequestId,
     shouldAdoptAutoCommitFrame,
@@ -415,8 +346,6 @@ export const useChatStore = defineStore('chat', () => {
     setPhase,
     setAutoMode,
     setPlanMode,
-    setBrief,
-    clearBrief,
     adoptSteering,
     resetSteering,
     populateSteeringReview,

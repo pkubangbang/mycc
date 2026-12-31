@@ -297,58 +297,12 @@ const inputWarningText = computed(() => {
   return '';
 });
 
-/**
- * The brief line, flattened to plain text for the composer placeholder.
- *
- * The placeholder WRAPS inside the field and never participates in layout, so
- * there is no length rule here — a character cap would invent a height that does
- * not exist. What this does is strip what reads as noise in grey hint text:
- * every line is kept (blank ones dropped, so a multi-line brief is not cut to
- * its first line), markdown headings / bullets / emphasis markers go, and the
- * lines are joined with a space. The field's own wrapping decides the rows; the
- * band's fixed height and its `overflow: hidden` decide how many are visible —
- * exactly the rule that applies to text the user types.
- */
-/**
- * The brief text, VERBATIM, for the composer placeholder.
- *
- * No processing: the hint must be identical to what `brief()` reported, so the
- * user can trust it as the agent's own words. That rules out stripping markdown,
- * joining lines, or capping the length — each of those made the placeholder
- * disagree with the log. Only surrounding blank space is dropped, because a
- * trailing newline would otherwise eat a line of the field.
- *
- * The hint WRAPS in the field and never participates in layout, so an
- * arbitrarily long brief cannot change the composer's geometry; the band's
- * fixed height decides how many rows are visible, exactly as for typed text.
- */
-function briefPlaceholder(message: string): string {
-  return message.trim();
-}
-
-/**
- * Placeholder, resolved from the four states the composer can be in.
- *
- * The idle fallback (agent busy, nothing to type) is the LATEST BRIEF instead
- * of a static "等待回复中…": the progress report would otherwise only be
- * visible by scrolling the log back up. A conversation with no brief yet keeps
- * the neutral wording. The hint is presentation only — it never touches the
- * composer's height (see ComposerBox's `:placeholder`).
- *
- * TWO SOURCES, one answer. `lastBrief` is the fast path written by the live
- * stream; `lastBriefInLog` is derived from the log the page holds, and it is
- * the one that survives a refresh — after a reload `/history` answers a
- * watermark request whose rows are all already folded, so no brief passes
- * through the dispatcher. Reading the log when the ref is empty is what keeps
- * the hint correct across reloads without a server field.
- */
+/** Placeholder, resolved from the four states the composer can be in. */
 const placeholder = computed(() => {
   if (props.state.hasPendingCard) return '请在卡片上回复…';
   if (props.state.isWaiting) return '输入消息…';
   if (props.state.isAutoMode) return '给自动模式发指引…';
-  const latest = props.state.lastBrief ?? props.state.lastBriefInLog;
-  const brief = latest ? briefPlaceholder(latest) : '';
-  return brief || '等待回复中…';
+  return '等待回复中…';
 });
 
 /**
