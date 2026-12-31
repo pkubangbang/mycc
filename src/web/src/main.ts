@@ -569,6 +569,12 @@ async function fetchConfig(): Promise<boolean> {
       // client holding a higher revision would reject every snapshot as stale
       // and the dock would stay empty forever.
       store.resetQuestions();
+      // The placeholder's brief belongs to the previous conversation, like
+      // `messages` above — and a bootToken change (a `--serve` restart that
+      // keeps the session) must drop it too: the new process's conversation
+      // may report nothing at all, and a stale hint would describe work that
+      // is no longer happening.
+      store.clearBrief();
       // The allow-list mirror is SESSION state: `/reload` reseeds from the
       // original `--allow-auto-commit` flag and discards session edits, and a
       // serve restart starts fresh. Keeping the previous process's list would

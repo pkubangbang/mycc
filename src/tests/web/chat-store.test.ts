@@ -136,6 +136,58 @@ describe('chat-store — isAutoMode is orthogonal (NOT derived from phase)', () 
   });
 });
 
+describe('chat-store — lastBriefInLog (the reload-proof placeholder brief)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  function briefRow(content: string, extra: Record<string, unknown> = {}) {
+    return { type: 'log' as const, content, label: 'brief', ...extra };
+  }
+
+  it('returns null for a conversation with no lead brief', () => {
+    const store = useChatStore();
+    expect(store.lastBriefInLog).toBeNull();
+    store.messages.push({ type: 'log', content: 'rm -rf build', label: 'bash' });
+    store.messages.push({ type: 'result', content: 'reply', label: 'assistant' });
+    expect(store.lastBriefInLog).toBeNull();
+  });
+
+  it('finds the LATEST brief after a reload, when lastBrief was never written', () => {
+    // THE RELOAD CASE: /history folds every row without calling the
+    // dispatcher, so `lastBrief` stays null while the log carries the briefs.
+    const store = useChatStore();
+    store.messages.push(briefRow('older note'));
+    store.messages.push({ type: 'log', content: 'bash command', label: 'bash' });
+    store.messages.push(briefRow('newest note'));
+    expect(store.lastBrief).toBeNull();
+    expect(store.lastBriefInLog).toBe('newest note');
+  });
+
+  it('skips teammate (@name/brief) and synthetic briefs', () => {
+    const store = useChatStore();
+    store.messages.push(briefRow('lead note'));
+    store.messages.push(briefRow('child note', { label: '@bob/brief' }));
+    store.messages.push(briefRow('hook bookkeeping', { synthetic: true }));
+    expect(store.lastBriefInLog).toBe('lead note');
+  });
+
+  it('skips a blank brief instead of blanking the hint', () => {
+    const store = useChatStore();
+    store.messages.push(briefRow('real note'));
+    store.messages.push(briefRow('   '));
+    expect(store.lastBriefInLog).toBe('real note');
+  });
+
+  it('is null once /clear empties the log — no separate reset needed', () => {
+    const store = useChatStore();
+    store.messages.push(briefRow('work in progress'));
+    expect(store.lastBriefInLog).toBe('work in progress');
+    store.messages.splice(0);
+    expect(store.lastBriefInLog).toBeNull();
+  });
+});
+
 describe('chat-store — no invalid flag combinations are reachable', () => {
   // The 4 loose flags had 16 combinations, only 6 valid. With phase as source
   // of truth, the derived flags are projections — the 10 invalid combinations

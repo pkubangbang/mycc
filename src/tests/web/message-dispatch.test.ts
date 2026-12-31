@@ -55,6 +55,15 @@ function makeState(): DispatchState & {
   function setPlanMode(value: boolean): void {
     isPlanMode.value = value;
   }
+  // Mirror of the store's lastBrief surface (the composer placeholder's text).
+  const lastBrief = ref<string | null>(null);
+  function setBrief(message: string): void {
+    const text = message.trim();
+    if (text) lastBrief.value = text;
+  }
+  function clearBrief(): void {
+    lastBrief.value = null;
+  }
   // Mirror of stores/chat-store.ts adoptSteering/populateSteeringReview — the
   // dispatch tests exercise the WIRING, and the real rule itself is pinned by
   // the store suite. Kept identical in intent so a divergence shows up here.
@@ -105,6 +114,9 @@ function makeState(): DispatchState & {
     setPhase,
     setAutoMode,
     setPlanMode,
+    lastBrief,
+    setBrief,
+    clearBrief,
     adoptSteering,
     populateSteeringReview
   }) as DispatchState & {
@@ -508,6 +520,63 @@ describe('applyServerMessage — synthetic filter (machine-originated briefs)', 
     applyServerMessage(state, { type: 'log', content: 'hook @team', label: '@bob/hook', synthetic: true }, ctx);
     expect(state.messages).toHaveLength(0);
     expect(state.teammateMessages).toHaveLength(0);
+  });
+});
+
+describe('applyServerMessage — the composer placeholder brief (lastBrief)', () => {
+  it('records the newest brief line, live frame or history fold alike', () => {
+    const state = makeState();
+    const ctx = makeCtx();
+    applyServerMessage(state, { type: 'log', content: 'first note', label: 'brief' }, ctx);
+    expect(state.lastBrief).toBe('first note');
+    // A later brief replaces it — the placeholder echoes the LATEST progress.
+    applyServerMessage(state, { type: 'log', content: 'second note', label: 'brief' }, ctx);
+    expect(state.lastBrief).toBe('second note');
+    // Both rows still render in the log; the brief is an echo, not a filter.
+    expect(state.messages).toHaveLength(2);
+  });
+
+  it('ignores non-brief lines that share the log surface', () => {
+    const state = makeState();
+    const ctx = makeCtx();
+    applyServerMessage(state, { type: 'log', content: 'rm -rf build', label: 'bash' }, ctx);
+    applyServerMessage(state, { type: 'result', content: 'reply text', label: 'assistant' }, ctx);
+    expect(state.lastBrief).toBeNull();
+  });
+
+  it('ignores a TEAMMATE brief (`@name/brief`) — it is the child\'s report, not the lead\'s', () => {
+    const state = makeState();
+    const ctx = makeCtx();
+    applyServerMessage(state, { type: 'log', content: 'child progress', label: '@bob/brief' }, ctx);
+    expect(state.lastBrief).toBeNull();
+    expect(state.teammateMessages).toHaveLength(1);
+  });
+
+  it('ignores a synthetic (machine-originated) brief', () => {
+    const state = makeState();
+    const ctx = makeCtx();
+    applyServerMessage(state, { type: 'log', content: 'hook bookkeeping', label: 'brief', synthetic: true }, ctx);
+    expect(state.lastBrief).toBeNull();
+  });
+
+  it('is cleared by /clear — the placeholder never quotes a cleared conversation', () => {
+    const state = makeState();
+    const ctx = makeCtx();
+    applyServerMessage(state, { type: 'log', content: 'work in progress', label: 'brief', seq: 3 }, ctx);
+    expect(state.lastBrief).toBe('work in progress');
+    applyServerMessage(state, { type: 'clear-history', content: '' }, ctx);
+    expect(state.lastBrief).toBeNull();
+    expect(state.messages).toHaveLength(0);
+  });
+
+  it('is not resurrected by a pre-clear brief frame that was in flight', () => {
+    const state = makeState();
+    const ctx = makeCtx();
+    applyServerMessage(state, { type: 'log', content: 'old note', label: 'brief', seq: 3 }, ctx);
+    applyServerMessage(state, { type: 'clear-history', content: '' }, ctx);
+    // The /clear epoch gate drops the replayed frame before the brief write.
+    applyServerMessage(state, { type: 'log', content: 'old note', label: 'brief', seq: 3 }, ctx);
+    expect(state.lastBrief).toBeNull();
   });
 });
 

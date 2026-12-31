@@ -270,6 +270,8 @@ function createBareState(): RunnerState & { phase: string } {
     teammateMessages: [] as ChatMessage[],
     showRetry: false,
     lastServerMsg: undefined as { type: string; at: number } | undefined,
+    /** The composer placeholder's brief (see lastBrief in chat-store.ts). */
+    lastBrief: null as string | null,
     setPhase: (p: DispatchState['phase']) => {
       state.phase = p;
     },
@@ -278,6 +280,13 @@ function createBareState(): RunnerState & { phase: string } {
     },
     setPlanMode: (v: boolean) => {
       state.isPlanMode = v;
+    },
+    setBrief: (message: string) => {
+      const text = message.trim();
+      if (text) state.lastBrief = text;
+    },
+    clearBrief: () => {
+      state.lastBrief = null;
     },
     adoptSteering: () => true,
     populateSteeringReview: () => {},
